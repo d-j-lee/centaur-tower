@@ -170,8 +170,11 @@ test('S2: a second start on a port in use leaves the running tower\'s journals a
 test('a port the system refuses (EACCES: on Windows a range Hyper-V, WSL2 or Docker reserved) is said like a port in use, with where to look', async () => {
   // How each refusal reads, on Windows and elsewhere; any other error passes as it was.
   const refused = (code) => Object.assign(new Error(`listen ${code}: 127.0.0.1:7373`), { code });
-  assert.equal(portRefusal(refused('EADDRINUSE'), 7373, 'linux').message, 'port 7373 is in use — pick another with --port');
-  assert.equal(portRefusal(refused('EADDRINUSE'), 7373, 'win32').message, 'port 7373 is in use — pick another with --port');
+  // A tower of this state directory that hooks find was named before the listen: one that they do not find may hold the port.
+  for (const platform of ['linux', 'win32']) {
+    assert.equal(portRefusal(refused('EADDRINUSE'), 7373, platform).message,
+      'port 7373 is in use — if a tower of yours already runs there, look at its terminal (hooks may not find it); else pick another with --port');
+  }
   assert.equal(portRefusal(refused('EACCES'), 7373, 'win32').message,
     'port 7373 cannot be used here — another program holds it, or Windows reserves it (netsh interface ipv4 show excludedportrange protocol=tcp lists the reserved ranges) — pick another with --port');
   assert.equal(portRefusal(refused('EACCES'), 80, 'linux').message, 'port 80 cannot be used here (permission denied) — pick another with --port');

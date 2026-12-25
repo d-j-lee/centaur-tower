@@ -336,14 +336,16 @@ function refuseSecondTower(state) {
 }
 
 /**
- * What a refused listen says: a port in use, and one the system will not give (EACCES), each with the way out. On Windows
- * EACCES is mostly a port in one of the ranges Hyper-V, WSL2 or Docker reserve (or one another program holds for itself
- * alone), and netsh lists those ranges; elsewhere it is a port that needs privileges. Any other error is passed as it was.
+ * What a refused listen says: a port in use, and one the system will not give (EACCES), each with the way out. A tower of
+ * this state directory whose tower.json could not be written is not there for refuseSecondTower to find: the port it holds
+ * is all that tells of it, so the words name it before another port is picked. On Windows EACCES is mostly a port in one of
+ * the ranges Hyper-V, WSL2 or Docker reserve (or one another program holds for itself alone), and netsh lists those ranges;
+ * elsewhere it is a port that needs privileges. Any other error is passed as it was.
  * @param {Error & {code?:string}} err @param {number} port @param {string} [platform]
  * @returns {Error}
  */
 export function portRefusal(err, port, platform = process.platform) {
-  if (err?.code === 'EADDRINUSE') return new Error(`port ${port} is in use — pick another with --port`);
+  if (err?.code === 'EADDRINUSE') return new Error(`port ${port} is in use — if a tower of yours already runs there, look at its terminal (hooks may not find it); else pick another with --port`);
   if (err?.code !== 'EACCES') return err;
   return new Error(platform === 'win32'
     ? `port ${port} cannot be used here — another program holds it, or Windows reserves it (netsh interface ipv4 show excludedportrange protocol=tcp lists the reserved ranges) — pick another with --port`
