@@ -74,11 +74,6 @@ let fell = null;
 document.addEventListener('focusout', (e) => { fell = e.relatedTarget ? null : e.target; });
 document.addEventListener('focusin', () => { fell = null; });
 
-// Another view or session of the tower's page starts at its top (the route's effect below), so the browser keeps no
-// scroll place for Back and Forward: it would put the page there first, and that reads as the human's own scrolling
-// (approvals.js lookAtBand). A snapshot has nothing to press, and a reload of it goes back to where it was read.
-if (!isSnapshot) history.scrollRestoration = 'manual';
-
 // The keys that scroll, and what the mouse last went down on: with nothing in focus, the browser sends those
 // keys to its scroller. A press puts the focus where the browser puts it — the deck pane takes the focus only
 // for those keys (below), and a click must not find it focusable and leave the focus there. A press that lands
@@ -337,6 +332,10 @@ function App() {
     if (currentRoute().hash !== routeRef.current.hash) setRoute(currentRoute());
     return unsubscribe;
   }, []);
+  // Another view or session of the tower's page starts at its top (the next effect), so the browser keeps no scroll place
+  // for Back and Forward: it would put the page there first, and that reads as the human's own scrolling (approvals.js
+  // lookAtBand). A snapshot has nothing to press, and a reload of it goes back to where it was read.
+  useEffect(() => { if (!isSnapshot) history.scrollRestoration = 'manual'; }, []);
   useEffect(() => {
     loadDetail();
     // The document is what scrolls: another view or another session starts at its top. (The raw-record
