@@ -176,6 +176,21 @@ test('a snapshot opens from disk with no server, no network and no script blocke
   await context.close();
 });
 
+test('a snapshot leaves the scroll place of a reload to the browser, which the tower\'s page takes from it', async () => {
+  const file = path.join(tmpDir('centaur-snap-'), 'snapshot.html');
+  fs.writeFileSync(file, renderSnapshot(await buildSnapshot(app.index)));
+  const { page, context, problems, seen } = await open(pathToFileURL(file).href, { viewport: { width: 1280, height: 600 } });
+  await waitOrTell(page, '.strip', seen);
+  assert.equal(await page.evaluate(() => history.scrollRestoration), 'auto');
+  assert.deepEqual(problems, []);
+  await context.close();
+  const live = await open(app.url);
+  await waitOrTell(live.page, '.strip', live.seen);
+  assert.equal(await live.page.evaluate(() => history.scrollRestoration), 'manual');
+  assert.deepEqual(live.problems, []);
+  await live.context.close();
+});
+
 test('a snapshot fragment works inside a host page that does not pass the address hash along', async () => {
   const file = path.join(tmpDir('centaur-snap-'), 'host.html');
   const fragment = renderSnapshot(await buildSnapshot(app.index), undefined, { fragment: true });

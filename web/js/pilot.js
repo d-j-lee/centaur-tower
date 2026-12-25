@@ -44,7 +44,7 @@ import { api, isSnapshot } from './api.js';
 import { Pieces, SessionName } from './rack.js';
 import { sessionHash } from './route.js';
 import { useDraft } from './notes.js';
-import { lookAtBand, useSettle } from './approvals.js';
+import { holdConfirms, lookAtBand, useSettle } from './approvals.js';
 
 /** How long "personal" waits before it can be saved or confirmed: a declaration that widens (D19). */
 export const SETTLE_MS = 800;
@@ -298,11 +298,15 @@ export function PilotChip({ status, told: held = null, wide = false, offline = f
   useEffect(() => () => clearTimeout(unbox.current), []);
   // As the view's popover: a click outside closes it (the focus back on the chip if it was inside), and Esc is the
   // popover's while it is open, wherever the focus is — heard on the window in the capture phase, before the page's own
-  // Esc, which never hears it. Listened for as soon as it is drawn, before the browser paints it.
+  // Esc, which never hears it. Listened for as soon as it is drawn, before the browser paints it. As it goes, the
+  // page's confirmations it lay over wait their moment again — not after a click outside: that one was meant for what is
+  // in sight there.
   useLayoutEffect(() => {
     if (!open) return undefined;
+    let outside = false;
     const away = (e) => {
       if (!box.current || box.current.contains(e.target)) return;
+      outside = true;
       const inside = box.current.contains(document.activeElement);
       setOpen(false);
       if (inside) btn.current?.focus();
@@ -310,7 +314,11 @@ export function PilotChip({ status, told: held = null, wide = false, offline = f
     const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); setOpen(false); btn.current?.focus(); } };
     document.addEventListener('mousedown', away, true);
     window.addEventListener('keydown', esc, true);
-    return () => { document.removeEventListener('mousedown', away, true); window.removeEventListener('keydown', esc, true); };
+    return () => {
+      document.removeEventListener('mousedown', away, true);
+      window.removeEventListener('keydown', esc, true);
+      if (!outside) holdConfirms();
+    };
   }, [open]);
   if (status?.enabled !== true) return null;
   const close = () => { setOpen(false); btn.current?.focus(); };
@@ -637,7 +645,8 @@ const rereadAt = new Map();
  * card, a line over the field says so and that what is written there becomes the new direction (the field described by
  * it), and what is saved is the person's own new text (the same text again is refused, to be confirmed with
  * [방향 다시 켜기] instead: 409 confirm_first). [저장] keeps the rule every confirmation on the page keeps (approvals.js
- * useSettle, D19, D41): it waits SETTLE_MS from when it is drawn or moves, from when the page is shown, and from every
+ * useSettle, D19, D41): it waits SETTLE_MS from when it is drawn or moves, from when the page is shown, from when
+ * what lay over the page went, and from every
  * drawing that shows the card another text or revision of the scope above it — the direction as the tower holds it now,
  * read again after a refusal or brought by the tower's news —, and a press begun before then decides nothing. The save
  * goes through the card's onChanged, which says a refusal back; it is said here in the page's words, and the typed text
@@ -918,7 +927,8 @@ function useSeenWhole(find, id, key) {
  * useSettle, D19, D41) from when every part of the text above it has been on screen (useSeenWhole), not before: the
  * keyboard reaches the button from [고치기] in one Tab, past a middle never shown, and until then it waits, saying so
  * with aria-disabled, which keeps the keyboard's focus, and in its description, which names its scope too. From then it
- * waits SETTLE_MS — and from when it is drawn or moves, and from when the page is shown —, a press begun before then
+ * waits SETTLE_MS — and from when it is drawn or moves, from when the page is shown, and from when what lay over
+ * the page went —, a press begun before then
  * deciding nothing; a change of the text above it starts it all again from the drawing that shows the new text. It
  * sends what confirmBody says through the card's onChanged; not offered while an editor on the card is open (`offered`),
  * when what the hold says asks for no confirmation but says the editor is to be closed first. A refusal is said after

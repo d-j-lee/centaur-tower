@@ -519,7 +519,7 @@ test('a press that decided one card closes the others for 0.8 s, though none of 
   assert.deepEqual(problems, []);
 });
 
-test('the band moved on the screen by the page — which got shorter under its scroll place, or went to a strip that was opened or to a field a key put the cursor in, or lost or got a banner — takes no press for 0.8 s', async (t) => {
+test('the band moved on the screen by the page — which got shorter under its scroll place, or went to a strip that was opened or to a field a key put the cursor in, or back to the view before, or lost or got a banner — takes no press for 0.8 s', async (t) => {
   const app = await start(t);
   const at = Date.now() - 1000;
   let lost = false;
@@ -529,6 +529,8 @@ test('the band moved on the screen by the page — which got shorter under its s
     'a banner put away': { viewport: { width: 1366, height: 633 }, top: true, go: (page) => page.locator('.banner.is-skipped .linkish').click() },
     'a key that brings the open session\'s strip into sight': { viewport: { width: 1366, height: 633 }, top: true, open: 'last', go: (page) => page.keyboard.press('j') },
     'the key to the search, at the page\'s top': { viewport: { width: 1366, height: 633 }, go: (page) => page.keyboard.press('/') },
+    // The page goes to the top of the view that comes back, and the browser may put it at the place it kept for that view first.
+    'the browser\'s Back': { viewport: { width: 1366, height: 633 }, open: 'last', go: (page) => page.evaluate(() => history.back()) },
     'the key to the composer, below in the page': { viewport: { width: 1366, height: 633 }, top: true, open: 'last', go: (page) => page.keyboard.press('n') },
     'a key that brings another turn\'s row into sight': { viewport: { width: 1366, height: 633 }, top: true, open: 'last', go: (page) => page.keyboard.press('[') },
     'the banner of a tower that hooks cannot find': { viewport: { width: 1366, height: 633 }, top: true, go: () => { lost = true; app.tower.broadcast('pilot', { ids: [] }); } },
@@ -663,6 +665,120 @@ test('the Tab key scrolls the band to the button it reaches, and that button tak
   await left(page, asked.C);
   assert.deepEqual(await sentFor(page, asked), ['C allow']);
   assert.deepEqual(problems, []);
+});
+
+/** What can lie over the band, each as a person opens it, and every way it goes: of its own accord, or by a key. */
+const CLOSE = (box) => (page) => page.locator(`${box} .modal-head .btn`).click();
+const ESC = (page) => page.keyboard.press('Escape');
+const BEHIND = (page) => page.mouse.click(4, page.viewportSize().height - 4);
+const menu = async (page) => { await page.click('.top .ap-chip'); await page.waitForSelector('.ap-menu'); };
+const COVERS = {
+  'the connections': { open: (page) => page.click('.top-clients'), box: '.clients', ways: { 'its own button': CLOSE('.clients'), 'the page behind it': BEHIND, Escape: ESC } },
+  'the key sheet': { open: (page) => page.keyboard.press('?'), box: '.key-sheet', ways: { 'its own button': CLOSE('.key-sheet'), 'the page behind it': BEHIND, Escape: ESC, 'its key': (page) => page.keyboard.press('?') } },
+  'the info sheet': { open: (page) => page.keyboard.press('i'), box: '.info-sheet', ways: { 'its own button': CLOSE('.info-sheet'), Escape: ESC } },
+  'the raw records': { open: (page) => page.locator('.flow .linkish', { hasText: word('act.raw') }).first().click(), box: '.drawer', ways: { 'its own button': (page) => page.locator('.drawer-head .btn').click(), 'the page behind it': BEHIND, Escape: ESC } },
+  'the account sheet': { open: async (page) => { await menu(page); await page.locator('.ap-menu .ap-declare').first().click(); }, box: '.ap-sheet', ways: { 'its own button': CLOSE('.ap-sheet'), Escape: ESC } },
+  'the autopilot\'s popover': { open: menu, box: '.ap-menu', ways: { 'the chip': (page) => page.click('.top .ap-chip'), Escape: ESC, 'its own button': (page) => page.click('.ap-menu .ap-off') } },
+  'the view\'s popover': { open: (page) => page.click('.top .view-btn'), box: '.view-menu', ways: { 'the button': (page) => page.click('.top .view-btn'), Escape: ESC } },
+};
+/** Turns pilot.enabled on, so that the head has the autopilot's chip. */
+async function pilotOn(app) {
+  fs.writeFileSync(app.state.configFile(), JSON.stringify({ pilot: { enabled: true } }));
+  assert.equal((await fetch(`${app.base}/api/policy/ack`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-centaur-token': app.token }, body: '{}' })).status, 200);
+}
+
+test('what lay over the band went — a sheet, the raw records, a popover of the head, however it was closed — and its buttons take no press for 0.8 s, and then do', { timeout: 180_000 }, async (t) => {
+  const app = await start(t);
+  await pilotOn(app);
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 768 } });
+  await page.waitForSelector('.top .ap-chip');
+  await deck(page, DEMO(3));
+  const wrong = [];
+  for (const [what, { open: opened, box, ways }] of Object.entries(COVERS)) for (const [way, go] of Object.entries(ways)) {
+    const asked = { A: askAs(app, 'permission', 'A', 1) };
+    await ready(page, asked.A);
+    await opened(page);
+    await page.waitForSelector(box);
+    await page.waitForTimeout(900);                                           // what its opening moved has settled
+    await go(page);
+    await page.waitForSelector(box, { state: 'detached' });
+    await press(page, centre(await allowOf(page, asked.A).boundingBox()));
+    await page.waitForTimeout(150);
+    if ((await sentFor(page, asked)).length) wrong.push(`${what}, closed by ${way}`);
+    else {
+      await ready(page, asked.A);
+      await press(page, centre(await allowOf(page, asked.A).boundingBox()));
+    }
+    await left(page, asked.A);
+    assert.deepEqual(await sentFor(page, asked), ['A allow'], `${what}, closed by ${way}: one press after 0.8 s decides`);
+    await page.evaluate(() => { window.__sent = []; });
+  }
+  assert.deepEqual(wrong, [], 'where a press at once decided');
+  assert.deepEqual(problems, []);
+});
+
+// The browser draws an open select list itself, over the page and past the band's edge, and a page in this browser cannot
+// press in it: the choice is made as the list makes it, and the press comes right after.
+test('an option chosen in a select list, which can lie over the band — the buttons take no press for 0.8 s, and then do', async (t) => {
+  const app = await start(t);
+  app.desk.poolAdd('test drafts', { origin: 'typed', snippet: false, by: 'test' });
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 768 } });
+  await page.waitForSelector('.pool-to');
+  const asked = { A: askAs(app, 'permission', 'A', 1) };
+  await ready(page, asked.A);
+  await page.selectOption('.pool-to', { index: 1 });
+  await press(page, centre(await allowOf(page, asked.A).boundingBox()));
+  await page.waitForTimeout(300);
+  assert.deepEqual(await sentFor(page, asked), [], 'a press at once decides nothing');
+  await ready(page, asked.A);
+  await press(page, centre(await allowOf(page, asked.A).boundingBox()));
+  await left(page, asked.A);
+  assert.deepEqual(await sentFor(page, asked), ['A allow']);
+  assert.deepEqual(problems, []);
+});
+
+test('two Enters on a sheet\'s Close decide nothing: the focus goes back to the Allow it was opened from, and that takes no Enter for 0.8 s', async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 768 } });
+  const asked = { A: askAs(app, 'permission', 'A', 1) };
+  await ready(page, asked.A);
+  await allowOf(page, asked.A).focus();
+  await page.keyboard.press('?');
+  await page.waitForSelector('.key-sheet');
+  await page.waitForTimeout(900);
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(150);
+  assert.ok(await allowOf(page, asked.A).evaluate((el) => el === document.activeElement), 'the focus is back on Allow');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(300);
+  assert.deepEqual(await sentFor(page, asked), [], 'the second Enter decides nothing');
+  await ready(page, asked.A);
+  await page.keyboard.press('Enter');
+  await left(page, asked.A);
+  assert.deepEqual(await sentFor(page, asked), ['A allow']);
+  assert.deepEqual(problems, []);
+});
+
+test('a press on an Allow in sight beside an open popover of the head decides at once: it closes the popover too, and is not taken for a press that was meant for it', async (t) => {
+  const app = await start(t);
+  await pilotOn(app);
+  for (const [what, width] of [['the autopilot\'s popover', 1366], ['the view\'s popover', 1024]]) {
+    const { page, context, problems } = await open(t, app.url, { viewport: { width, height: 768 } });
+    await page.waitForSelector('.top .ap-chip');
+    const asked = { A: askAs(app, 'permission', 'A', 1) };
+    await ready(page, asked.A);
+    await COVERS[what].open(page);
+    await page.waitForSelector(COVERS[what].box);
+    const spot = centre(await allowOf(page, asked.A).boundingBox());
+    assert.ok(await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.approval .btn.is-primary'), spot), `${what}: Allow is in sight`);
+    await press(page, spot);
+    await left(page, asked.A);
+    assert.deepEqual(await sentFor(page, asked), ['A allow'], what);
+    assert.equal(await page.locator(COVERS[what].box).count(), 0, `${what} is closed`);
+    assert.deepEqual(problems, []);
+    await context.close();
+  }
 });
 
 // ── what the overview carries ───────────────────────────────────────────────────────────────────

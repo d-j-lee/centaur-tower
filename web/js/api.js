@@ -12,6 +12,11 @@ export const snapshotMeta = SNAP ? SNAP.meta : null;
 export const STREAM_QUIET_MS = 40_000;
 /** How long presence waits for its answer: a tower that hangs answers nothing, and the page says so. */
 export const PRESENCE_TIMEOUT_MS = 10_000;
+/**
+ * A write of the prompt pool that gets no answer within this time is one the tower did not answer: the pool's buttons, off
+ * while it is out, are back. It may have reached the tower all the same (notes.js poolRefusal).
+ */
+const POOL_TIMEOUT_MS = 30_000;
 
 export class ApiError extends Error {
   /**
@@ -71,7 +76,7 @@ async function request(method, path, body, byHuman = false, timeoutMs = null) {
  * for it. Seen and Acknowledge stay on, with the focus on them, so their writes are plain requests and leave
  * the keys to the page. (Never a write the page makes by itself, such as presence.)
  */
-const byHand = (method, path, body) => request(method, path, body, true);
+const byHand = (method, path, body, timeoutMs = null) => request(method, path, body, true, timeoutMs);
 
 const snap = (value) => (value === undefined ? Promise.reject(new ApiError(404, 'not in snapshot')) : Promise.resolve(value));
 /** In a snapshot nothing can be written and nothing outside the embedded data can be read: the answer is 404, at once. */
@@ -339,12 +344,12 @@ export const api = {
   editMemo: (id, mid, change) => (SNAP ? absent() : byHand('PATCH', `${memoBase(id)}/${enc(mid)}`, change)),
   dropMemo: (id, mid, rev) => (SNAP ? absent() : byHand('DELETE', `${memoBase(id)}/${enc(mid)}${q({ rev })}`)),
 
-  // The prompt pool.
+  // The prompt pool. Each write gives up after POOL_TIMEOUT_MS.
   pool: () => (SNAP ? absent() : request('GET', 'api/pool')),
-  poolAdd: (text, o = {}) => (SNAP ? absent() : byHand('POST', 'api/pool', { text, ...o })),
-  poolEdit: (pid, change) => (SNAP ? absent() : byHand('PATCH', `api/pool/${enc(pid)}`, change)),
-  poolDrop: (pid, rev) => (SNAP ? absent() : byHand('DELETE', `api/pool/${enc(pid)}${q({ rev })}`)),
-  poolAssign: (pid, sessionId, when, rev) => (SNAP ? absent() : byHand('POST', `api/pool/${enc(pid)}/assign`, { sessionId, when, rev })),
+  poolAdd: (text, o = {}) => (SNAP ? absent() : byHand('POST', 'api/pool', { text, ...o }, POOL_TIMEOUT_MS)),
+  poolEdit: (pid, change) => (SNAP ? absent() : byHand('PATCH', `api/pool/${enc(pid)}`, change, POOL_TIMEOUT_MS)),
+  poolDrop: (pid, rev) => (SNAP ? absent() : byHand('DELETE', `api/pool/${enc(pid)}${q({ rev })}`, undefined, POOL_TIMEOUT_MS)),
+  poolAssign: (pid, sessionId, when, rev) => (SNAP ? absent() : byHand('POST', `api/pool/${enc(pid)}/assign`, { sessionId, when, rev }, POOL_TIMEOUT_MS)),
 
   // Approval requests (D41): the overview carries heads; the band fetches each record whole. A head names its kind
   // (design-answer §5.1: gate — or none, an older tower's —, question, plan, permission); the whole record of a question,

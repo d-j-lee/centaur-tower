@@ -8,7 +8,7 @@ import { t, tOr } from './i18n.js';
 import { count, dur, explain, legible, marked } from './format.js';
 import { api, isSnapshot } from './api.js';
 import { Markdown } from './markdown.js';
-import { useOpener } from './notes.js';
+import { poolRefusal, useOpener } from './notes.js';
 
 /** The longest draft the pool takes (src/store/desk.js MAX_TEXT). */
 const DRAFT_MAX = 4000;
@@ -169,7 +169,7 @@ function Helper({ sessionId, assisted, health, offline, opener, fleet = false })
     try {
       await api.poolAdd(d.text, { origin: 'assistant' });
       setDrafted({ runId: r.runId, clipped: d.clipped, kept: d.clipped ? d.text.length : r.text.length });
-    } catch (e) { setError(explain(e)); }
+    } catch (e) { setError(poolRefusal(e)); }
   };
   const rows = history ?? [];
   const latest = rows.find((r) => r.runId === mine) ?? rows[0] ?? null;

@@ -885,7 +885,7 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
     bindTo({ id: m.id, rev: m.rev }, m.text, 'saved');
     field.current?.focus();
   };
-  const act = async (work) => { setError(''); try { await work(); } catch (e) { setError(explain(e)); } finally { load(); } };
+  const act = async (work, why = explain) => { setError(''); try { await work(); } catch (e) { setError(why(e)); } finally { load(); } };
   // Deleting the memo the field writes to: what waited to be saved to it is let go with it.
   const drop = (m) => act(async () => {
     const slot = live.current.slot;
@@ -895,7 +895,7 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
     if (mineToo && live.current.slot === slot) bindTo(null, '', 'idle');
   });
   const confirm = (m) => act(() => api.editMemo(d.id, m.id, { rev: m.rev }));
-  const toPool = (m) => act(() => api.poolAdd(m.text.slice(0, DIRECTIVE_MAX), { origin: 'memo' }));
+  const toPool = (m) => act(() => api.poolAdd(m.text.slice(0, DIRECTIVE_MAX), { origin: 'memo' }), poolRefusal);
   const list = (memos ?? []).slice(-MEMOS_SHOWN);
   const words = { typing: t('nt.memo.typing'), saving: t('nt.memo.saving'), saved: t('nt.memo.saved'), failed: t('nt.memo.failed', { why: error }), stale: t('nt.memo.stale'), gone: t('nt.memo.gone') };
   const alarm = shown === 'failed' || shown === 'stale' || shown === 'gone';
@@ -938,6 +938,12 @@ function PoolText({ p }) {
 const poolOf = (r) => (Array.isArray(r) ? r : Array.isArray(r?.pool) ? r.pool : []);
 
 /**
+ * Why a write of the pool failed. One that got no answer may have gone through: a second press would make a second draft, or
+ * give a session a snippet twice, so the words say where to look first.
+ */
+export const poolRefusal = (e) => (e?.status === 0 ? t('nt.pool.unanswered') : explain(e));
+
+/**
  * The prompt pool in the rail, for this session: read only when asked for (the deck's reads stay what they are), then
  * again when the stream says the pool changed. A snippet goes into the composer in one click; any draft goes to this
  * session at the delivery time chosen.
@@ -947,13 +953,14 @@ export function PoolCard({ d, offline, news = 0 }) {
   const [items, setItems] = useState(null);       // null: not asked for
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const load = () => api.pool().then((r) => { setItems(poolOf(r)); }, (e) => { setItems((x) => x ?? []); setError(explain(e)); });
+  // (A pool that could not be read does not take the place of why the write before it failed.)
+  const load = () => api.pool().then((r) => { setItems(poolOf(r)); }, (e) => { setItems((x) => x ?? []); setError((x) => x || explain(e)); });
   useEffect(() => { if (items !== null) load(); }, [news]);
   if (isSnapshot || !d) return null;
   if (items === null) return html`<div class="pool-card"><button class="linkish pool-open" disabled=${offline} onClick=${load}>${t('nt.pool.open')}</button></div>`;
   const assign = async (p, when) => {
     setBusy(true); setError('');
-    try { await api.poolAssign(p.id, d.id, when, p.rev); } catch (e) { setError(explain(e)); } finally { setBusy(false); load(); }
+    try { await api.poolAssign(p.id, d.id, when, p.rev); } catch (e) { setError(poolRefusal(e)); } finally { setBusy(false); load(); }
   };
   return html`<div class="pool-card">
     <p class="memo-label"><b>${t('pool.label')}</b></p>
@@ -1015,16 +1022,27 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   const refused = drafts.get('pool.refused') ?? null;
   const setRefused = (next) => keepPool('pool.refused', next);
   const [failed, setError] = useState('');       // the pool could not be read, or words not copied
-  const error = failed || (refused ? explain(refused) : '');
+  // (A write that got no answer is said before a pool that could not be read: it holds what to look at before another press.)
+  const why = refused ? poolRefusal(refused) : '';
+  const error = refused?.status === 0 ? why : failed || why;
   const [note, setNote] = useState('');
   const [to, setTo] = useState({});              // draft id → session id
   const [when, setWhen] = useState({});          // draft id → delivery time
   // The draft being edited: {id, text, rev: the revision the human started from, from: its words then, origin and snippet:
-  // the draft's own, stale: a change made elsewhere refused the save, copied: its words were copied after it was gone}.
+  // the draft's own, stale: a change made elsewhere refused the save, unsure: what its save was last refused with, once one
+  // got no answer and may have gone in, copied: its words were copied after it was gone}.
   const editing = drafts.get('pool.editing') ?? null;
   const setEditing = (next) => keepPool('pool.editing', next);
   const startEdit = (p) => setEditing({ id: p.id, text: p.text, rev: p.rev, from: p.text, origin: p.origin, snippet: p.snippet === true });
-  const load = () => api.pool().then((r) => setItems(poolOf(r)), (e) => { setItems((x) => x ?? []); setError(explain(e)); });
+  // An edit whose save may have gone in did so when the draft, changed since the edit started, holds the words in the field:
+  // it closes, and what the save was refused with goes.
+  const wentIn = (list) => {
+    const e = drafts.get('pool.editing');
+    if (!e?.unsure || !list.some((p) => p.id === e.id && p.rev > e.rev && p.text === e.text)) return;
+    setRefused((x) => (x === e.unsure ? null : x));
+    setEditing(null);
+  };
+  const load = () => api.pool().then((r) => { setItems(poolOf(r)); wentIn(poolOf(r)); }, (e) => { setItems((x) => x ?? []); setError(explain(e)); });
   useEffect(() => { if (!isSnapshot) load(); }, [news]);
   if (isSnapshot) return null;
   const begin = () => { setBusy(true); setRefused(null); setError(''); setNote(''); };
@@ -1049,7 +1067,7 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
     begin();
     try { await api.poolEdit(e.id, { text: e.text, rev }); setEditing((x) => (x === e ? null : x)); } catch (err) {
       setRefused(err);
-      if (err.code === 'stale') setEditing((x) => (x && x.id === e.id ? { ...x, stale: true } : x));
+      setEditing((x) => (x && x.id === e.id ? { ...x, stale: x.stale || err.code === 'stale', unsure: err.status === 0 || x.unsure ? err : null } : x));
     } finally { setBusy(false); load(); }
   };
   // Snippet or not. On the draft being edited, the human's own toggle does not make their save stale: when it was made at

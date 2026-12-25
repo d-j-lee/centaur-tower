@@ -13,6 +13,7 @@ import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { killAll } from '../../src/assist/run.js';
 import { CREDENTIAL_VARS } from '../../src/core/pilot/env.js';
+import { ko as NOTES } from '../../web/js/strings/notes.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { launchBrowser, passOn } from './browser.js';
 
@@ -151,6 +152,13 @@ test('on: b, a preview of exactly what is sent, Send, a framed answer with its c
     return el?.dataset.assistSession === want.id && el.dataset.assistRun === want.runId && el.dataset.assistState === 'done';
   }, { id: s.id, runId: run.runId });
 
+  // A draft the tower did not answer for, within the page's 30 s (a moment here): the page says it may have gone in and
+  // where to look, and it can be pressed again.
+  await page.route('**/api/pool', () => {}, { times: 1 });
+  await page.evaluate(() => { const real = AbortSignal.timeout; AbortSignal.timeout = (ms) => { if (ms !== 30_000) return real.call(AbortSignal, ms); AbortSignal.timeout = real; return real.call(AbortSignal, 400); }; });
+  await page.click('.assist-card .assist-answer .assist-draft');
+  await page.waitForFunction((want) => [...document.querySelectorAll('.assist-card .form-error')].some((el) => el.innerText === want), NOTES['nt.pool.unanswered']);
+  assert.deepEqual(app.desk.pool(), []);
   await page.click('.assist-card .assist-answer .assist-draft');
   await page.waitForSelector('.assist-card .assist-drafted');
   assert.deepEqual(app.desk.pool().map((p) => p.origin), ['assistant']);
