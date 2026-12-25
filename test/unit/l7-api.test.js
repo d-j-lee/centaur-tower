@@ -11,7 +11,7 @@ globalThis.window ??= {
 };
 globalThis.localStorage ??= { getItem: () => null, setItem: noop };
 globalThis.document ??= { addEventListener: noop, activeElement: null };
-const { subscribe, api, STREAM_QUIET_MS, PRESENCE_TIMEOUT_MS, POOL_TIMEOUT_MS } = await import('../../web/js/api.js');
+const { subscribe, api, STREAM_QUIET_MS, PRESENCE_TIMEOUT_MS } = await import('../../web/js/api.js');
 
 /** A response whose body yields `frames` (each after `gap` ms) and then nothing, ever — until the request is aborted. */
 function stalled(frames = [], gap = 0) {
@@ -68,7 +68,10 @@ test('presence that gets no answer within its time is a request the tower did no
 
 test('a write of the pool that gets no answer within its time is one the tower did not answer (status 0), whichever it is', async () => {
   const was = globalThis.fetch;
+  const timeout = AbortSignal.timeout;
   const asked = [];
+  const limits = [];          // the page's own, each made a moment here
+  AbortSignal.timeout = (ms) => { limits.push(ms); return timeout.call(AbortSignal, 50); };
   globalThis.fetch = (url, init) => {
     asked.push(`${init.method} ${url}`);
     return new Promise((resolve, reject) => { init.signal?.addEventListener('abort', () => reject(Object.assign(new Error('timed out'), { name: 'TimeoutError' }))); });
@@ -79,13 +82,13 @@ test('a write of the pool that gets no answer within its time is one the tower d
     try { return await Promise.race([write.then(() => 'answered', (e) => e.status), silent]); } finally { clearTimeout(timer); }
   };
   try {
-    assert.equal(await unanswered(api.poolAdd('words', { snippet: true }, 50)), 0);
-    assert.equal(await unanswered(api.poolEdit('p1', { text: 'words', rev: 1 }, 50)), 0);
-    assert.equal(await unanswered(api.poolDrop('p1', 1, 50)), 0);
-    assert.equal(await unanswered(api.poolAssign('p1', 's1', 'now', 1, 50)), 0);
-  } finally { globalThis.fetch = was; }
+    assert.equal(await unanswered(api.poolAdd('words', { snippet: true })), 0);
+    assert.equal(await unanswered(api.poolEdit('p1', { text: 'words', rev: 1 })), 0);
+    assert.equal(await unanswered(api.poolDrop('p1', 1)), 0);
+    assert.equal(await unanswered(api.poolAssign('p1', 's1', 'now', 1)), 0);
+  } finally { globalThis.fetch = was; AbortSignal.timeout = timeout; }
+  assert.deepEqual(limits, [30_000, 30_000, 30_000, 30_000]);
   assert.deepEqual(asked, ['POST api/pool', 'PATCH api/pool/p1', 'DELETE api/pool/p1?rev=1', 'POST api/pool/p1/assign']);
-  assert.equal(POOL_TIMEOUT_MS, 30_000);
 });
 
 // ── what the page holds of a long session (SCALE-5, SCALE-6: the page halves of D68) ─────────────────────────

@@ -16,7 +16,7 @@ export const PRESENCE_TIMEOUT_MS = 10_000;
  * A write of the prompt pool that gets no answer within this time is one the tower did not answer: the pool's buttons, off
  * while it is out, are back. It may have reached the tower all the same (notes.js poolRefusal).
  */
-export const POOL_TIMEOUT_MS = 30_000;
+const POOL_TIMEOUT_MS = 30_000;
 
 export class ApiError extends Error {
   /**
@@ -344,12 +344,12 @@ export const api = {
   editMemo: (id, mid, change) => (SNAP ? absent() : byHand('PATCH', `${memoBase(id)}/${enc(mid)}`, change)),
   dropMemo: (id, mid, rev) => (SNAP ? absent() : byHand('DELETE', `${memoBase(id)}/${enc(mid)}${q({ rev })}`)),
 
-  // The prompt pool. Each write gives up after its time (timeoutMs).
+  // The prompt pool. Each write gives up after POOL_TIMEOUT_MS.
   pool: () => (SNAP ? absent() : request('GET', 'api/pool')),
-  poolAdd: (text, o = {}, timeoutMs = POOL_TIMEOUT_MS) => (SNAP ? absent() : byHand('POST', 'api/pool', { text, ...o }, timeoutMs)),
-  poolEdit: (pid, change, timeoutMs = POOL_TIMEOUT_MS) => (SNAP ? absent() : byHand('PATCH', `api/pool/${enc(pid)}`, change, timeoutMs)),
-  poolDrop: (pid, rev, timeoutMs = POOL_TIMEOUT_MS) => (SNAP ? absent() : byHand('DELETE', `api/pool/${enc(pid)}${q({ rev })}`, undefined, timeoutMs)),
-  poolAssign: (pid, sessionId, when, rev, timeoutMs = POOL_TIMEOUT_MS) => (SNAP ? absent() : byHand('POST', `api/pool/${enc(pid)}/assign`, { sessionId, when, rev }, timeoutMs)),
+  poolAdd: (text, o = {}) => (SNAP ? absent() : byHand('POST', 'api/pool', { text, ...o }, POOL_TIMEOUT_MS)),
+  poolEdit: (pid, change) => (SNAP ? absent() : byHand('PATCH', `api/pool/${enc(pid)}`, change, POOL_TIMEOUT_MS)),
+  poolDrop: (pid, rev) => (SNAP ? absent() : byHand('DELETE', `api/pool/${enc(pid)}${q({ rev })}`, undefined, POOL_TIMEOUT_MS)),
+  poolAssign: (pid, sessionId, when, rev) => (SNAP ? absent() : byHand('POST', `api/pool/${enc(pid)}/assign`, { sessionId, when, rev }, POOL_TIMEOUT_MS)),
 
   // Approval requests (D41): the overview carries heads; the band fetches each record whole. A head names its kind
   // (design-answer §5.1: gate — or none, an older tower's —, question, plan, permission); the whole record of a question,

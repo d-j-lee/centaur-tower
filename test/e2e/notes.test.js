@@ -791,6 +791,21 @@ test('an edit of a pool draft whose save gets no answer: it closes once the pool
   assert.deepEqual(seen.problems.filter((x) => !/ERR_FAILED \(\/api\/pool\)/.test(x)), []);
 });
 
+test('a memo put into the pool that gets no answer: the page says it may have gone in and where to look', async (t) => {
+  const s = working(8, '/work/memo-silent');
+  const { app } = await tower(t, [s]);
+  assert.equal((await fetch(`${app.base}/api/sessions/${s.id}/memos`, { method: 'POST', headers: { 'x-centaur-token': app.token, 'content-type': 'application/json' }, body: JSON.stringify({ text: '풀에 넣을 메모' }) })).status, 201);
+  const { page, seen } = await open(t, app, { width: 1680, height: 950, hash: `#/s/${s.id}` });
+  const put = page.locator('.card-notes .memo-list button[data-act="pool"]');
+  await put.waitFor();
+  const { silence } = await silentPool(page);
+  await silence('POST', true);
+  await put.click();
+  await page.waitForFunction((want) => [...document.querySelectorAll('.card-notes .form-error')].some((el) => el.innerText === want), NOTES['nt.pool.unanswered']);
+  assert.deepEqual(app.desk.pool().map((x) => [x.text, x.origin]), [['풀에 넣을 메모', 'memo']]);
+  assert.deepEqual(seen.problems, []);
+});
+
 test('words that may reorder on screen are drawn with their marks in the pool, the queue and the memos; a field seeded with them says so', async (t) => {
   const s = working(9, '/work/marks');
   const { app } = await tower(t, [s]);
