@@ -212,9 +212,10 @@ export function glanceFileWithFaces({ index, faces = null, ...rest }) {
 }
 
 /**
- * The glance file (D44): made from the index and the desk when a session changed (the index says so) or every
- * GLANCE_REMAKE_MS, handed to writeGlance every tick — which writes it when what it says changed and otherwise only keeps
- * it fresh — and removed while the policy says glance.write: false. A failure to write is said once, until it is written.
+ * The glance file (D44): made from the index and the desk when a session changed (the index says so), when hooks lost the
+ * tower or found it again, or every GLANCE_REMAKE_MS, handed to writeGlance every tick — which writes it when what it says
+ * changed and otherwise only keeps it fresh — and removed while the policy says glance.write: false. A failure to write is
+ * said once, until it is written.
  * Each session's face is read as the glance is made (glanceFileWithFaces, D99).
  * @returns the timer
  */
@@ -223,6 +224,7 @@ function startGlance({ index, desk, state, home, log, wrote, found, faces = null
   let made = null;
   let madeAt = -Infinity;
   let changed = true;
+  let foundThen = null;           // whether hooks found the tower when it was made
   let failing = false;
   let on = false;
   index.on('change', () => { changed = true; });
@@ -237,10 +239,12 @@ function startGlance({ index, desk, state, home, log, wrote, found, faces = null
         onTick('off');
         return;
       }
-      if (!made || changed || now - madeAt >= GLANCE_REMAKE_MS || now < madeAt) {
+      const foundNow = found(now).found;
+      if (!made || changed || foundNow !== foundThen || now - madeAt >= GLANCE_REMAKE_MS || now < madeAt) {
         changed = false;
+        foundThen = foundNow;
         madeAt = now;
-        const next = glanceFileWithFaces({ index, faces, desk, state, now, prev, found: found(now).found });
+        const next = glanceFileWithFaces({ index, faces, desk, state, now, prev, found: foundNow });
         prev = next.fleet;
         made = next.file;
       }
