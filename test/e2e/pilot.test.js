@@ -2194,6 +2194,56 @@ test('what was on screen of a text counts across a resize only while the text is
   assert.deepEqual(seen.problems, []);
 });
 
+test('what lay over the page went — the connections, the autopilot\'s popover, the view\'s — and neither 방향 다시 켜기 nor an editor\'s [저장] takes a press for 0.8 s, and then does', { timeout: 60_000 }, async (t) => {
+  const { app, id } = await restarted(t, '이번 주 결제 리팩터링을 끝낸다.');
+  const { page, seen } = await open(t, app, { ready: '.ap-restart' });
+  const covers = {
+    'the connections': [() => page.click('.top .top-clients'), '.clients'],
+    'the autopilot\'s popover': [() => page.click('.top .ap-chip'), '.ap-menu'],
+    'the view\'s popover': [() => page.click('.top .view-btn'), '.view-menu'],
+  };
+  // What the page sends while it should send nothing: refused here, so that the direction stays as it is for the next one.
+  let early = null;
+  await page.route('**/api/autopilot/direction{,/confirm}', (route) => {
+    if (early === null) return route.fallback();
+    early.push(route.request().method());
+    return route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"not now"}' });
+  });
+  const pressedAtOnce = async (selector, ready) => {
+    early = [];
+    const wrong = [];
+    for (const [what, [opened, box]] of Object.entries(covers)) {
+      await ready(page);
+      await opened();
+      await page.waitForSelector(box);
+      await pause(900);
+      const at = await page.locator(selector).boundingBox();
+      await page.keyboard.press('Escape');
+      await page.waitForSelector(box, { state: 'detached' });
+      await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+      await pause(200);
+      if (early.length) wrong.push(what);
+      early = [];
+    }
+    await ready(page);
+    early = null;
+    return wrong;
+  };
+  await page.locator('.ap-restart-review').click();
+  await page.waitForSelector('.ap-dir-hold .ap-dir-confirm');
+  assert.deepEqual(await pressedAtOnce('.ap-dir-confirm', confirmReady), [], 'where a press at once sent 방향 다시 켜기');
+  await page.click('.ap-dir-confirm');
+  await page.waitForSelector('.ap-dir-hold', { state: 'detached' });
+  assert.equal(app.pilot.desk.directions(id).all.confirmed, true);
+  await page.click('.ap-dir-scope[data-scope="all"] .ap-dir-act');
+  await page.fill('.ap-dir-edit textarea', '이번 주 환불 리팩터링을 끝낸다.');
+  assert.deepEqual(await pressedAtOnce('.ap-dir-save', saveReady), [], 'where a press at once sent [저장]');
+  await page.click('.ap-dir-save');
+  await page.waitForSelector('.ap-dir-edit', { state: 'detached' });
+  assert.equal(app.pilot.desk.directions(id).all.text, '이번 주 환불 리팩터링을 끝낸다.');
+  assert.deepEqual(seen.problems, []);
+});
+
 /** Opens a modal sheet over the page: the key sheet (`?`) or the connections sheet (the head's 연결). */
 async function openSheet(page, sheet) {
   if (sheet === 'keys') await page.keyboard.press('?');

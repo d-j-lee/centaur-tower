@@ -1,10 +1,10 @@
 // A modal sheet's hold on the keyboard: while it is open the focus stays inside it (Tab and Shift+Tab go round
 // its controls), Escape closes it — in the capture phase, so it is not also the page's "back to the board" — and on
-// close the focus goes back to the control that opened it, if that is still on the page, and the approval band it lay over
-// waits its moment again (approvals.js holdBand). The key sheet, the info sheet, the connections sheet, the account sheet
-// and the raw-record drawer all hold the keyboard this one way.
+// close the focus goes back to the control that opened it, if that is still on the page, and the confirmations of the page
+// it lay over wait their moment again (approvals.js holdConfirms). The key sheet, the info sheet, the connections sheet,
+// the account sheet and the raw-record drawer all hold the keyboard this one way.
 import { useLayoutEffect, useRef } from './lib.js';
-import { holdBand } from './approvals.js';
+import { holdConfirms } from './approvals.js';
 
 const FOCUSABLE = 'button, [href], input, textarea, select, [tabindex]:not([tabindex="-1"])';
 
@@ -37,7 +37,7 @@ export function useModal(panel, onClose, { first = null } = {}) {
     window.addEventListener('keydown', key, true);
     return () => {
       window.removeEventListener('keydown', key, true);
-      holdBand();
+      holdConfirms();
       if (opener && opener !== document.body && opener.isConnected && typeof opener.focus === 'function') opener.focus();
     };
   }, []);

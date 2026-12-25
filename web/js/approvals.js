@@ -451,18 +451,19 @@ const moved = (a, b) => a.length !== b.length || a.some((v, i) => Math.abs(v - b
 
 /**
  * What starts every card's moment again at once (useSettle's hold, by the card), beside each card's look at its own place:
- * a press that decided one of them (useCard) closes the others, the cards moved on the screen together (lookAtBand), and
- * what lay over them went (holdBand).
+ * a press that decided one of them (useCard) closes the others, and the cards moved on the screen together (lookAtBand).
  */
 const holds = new Map();
 const holdCards = (but = null) => { for (const [card, hold] of holds) if (card !== but) hold(); };
 
+/** The hold of every useSettle on the page: the cards' and the other confirmations'. */
+const settles = new Set();
 /**
- * What lay over the band is being closed — a sheet or the raw records (modal.js), a popover of the page's head (pilot.js,
- * view.js), a select list an option was chosen in (ApprovalDock) —: the cards it uncovers, or gives the focus back to, wait
- * their moment again. Called before the focus goes back.
+ * What lay over the page is being closed — a sheet or the raw records (modal.js), a popover of the page's head (pilot.js,
+ * view.js), a select list an option was chosen in (ApprovalDock) —: every button that keeps useSettle's moment, a card's or
+ * another confirmation's, waits it again, for any of them may be what is uncovered, or what the focus goes back to.
  */
-export function holdBand() { holdCards(); }
+export function holdConfirms() { for (const hold of settles) hold(); }
 
 /** Where the band's cards stood on the screen when last looked at: their box and the scroll places that move it; null while none is drawn. */
 let stood = null;
@@ -544,13 +545,13 @@ function Clock({ deadline, requestedAt, kind = 'gate', headless = false }) {
 
 /**
  * The moment a card's decision buttons wait (D19, D41), the one rule every card of the band keeps: after every drawing,
- * where its buttons are is looked at (controlsAt) — new here, or not where they were, they wait SETTLE_MS; the whole record
- * arriving starts the moment again (hold(), the card's to call); a card drawn or moved while the page was hidden waits from
- * when it is shown. A press counts from where it begins: one that began before the buttons were ready decides nothing,
- * however late it is let go, and a key held down from elsewhere never began here. Not ready is said with aria-disabled,
- * never the disabled attribute, which would drop the keyboard's focus. Only decisions take guard(): choosing an option is
- * not a decision and waits for nothing. The page's other confirmations keep the same rule (web/js/pilot.js DirectionHold),
- * each saying where its buttons are (`at`).
+ * where its buttons are is looked at (controlsAt) — new here, or not where they were, they wait SETTLE_MS; what lay over
+ * the page going (holdConfirms) and the whole record arriving (hold(), the card's to call) start the moment again; a card
+ * drawn or moved while the page was hidden waits from when it is shown. A press counts from where it begins: one that
+ * began before the buttons were ready decides nothing, however late it is let go, and a key held down from elsewhere never
+ * began here. Not ready is said with aria-disabled, never the disabled attribute, which would drop the keyboard's
+ * focus. Only decisions take guard(): choosing an option is not a decision and waits for nothing. The page's other
+ * confirmations keep the same rule (web/js/pilot.js DirectionHold), each saying where its buttons are (`at`).
  * @param {{current:Element|null}} card the card's element
  * @param {{at?:(card:Element) => number[]|null}} [o] where the buttons are, as numbers that change when they move; none
  *   while there are none. The band's cards by default (controlsAt)
@@ -578,6 +579,7 @@ export function useSettle(card, { at: placeOf = controlsAt } = {}) {
     };
     timer.current = setTimeout(settle, SETTLE_MS);
   };
+  useLayoutEffect(() => { settles.add(hold); return () => { settles.delete(hold); }; }, []);
   // After every drawing — the band draws its cards again whenever it was laid out anew — look where the buttons are.
   useLayoutEffect(() => {
     const at = card.current ? placeOf(card.current) : null;
@@ -1209,7 +1211,7 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
     document.addEventListener('focusin', onFocus);
     // The browser draws an open select list over the page, upwards where there is no room below: choosing uncovers the band.
     // A list closed without a choice says nothing to the page.
-    const onChoice = (e) => { if (e.target.tagName === 'SELECT') holdBand(); };
+    const onChoice = (e) => { if (e.target.tagName === 'SELECT') holdConfirms(); };
     document.addEventListener('change', onChoice, true);
     return () => { document.removeEventListener('scroll', onScroll, { capture: true }); document.removeEventListener('focusin', onFocus); document.removeEventListener('change', onChoice, true); };
   }, []);

@@ -8,7 +8,7 @@
 // keys stand down (main.js keysAreTaken). A snapshot draws no face, and has no face switch either.
 import { html, useLayoutEffect, useRef, useState } from './lib.js';
 import { t } from './i18n.js';
-import { holdBand } from './approvals.js';
+import { holdConfirms } from './approvals.js';
 
 /** This browser's key for the face switch (D95): '0' off; anything else, nothing stored or no storage, on. */
 export const FACES_KEY = 'centaur.faces';
@@ -90,8 +90,9 @@ export function ViewMenu({ faces, onFaces, snapshot = false, local = null, onLoc
   const close = () => { setOpen(false); btn.current?.focus(); };
   // A click outside closes it; the focus goes back to the button if it was in the popover (a click on something that
   // takes the focus then takes it from there). Listened for as soon as the popover is drawn, before the browser paints it:
-  // a click right after opening finds the listener there. As the popover goes, the approval band it lay over waits its
-  // moment again (approvals.js holdBand) — not after a click outside: that one was meant for what is in sight there.
+  // a click right after opening finds the listener there. As the popover goes, the confirmations of the page it lay over
+  // wait their moment again (approvals.js holdConfirms) — not after a click outside: that one was meant for what is in
+  // sight there.
   useLayoutEffect(() => {
     if (!open) return undefined;
     let outside = false;
@@ -111,7 +112,7 @@ export function ViewMenu({ faces, onFaces, snapshot = false, local = null, onLoc
     return () => {
       document.removeEventListener('mousedown', away, true);
       window.removeEventListener('keydown', esc, true);
-      if (!outside) holdBand();
+      if (!outside) holdConfirms();
     };
   }, [open]);
   const toggle = () => { if (open) close(); else { setTheme(themeChoiceFrom(kept(THEME_KEY))); setOpen(true); } };
