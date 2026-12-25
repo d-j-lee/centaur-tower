@@ -20,6 +20,7 @@ import { tmpDir } from '../helpers.js';
 import { t as word, setLang } from '../../web/js/i18n.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { bodyOf, launchBrowser, passOn } from './browser.js';
+import { clockTo, holdClock, passUntil, runClock, withClock } from './clock.js';
 
 /** The id of the n-th demo session (see src/demo/scenarios.js). */
 const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
@@ -438,6 +439,8 @@ function askAs(app, kind, who, n) {
 const allowOf = (page, a) => page.locator(`.approval[data-approval="${a.id}"] .btn.is-primary`);
 const wholeOf = (page, a) => page.waitForFunction((id) => { const c = document.querySelector(`.approval[data-approval="${id}"]`); return !!c && !c.querySelector('.approval-wait'); }, a.id);
 const left = (page, a) => page.waitForFunction((id) => !document.querySelector(`.approval[data-approval="${id}"]`), a.id);
+/** `left` with the page's clock held (clock.js): lets it pass, a little at a time, until the card is gone. */
+const gone = (page, a) => passUntil(page, 'the card is gone', (id) => (document.querySelector(`.approval[data-approval="${id}"]`) ? null : true), a.id, 10);
 /** What was sent, by the names the test gave its requests. */
 const sentFor = async (page, asked) => (await sent(page)).map((x) => `${Object.keys(asked).find((k) => x.url.endsWith(asked[k].id))} ${x.body.decision}`);
 const press = async (page, { x, y }) => { await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.up(); };
@@ -452,16 +455,20 @@ async function toTheEnd(page, asked) {
 test('two clicks on the last card\'s Allow decide that card alone: its leaving scrolls the band back, and the other card\'s Allow, now under the pointer, takes no press for 0.8 s', async (t) => {
   const app = await start(t);
   for (const [kind, gap] of [['gate', 120], ['permission', 250], ['gate', 450]]) {
-    const { page, context, problems } = await open(t, app.url, { viewport: { width: 1366, height: 633 } });
+    const { page, context, problems } = await open(t, app.url, { viewport: { width: 1366, height: 633 }, prepare: withClock });
     const asked = { A: askAs(app, kind, 'A', 8) };
     await ready(page, asked.A);
     asked.B = askAs(app, kind, 'B', 8);
     await ready(page, asked.B);
     await toTheEnd(page, asked);
     const spot = centre(await allowOf(page, asked.B).boundingBox());
+    await holdClock(page);
+    const first = await page.evaluate(() => performance.now());
     await press(page, spot);
-    await page.waitForTimeout(gap);
+    await gone(page, asked.B);
+    if (await page.evaluate((from) => performance.now() - from, first) < gap) await clockTo(page, first, gap);
     await press(page, spot);
+    await runClock(page);
     await page.waitForTimeout(500);
     assert.deepEqual(await sentFor(page, asked), ['B allow'], `${kind}, ${gap} ms apart`);
     assert.equal(app.desk.approvals.get(asked.A.id).decision, null, `${kind}, ${gap} ms apart: A still waits`);
@@ -474,17 +481,19 @@ test('two clicks on the last card\'s Allow decide that card alone: its leaving s
 test('a card whose buttons came under the hand because another left takes no press for 0.8 s, and then does', async (t) => {
   const app = await start(t);
   for (const [kind, viewport] of [['gate', { width: 1366, height: 633 }], ['permission', { width: 1280, height: 720 }], ['permission', { width: 1920, height: 945 }]]) {
-    const { page, context, problems } = await open(t, app.url, { viewport });
+    const { page, context, problems } = await open(t, app.url, { viewport, prepare: withClock });
     const asked = { A: askAs(app, kind, 'A', 8) };
     await ready(page, asked.A);
     asked.B = askAs(app, kind, 'B', 8);
     await ready(page, asked.B);
     await toTheEnd(page, asked);
     const what = `${kind} at ${viewport.width}×${viewport.height}`;
+    await holdClock(page);
     withdraw(app, asked.B);
-    await left(page, asked.B);
+    await gone(page, asked.B);
     const spot = centre(await allowOf(page, asked.A).boundingBox());
     await press(page, spot);
+    await runClock(page);
     await page.waitForTimeout(300);
     assert.deepEqual(await sentFor(page, asked), [], `${what}: a press at once decides nothing`);
     await ready(page, asked.A);
@@ -501,14 +510,16 @@ test('a card whose buttons came under the hand because another left takes no pre
 
 test('a press that decided one card closes the others for 0.8 s, though none of them moves', async (t) => {
   const app = await start(t);
-  const { page, problems } = await open(t, app.url, { viewport: { width: 1920, height: 1080 } });
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1920, height: 1080 }, prepare: withClock });
   const asked = { A: askAs(app, 'permission', 'A', 1) };
   await ready(page, asked.A);
   asked.B = askAs(app, 'permission', 'B', 1);
   await ready(page, asked.B);
   const [a, b] = [centre(await allowOf(page, asked.A).boundingBox()), centre(await allowOf(page, asked.B).boundingBox())];
+  await holdClock(page);
   await press(page, b);
   await press(page, a);
+  await runClock(page);
   await left(page, asked.B);
   assert.deepEqual(await sentFor(page, asked), ['B allow']);
   assert.deepEqual([centre(await allowOf(page, asked.A).boundingBox()), await page.evaluate(() => [document.querySelector('.dock-body').scrollTop, scrollY])], [a, [0, 0]], 'A stands where it stood');
@@ -524,7 +535,7 @@ test('the band moved on the screen by the page — which got shorter under its s
   const at = Date.now() - 1000;
   let lost = false;
   const moves = {
-    'a request less': { viewport: { width: 1920, height: 945 }, go: async (page, asked) => { withdraw(app, asked.B); await left(page, asked.B); } },
+    'a request less': { viewport: { width: 1920, height: 945 }, go: (page, asked) => withdraw(app, asked.B) },
     'another session': { viewport: { width: 1366, height: 633 }, go: (page) => page.locator('.strip').nth(1).click() },
     'a banner put away': { viewport: { width: 1366, height: 633 }, top: true, go: (page) => page.locator('.banner.is-skipped .linkish').click() },
     'a key that brings the open session\'s strip into sight': { viewport: { width: 1366, height: 633 }, top: true, open: 'last', go: (page) => page.keyboard.press('j') },
@@ -536,18 +547,22 @@ test('the band moved on the screen by the page — which got shorter under its s
     'the banner of a tower that hooks cannot find': { viewport: { width: 1366, height: 633 }, top: true, go: () => { lost = true; app.tower.broadcast('pilot', { ids: [] }); } },
     // Nothing of the band is drawn for it: the browser alone tells of the page's new scroll place, in its next frame.
     'a page shorter by something else': { viewport: { width: 1366, height: 633 }, go: (page) => page.evaluate(async () => {
+      const told = new Promise((done) => { document.addEventListener('scroll', done, { once: true }); });
       Object.assign(document.querySelector('.layout').style, { maxHeight: '200px', overflow: 'hidden' });
-      for (let i = 0; i < 2; i += 1) await new Promise((next) => { requestAnimationFrame(next); });
+      await told;
     }) },
   };
   for (const [what, { viewport, top = false, open: which = null, go }] of Object.entries(moves)) {
     const { page, context, problems } = await open(t, app.url, {
       viewport,
-      prepare: (p) => p.route('**/api/health**', async (route) => {
-        const response = await passOn(route);
-        const body = response && await bodyOf(response, route);
-        if (body) await route.fulfill({ response, json: { ...body, hooks: { ...(body.hooks ?? {}), unanswered: { at, cause: 'approval' } }, state: { ...body.state, ...(lost ? { found: false, foundError: 'tower.json: ENOSPC' } : {}) } } });
-      }),
+      prepare: async (p) => {
+        await withClock(p);
+        await p.route('**/api/health**', async (route) => {
+          const response = await passOn(route);
+          const body = response && await bodyOf(response, route);
+          if (body) await route.fulfill({ response, json: { ...body, hooks: { ...(body.hooks ?? {}), unanswered: { at, cause: 'approval' } }, state: { ...body.state, ...(lost ? { found: false, foundError: 'tower.json: ENOSPC' } : {}) } } });
+        });
+      },
     });
     lost = false;
     await page.locator('.banner.is-skipped').waitFor();
@@ -564,9 +579,11 @@ test('the band moved on the screen by the page — which got shorter under its s
     await page.waitForFunction((up) => (up ? scrollY === 0 : scrollY > 0 && document.querySelector('.dock').getBoundingClientRect().top === 0), top);
     for (const a of Object.values(asked)) await ready(page, a);
     const before = centre(await allowOf(page, asked.A).boundingBox());
+    await holdClock(page);
     await go(page, asked);
-    await page.waitForFunction((y) => { const r = document.querySelector('.approval .btn.is-primary').getBoundingClientRect(); return Math.abs(r.top + r.height / 2 - y) > 20; }, before.y);
+    await passUntil(page, 'the band has moved', (y) => { const r = document.querySelector('.approval .btn.is-primary').getBoundingClientRect(); return Math.abs(r.top + r.height / 2 - y) > 20 ? true : null; }, before.y, 10);
     await press(page, centre(await allowOf(page, asked.A).boundingBox()));
+    await runClock(page);
     await page.waitForTimeout(300);
     assert.deepEqual(await sentFor(page, asked), [], `${what}: a press at once decides nothing`);
     await ready(page, asked.A);
@@ -690,7 +707,7 @@ async function pilotOn(app) {
 test('what lay over the band went — a sheet, the raw records, a popover of the head, however it was closed — and its buttons take no press for 0.8 s, and then do', { timeout: 180_000 }, async (t) => {
   const app = await start(t);
   await pilotOn(app);
-  const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 768 } });
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 768 }, prepare: withClock });
   await page.waitForSelector('.top .ap-chip');
   await deck(page, DEMO(3));
   const wrong = [];
@@ -699,10 +716,11 @@ test('what lay over the band went — a sheet, the raw records, a popover of the
     await ready(page, asked.A);
     await opened(page);
     await page.waitForSelector(box);
-    await page.waitForTimeout(900);                                           // what its opening moved has settled
+    await holdClock(page);                                                    // and what its opening moved has settled
     await go(page);
     await page.waitForSelector(box, { state: 'detached' });
     await press(page, centre(await allowOf(page, asked.A).boundingBox()));
+    await runClock(page);
     await page.waitForTimeout(150);
     if ((await sentFor(page, asked)).length) wrong.push(`${what}, closed by ${way}`);
     else {
@@ -722,12 +740,14 @@ test('what lay over the band went — a sheet, the raw records, a popover of the
 test('an option chosen in a select list, which can lie over the band — the buttons take no press for 0.8 s, and then do', async (t) => {
   const app = await start(t);
   app.desk.poolAdd('test drafts', { origin: 'typed', snippet: false, by: 'test' });
-  const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 768 } });
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 768 }, prepare: withClock });
   await page.waitForSelector('.pool-to');
   const asked = { A: askAs(app, 'permission', 'A', 1) };
   await ready(page, asked.A);
+  await holdClock(page);
   await page.selectOption('.pool-to', { index: 1 });
   await press(page, centre(await allowOf(page, asked.A).boundingBox()));
+  await runClock(page);
   await page.waitForTimeout(300);
   assert.deepEqual(await sentFor(page, asked), [], 'a press at once decides nothing');
   await ready(page, asked.A);
@@ -739,18 +759,19 @@ test('an option chosen in a select list, which can lie over the band — the but
 
 test('two Enters on a sheet\'s Close decide nothing: the focus goes back to the Allow it was opened from, and that takes no Enter for 0.8 s', async (t) => {
   const app = await start(t);
-  const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 768 } });
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 768 }, prepare: withClock });
   const asked = { A: askAs(app, 'permission', 'A', 1) };
   await ready(page, asked.A);
   await allowOf(page, asked.A).focus();
   await page.keyboard.press('?');
   await page.waitForSelector('.key-sheet');
-  await page.waitForTimeout(900);
+  await holdClock(page);
   await page.keyboard.press('Tab');
   await page.keyboard.press('Enter');
-  await page.waitForTimeout(150);
+  await page.waitForSelector('.key-sheet', { state: 'detached' });
   assert.ok(await allowOf(page, asked.A).evaluate((el) => el === document.activeElement), 'the focus is back on Allow');
   await page.keyboard.press('Enter');
+  await runClock(page);
   await page.waitForTimeout(300);
   assert.deepEqual(await sentFor(page, asked), [], 'the second Enter decides nothing');
   await ready(page, asked.A);

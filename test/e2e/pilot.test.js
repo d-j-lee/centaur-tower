@@ -30,6 +30,7 @@ import { buildSnapshot, renderSnapshot } from '../../src/snapshot/snapshot.js';
 import { ko as pilotKo, en as pilotEn } from '../../web/js/strings/pilot.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { bodyOf, launchBrowser, passOn } from './browser.js';
+import { holdClock, passUntil, runClock, withClock } from './clock.js';
 
 /** The width from which the chip draws its level's name: web/js/pilot.js CHIP_WORD_PX, read from the module's source. */
 const WORD_PX = Number(/export const CHIP_WORD_PX = (\d+);/.exec(fs.readFileSync(new URL('../../web/js/pilot.js', import.meta.url), 'utf8'))?.[1]);
@@ -1329,7 +1330,7 @@ test('restart: the banner says the whole direction is shown only and matches the
 
 test('보고 고치기 brings the card into sight, and the band of requests goes up the screen with the page: its Allow takes no press for 0.8 s, and then does', { timeout: 60_000 }, async (t) => {
   const { app } = await restarted(t, '이번 주 결제 리팩터링을 끝낸다.');
-  const { page, seen } = await open(t, app, { ready: '.ap-restart', width: 1366, height: 633 });
+  const { page, seen } = await open(t, app, { ready: '.ap-restart', width: 1366, height: 633, before: withClock });
   const decided = [];
   page.on('request', (r) => { if (r.method() === 'POST' && r.url().includes('/api/approvals/')) decided.push(JSON.parse(r.postData()).decision); });
   const a = app.desk.requestApproval({ tool: 'Bash', sessionId: 'f0000001-de00-4000-8000-000000000001', rule: 'force-push', cwd: '/work/infra', why: '', command: 'echo 1\necho 2\ngit push --force origin main', segment: 'git push --force origin main' });
@@ -1339,9 +1340,11 @@ test('보고 고치기 brings the card into sight, and the band of requests goes
   const press = async () => { const b = await allow.boundingBox(); await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2); };
   await ready();
   const { y } = await allow.boundingBox();
+  await holdClock(page);
   await page.locator('.ap-restart-review').click();
-  await page.waitForFunction((was) => document.querySelector('.approval .btn.is-primary').getBoundingClientRect().top < was - 20, y);
+  await passUntil(page, 'the band has gone up', (was) => (document.querySelector('.approval .btn.is-primary').getBoundingClientRect().top < was - 20 ? true : null), y, 10);
   await press();
+  await runClock(page);
   await pause(300);
   assert.deepEqual(decided, [], 'a press at once decides nothing');
   await ready();
@@ -2196,7 +2199,7 @@ test('what was on screen of a text counts across a resize only while the text is
 
 test('what lay over the page went — the connections, the autopilot\'s popover, the view\'s — and neither 방향 다시 켜기 nor an editor\'s [저장] takes a press for 0.8 s, and then does', { timeout: 60_000 }, async (t) => {
   const { app, id } = await restarted(t, '이번 주 결제 리팩터링을 끝낸다.');
-  const { page, seen } = await open(t, app, { ready: '.ap-restart' });
+  const { page, seen } = await open(t, app, { ready: '.ap-restart', before: withClock });
   const covers = {
     'the connections': [() => page.click('.top .top-clients'), '.clients'],
     'the autopilot\'s popover': [() => page.click('.top .ap-chip'), '.ap-menu'],
@@ -2216,11 +2219,12 @@ test('what lay over the page went — the connections, the autopilot\'s popover,
       await ready(page);
       await opened();
       await page.waitForSelector(box);
-      await pause(900);
+      await holdClock(page);                                // and what its opening moved has settled
       const at = await page.locator(selector).boundingBox();
       await page.keyboard.press('Escape');
       await page.waitForSelector(box, { state: 'detached' });
       await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+      await runClock(page);
       await pause(200);
       if (early.length) wrong.push(what);
       early = [];
