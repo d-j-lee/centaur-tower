@@ -519,7 +519,7 @@ test('a press that decided one card closes the others for 0.8 s, though none of 
   assert.deepEqual(problems, []);
 });
 
-test('the band moved on the screen by the page — which got shorter under its scroll place, or went to a strip that was opened or to a field a key put the cursor in, or lost or got a banner — takes no press for 0.8 s', async (t) => {
+test('the band moved on the screen by the page — which got shorter under its scroll place, or went to a strip that was opened or to a field a key put the cursor in, or back to the view before, or lost or got a banner — takes no press for 0.8 s', async (t) => {
   const app = await start(t);
   const at = Date.now() - 1000;
   let lost = false;
@@ -529,6 +529,8 @@ test('the band moved on the screen by the page — which got shorter under its s
     'a banner put away': { viewport: { width: 1366, height: 633 }, top: true, go: (page) => page.locator('.banner.is-skipped .linkish').click() },
     'a key that brings the open session\'s strip into sight': { viewport: { width: 1366, height: 633 }, top: true, open: 'last', go: (page) => page.keyboard.press('j') },
     'the key to the search, at the page\'s top': { viewport: { width: 1366, height: 633 }, go: (page) => page.keyboard.press('/') },
+    // The page goes to the top of the view that comes back, and the browser may put it at the place it kept for that view first.
+    'the browser\'s Back': { viewport: { width: 1366, height: 633 }, open: 'last', go: (page) => page.evaluate(() => history.back()) },
     'the key to the composer, below in the page': { viewport: { width: 1366, height: 633 }, top: true, open: 'last', go: (page) => page.keyboard.press('n') },
     'a key that brings another turn\'s row into sight': { viewport: { width: 1366, height: 633 }, top: true, open: 'last', go: (page) => page.keyboard.press('[') },
     'the banner of a tower that hooks cannot find': { viewport: { width: 1366, height: 633 }, top: true, go: () => { lost = true; app.tower.broadcast('pilot', { ids: [] }); } },
