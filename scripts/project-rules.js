@@ -9,8 +9,9 @@
 // name of rule 8 counts as an object's key too, which is how a template takes it (`{ srcdoc: text }`).
 // Not seen: a global or a sink not listed below (`new EventSource`, `Document.parseHTMLUnsafe`), one reached through another
 // object (`window.fetch`, `module.require`, `frame.contentDocument.write`), a name taken apart (`const { now } = Date`,
-// `const { fetch: get } = globalThis`), asked for by a key (`Date['now']`), built at run time, or written in an HTML file or in
-// a script that a string holds.
+// `const { fetch: get } = globalThis`), asked for by a key (`Date['now']`), `Date` handed on as a value (`(clock = Date) =>
+// clock.now()`: a check of what a value is hands it on too), built at run time, or written in an HTML file or in a script that
+// a string holds.
 import fs from 'node:fs';
 import path from 'node:path';
 import { readModule } from './hook-closure.js';
@@ -27,13 +28,26 @@ export const BY_DESIGN = [
   ['src/core/outcome.js', 'process', 'a parameter of that name: what is known of the session\'s process, given by the caller'],
 ];
 
-/** A global by its name, called or as a value: not a property of another object (`row.process`), but after a spread, or as globalThis's. */
-const global = (rest) => new RegExp(String.raw`(?<![\w$#])(?<!(?<!\.\.)\.)(?:globalThis\s*\.\s*)?${rest}`, 'g');
+/**
+ * Where a name starts and ends: `process$` and `process값` are other names, and one after a dot is a property of what stands
+ * before it, on the line before too (a comment is blank here), but not after a spread's three. A name is asked for first, so
+ * that a long comment is not read back from each of its letters.
+ */
+const START = String.raw`(?<![\p{ID_Continue}$#])(?=\p{ID_Start})(?<!(?<!\.\.)\.\s*)`;
+const END = String.raw`(?![\p{ID_Continue}$])`;
+const DOT = String.raw`\s*\??\.\s*`;
+const OF_GLOBAL = `(?:globalThis${DOT})?`;
+/** A global by its name, called or as a value, or as globalThis's: not a property of another object (`row.process`). */
+const global = (rest) => new RegExp(`${START}${OF_GLOBAL}(?:${rest})`, 'gu');
+const CALL = String.raw`\s*(?:\?\.\s*)?\(`;
+const REQUIRE = new RegExp(String.raw`${START}require${CALL}\s*(?:(['"])( *)\1\s*\))?`, 'gu');
+/** Date asked for the time now: called without `new` whatever it is given, or made of nothing. A call's match ends at the name, as `defines` wants it. */
+const DATE_NOW = [String.raw`Date(?=${CALL}\s*\))`, String.raw`(?<!${START}new\s+${OF_GLOBAL})Date(?=${CALL})`, String.raw`new\s+${OF_GLOBAL}Date${END}(?!\s*[(.[\w$])`].join('|');
 const CORE = [
-  ['Date.now', global(String.raw`Date\s*\.\s*now\b`)],
-  ['performance.now', global(String.raw`performance\s*\.\s*now\b`)],
-  ['new Date()', global(String.raw`(?:Date\s*\(\s*\)|new\s+Date\b(?!\s*[(.[\w$]))`)],
-  ...['setTimeout', 'setInterval', 'setImmediate', 'fetch', 'WebSocket', 'process'].map((name) => [name, global(String.raw`${name}\b`)]),
+  ['Date.now', global(`Date${DOT}now${END}`)],
+  ['performance.now', global(`performance${DOT}now${END}`)],
+  ['new Date()', global(DATE_NOW)],
+  ...['setTimeout', 'setInterval', 'setImmediate', 'fetch', 'WebSocket', 'process'].map((name) => [name, global(`${name}${END}`)]),
 ];
 /**
  * Whether the name at `from`–`to` is given there to something of the file's own, and no global is read: an object's key (not
@@ -68,7 +82,7 @@ function breaksOf(file, src) {
   const out = [];
   const asked = loads.map(({ at, spec }) => ({ at, spec, by: 'import' }));
   // A string's text is blanked in `code`, letter for letter: the quotes say where it stands in `src`.
-  for (const m of code.matchAll(/(?<![\w$#.])require\s*\(\s*(?:(['"])( *)\1\s*\))?/g)) {
+  for (const m of code.matchAll(REQUIRE)) {
     if (defines(code, m.index, m.index + 'require'.length)) continue;
     const from = m.index + m[0].indexOf(m[1] ?? '') + 1;
     asked.push({ at: m.index, spec: m[1] ? src.slice(from, from + m[2].length) : null, by: 'require' });

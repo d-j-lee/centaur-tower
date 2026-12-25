@@ -58,6 +58,8 @@ test('rule 1: a module asked for by require, and createRequire that makes one, i
   assert.deepEqual(breaksIn({ 'src/core/a.cjs': "const fs = require('node:fs');\n", 'src/core/b.mjs': 'export const now = () => Date.now();\n' }).breaks, ["src/core/a.cjs:1 require 'node:fs'", 'src/core/b.mjs:1 Date.now']);
   // A method or a function defined under that name loads nothing; a call of it with no name of a module still counts.
   assert.deepEqual(breaksIn({ 'src/a.js': 'export class Kit { require(name) { return name; } }\nexport const kit = { require(name) { return name; } };\nexport function require(name) {\n  return name;\n}\nif (require(kit)) { kit.require(1); }\n' }).breaks, ['src/a.js:6 require(…)']);
+  // Asked for with `?.`; and a method of that name, its dot on the line before.
+  assert.deepEqual(breaksIn({ 'src/a.js': "export const ws = globalThis.name && require?.('ws');\nexport const at = (kit) => kit.\n  require('ws');\n" }).breaks, ["src/a.js:1 require 'ws'"]);
 });
 
 test('rule 3: src/core loads no module of Node\'s and none outside src/core, reads no clock, sets no timer, asks no network, and touches no process', () => {
@@ -91,6 +93,20 @@ test('rule 3: src/core loads no module of Node\'s and none outside src/core, rea
     ['export const pidOf = (of) => of(process);', 'process'],
     ['export const open = (url) => new WebSocket(url);', 'WebSocket'],
     ['export const Socket = globalThis.WebSocket;', 'WebSocket'],
+    // … asked for with `?.` in the place of a dot, and Date called without `new`: it gives the time now, whatever it is given.
+    ['export const ageOf = (ts) => Date?.now() - ts;', 'Date.now'],
+    ['export const ageOf = (ts) => globalThis?.Date?.now() - ts;', 'Date.now'],
+    ['export const took = (from) => performance?.now?.() - from;', 'performance.now'],
+    ['export const ask = (url) => globalThis?.fetch(url);', 'fetch'],
+    ['export const pid = () => globalThis?.process?.pid;', 'process'],
+    ['export const soon = (fn) => globalThis ?. setTimeout(fn, 1);', 'setTimeout'],
+    ['export const today = (ts) => Date(ts);', 'new Date()'],
+    ['export const today = (ts) => globalThis.Date(ts);', 'new Date()'],
+    ['export const today = () => Date?.();', 'new Date()'],
+    ['export const today = () => new globalThis.Date();', 'new Date()'],
+    // … after a dot that names no property of anything: a spread's, however it is spaced, and one in a template's text.
+    ['export const env = () => ({ ... process.env });', 'process'],
+    ['export const said = (row) => `${row.id}. ${process.pid}`;', 'process'],
   ]) {
     const text = `/** One line above. */\n${code}\n`;
     assert.deepEqual(breaksIn({ 'src/core/pilot/a.js': text }).breaks, [`src/core/pilot/a.js:2 ${what}`], code);
@@ -116,6 +132,15 @@ test('rule 3: src/core loads no module of Node\'s and none outside src/core, rea
     '}',
     '',
   ].join('\n') }).breaks, []);
+  // A property whose dot ends its line, or has a comment after it; a longer name that holds one of these; a time given to
+  // `new Date` however it is written, a method of that name, and Date asked for what is no clock.
+  for (const code of [
+    'export const pid = (row) => row.\n  process.pid;', 'export const pid = (row) => row?.\n  process;', 'export const pid = (row) => row. /* its own */ process.pid;',
+    'export const get = (io) => io. // the caller\'s\n  fetch;', 'export const at = (row) => row.\n  Date.now();', 'export const at = (row) => row.\n  Date(1);',
+    'export const process$ = 1;', 'export const process값 = 1;', 'export const 값process = 1;', 'export const of = (fetch값) => fetch값(1);', 'export const now$ = (Date$) => Date$.now() + Date.now$;',
+    'export const day = (ts) => new\n  Date(ts);', 'export const day = (ts) => new globalThis.Date(ts);', 'export class Kit { Date(ts) { return ts; } }',
+    'export const at = (text) => Date.parse(text) + Date?.UTC(2026, 0);', 'export const isDay = (x) => x instanceof Date || x?.constructor === Date;',
+  ]) assert.deepEqual(breaksIn({ 'src/core/a.js': `${code}\n` }).breaks, [], code);
   // One let through by name, in its own file only; an exception nothing needs is reported.
   const files = { 'src/core/a.js': 'export const open = (process) => process.agentOpen;\n', 'src/core/b.js': 'export const one = 1;\n' };
   assert.deepEqual(breaksIn(files, [['src/core/a.js', 'process', 'a parameter of that name']]), { breaks: [], idle: [] });
