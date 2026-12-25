@@ -11,7 +11,7 @@ globalThis.window ??= {
 };
 globalThis.localStorage ??= { getItem: () => null, setItem: noop };
 globalThis.document ??= { addEventListener: noop, activeElement: null };
-const { subscribe, api, STREAM_QUIET_MS, PRESENCE_TIMEOUT_MS } = await import('../../web/js/api.js');
+const { subscribe, api, STREAM_QUIET_MS, PRESENCE_TIMEOUT_MS, POOL_TIMEOUT_MS } = await import('../../web/js/api.js');
 
 /** A response whose body yields `frames` (each after `gap` ms) and then nothing, ever — until the request is aborted. */
 function stalled(frames = [], gap = 0) {
@@ -64,6 +64,28 @@ test('presence that gets no answer within its time is a request the tower did no
     assert.ok(asked?.signal, 'the request carries a signal that ends it');
   } finally { globalThis.fetch = was; }
   assert.equal(PRESENCE_TIMEOUT_MS, 10_000);
+});
+
+test('a write of the pool that gets no answer within its time is one the tower did not answer (status 0), whichever it is', async () => {
+  const was = globalThis.fetch;
+  const asked = [];
+  globalThis.fetch = (url, init) => {
+    asked.push(`${init.method} ${url}`);
+    return new Promise((resolve, reject) => { init.signal?.addEventListener('abort', () => reject(Object.assign(new Error('timed out'), { name: 'TimeoutError' }))); });
+  };
+  const unanswered = async (write) => {
+    let timer;
+    const silent = new Promise((resolve) => { timer = setTimeout(() => resolve('still waiting'), 2000); });
+    try { return await Promise.race([write.then(() => 'answered', (e) => e.status), silent]); } finally { clearTimeout(timer); }
+  };
+  try {
+    assert.equal(await unanswered(api.poolAdd('words', { snippet: true }, 50)), 0);
+    assert.equal(await unanswered(api.poolEdit('p1', { text: 'words', rev: 1 }, 50)), 0);
+    assert.equal(await unanswered(api.poolDrop('p1', 1, 50)), 0);
+    assert.equal(await unanswered(api.poolAssign('p1', 's1', 'now', 1, 50)), 0);
+  } finally { globalThis.fetch = was; }
+  assert.deepEqual(asked, ['POST api/pool', 'PATCH api/pool/p1', 'DELETE api/pool/p1?rev=1', 'POST api/pool/p1/assign']);
+  assert.equal(POOL_TIMEOUT_MS, 30_000);
 });
 
 // ── what the page holds of a long session (SCALE-5, SCALE-6: the page halves of D68) ─────────────────────────

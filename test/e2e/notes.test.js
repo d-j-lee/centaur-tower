@@ -13,6 +13,7 @@ import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
 import { ko as KO, en as EN } from '../../web/js/strings/desk.js';
+import { ko as NOTES } from '../../web/js/strings/notes.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { bodyOf, launchBrowser, passOn } from './browser.js';
 
@@ -659,6 +660,66 @@ test('leaving the briefing while a pool draft is being added and coming back: Ad
   await page.waitForFunction(() => document.querySelector('.pool-field').value === '' && !document.querySelector('.pool-board .form-error'));
   assert.deepEqual(app.desk.pool().map((x) => x.text).sort(), ['거절될 초안', '한 번만 넣을 초안']);
   assert.deepEqual(seen.problems.filter((p) => !/status of 429/.test(p)), []);
+});
+
+test('a write of the pool that gets no answer: the page says it may have gone in and where to look, keeps the words and can be used again; a draft that did go in is in the list below them', async (t) => {
+  const s = working(8, '/work/pool-silent');
+  const { app } = await tower(t, [s]);
+  const snippet = app.desk.poolAdd('여러 번 쓰는 초안', { origin: 'typed', snippet: true, by: 'test' });
+  const { page, seen } = await open(t, app);
+  // The page's limit on these writes, a moment long while one is not answered.
+  await page.evaluate(() => { const real = AbortSignal.timeout; AbortSignal.timeout = (ms) => real.call(AbortSignal, ms === 30_000 && window.__short ? 400 : ms); });
+  const short = (on) => page.evaluate((v) => { window.__short = v; }, on);
+  /** The next POST of the pool gets no answer, whether it `reaches` the tower or not. */
+  const silence = async (reaches) => {
+    let done = false;
+    await short(true);
+    await page.route('**/api/pool{,/**}', async (route) => {
+      if (done || route.request().method() !== 'POST') return route.fallback();
+      done = true;
+      if (reaches) await route.fetch();
+    });
+  };
+  const said = page.locator('.pool-board .form-error');
+  const add = page.locator('.pool-board .pool-add');
+  const texts = () => app.desk.pool().map((x) => x.text).filter((x) => x !== snippet.text);
+  // It reached the tower: the draft is in the list, and the words are still in the field.
+  await silence(true);
+  await page.fill('.pool-board .pool-field', '들어간 초안');
+  await add.click();
+  await said.waitFor();
+  assert.equal(await said.innerText(), NOTES['nt.pool.unanswered']);
+  await page.locator('.pool-board li[data-pool]', { hasText: '들어간 초안' }).waitFor();
+  assert.equal(await page.inputValue('.pool-board .pool-field'), '들어간 초안');
+  assert.equal(await add.isDisabled(), false);
+  assert.deepEqual(texts(), ['들어간 초안']);
+  // It did not: nothing in the list, and one more press adds it once.
+  await silence(false);
+  await page.fill('.pool-board .pool-field', '들어가지 않은 초안');
+  await add.click();
+  await page.waitForFunction(() => document.querySelector('.pool-add').disabled);
+  await page.waitForFunction(() => !document.querySelector('.pool-add').disabled && !!document.querySelector('.pool-board .form-error'));
+  assert.equal(await said.innerText(), NOTES['nt.pool.unanswered']);
+  assert.deepEqual(texts(), ['들어간 초안']);
+  await short(false);
+  await add.click();
+  await page.waitForFunction(() => document.querySelector('.pool-field').value === '' && !document.querySelector('.pool-board .form-error'));
+  assert.deepEqual(texts().sort(), ['들어가지 않은 초안', '들어간 초안']);
+  // Beside a session, a snippet given to it: the snippet stays in the pool, so the words name the session too. They are
+  // said also when the pool cannot be read after it.
+  await page.setViewportSize({ width: 1680, height: 950 });
+  await page.evaluate((h) => { location.hash = h; }, `#/s/${s.id}`);
+  await page.waitForSelector('.deck h1');
+  await page.locator('.card-notes .pool-open').click();
+  await page.locator(`.pool-card li[data-pool="${snippet.id}"]`).waitFor();
+  await silence(true);
+  await page.route('**/api/pool', (route) => route.abort());
+  await page.locator(`.pool-card li[data-pool="${snippet.id}"] button[data-when="hold"]`).click();
+  await page.waitForFunction((want) => document.querySelector('.pool-card .form-error')?.innerText === want, NOTES['nt.pool.unanswered']);
+  await page.waitForTimeout(300);                         // the read after it has failed
+  assert.equal(await page.locator('.pool-card .form-error').innerText(), NOTES['nt.pool.unanswered']);
+  assert.deepEqual(app.desk.listDirectives(s.id).map((x) => x.text), [snippet.text], 'it did reach the session');
+  assert.deepEqual(seen.problems.filter((p) => !/ERR_FAILED \(\/api\/pool\)/.test(p)), []);
 });
 
 test('words that may reorder on screen are drawn with their marks in the pool, the queue and the memos; a field seeded with them says so', async (t) => {

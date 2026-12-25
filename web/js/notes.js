@@ -885,7 +885,7 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
     bindTo({ id: m.id, rev: m.rev }, m.text, 'saved');
     field.current?.focus();
   };
-  const act = async (work) => { setError(''); try { await work(); } catch (e) { setError(explain(e)); } finally { load(); } };
+  const act = async (work, why = explain) => { setError(''); try { await work(); } catch (e) { setError(why(e)); } finally { load(); } };
   // Deleting the memo the field writes to: what waited to be saved to it is let go with it.
   const drop = (m) => act(async () => {
     const slot = live.current.slot;
@@ -895,7 +895,7 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
     if (mineToo && live.current.slot === slot) bindTo(null, '', 'idle');
   });
   const confirm = (m) => act(() => api.editMemo(d.id, m.id, { rev: m.rev }));
-  const toPool = (m) => act(() => api.poolAdd(m.text.slice(0, DIRECTIVE_MAX), { origin: 'memo' }));
+  const toPool = (m) => act(() => api.poolAdd(m.text.slice(0, DIRECTIVE_MAX), { origin: 'memo' }), poolRefusal);
   const list = (memos ?? []).slice(-MEMOS_SHOWN);
   const words = { typing: t('nt.memo.typing'), saving: t('nt.memo.saving'), saved: t('nt.memo.saved'), failed: t('nt.memo.failed', { why: error }), stale: t('nt.memo.stale'), gone: t('nt.memo.gone') };
   const alarm = shown === 'failed' || shown === 'stale' || shown === 'gone';
@@ -938,6 +938,12 @@ function PoolText({ p }) {
 const poolOf = (r) => (Array.isArray(r) ? r : Array.isArray(r?.pool) ? r.pool : []);
 
 /**
+ * Why a write of the pool failed. One that got no answer may have gone through: a second press would make a second draft, or
+ * give a session a snippet twice, so the words say where to look first.
+ */
+export const poolRefusal = (e) => (e?.status === 0 ? t('nt.pool.unanswered') : explain(e));
+
+/**
  * The prompt pool in the rail, for this session: read only when asked for (the deck's reads stay what they are), then
  * again when the stream says the pool changed. A snippet goes into the composer in one click; any draft goes to this
  * session at the delivery time chosen.
@@ -947,13 +953,14 @@ export function PoolCard({ d, offline, news = 0 }) {
   const [items, setItems] = useState(null);       // null: not asked for
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const load = () => api.pool().then((r) => { setItems(poolOf(r)); }, (e) => { setItems((x) => x ?? []); setError(explain(e)); });
+  // (A pool that could not be read does not take the place of why the write before it failed.)
+  const load = () => api.pool().then((r) => { setItems(poolOf(r)); }, (e) => { setItems((x) => x ?? []); setError((x) => x || explain(e)); });
   useEffect(() => { if (items !== null) load(); }, [news]);
   if (isSnapshot || !d) return null;
   if (items === null) return html`<div class="pool-card"><button class="linkish pool-open" disabled=${offline} onClick=${load}>${t('nt.pool.open')}</button></div>`;
   const assign = async (p, when) => {
     setBusy(true); setError('');
-    try { await api.poolAssign(p.id, d.id, when, p.rev); } catch (e) { setError(explain(e)); } finally { setBusy(false); load(); }
+    try { await api.poolAssign(p.id, d.id, when, p.rev); } catch (e) { setError(poolRefusal(e)); } finally { setBusy(false); load(); }
   };
   return html`<div class="pool-card">
     <p class="memo-label"><b>${t('pool.label')}</b></p>
@@ -1015,7 +1022,9 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   const refused = drafts.get('pool.refused') ?? null;
   const setRefused = (next) => keepPool('pool.refused', next);
   const [failed, setError] = useState('');       // the pool could not be read, or words not copied
-  const error = failed || (refused ? explain(refused) : '');
+  // (A write that got no answer is said before a pool that could not be read: it holds what to look at before another press.)
+  const why = refused ? poolRefusal(refused) : '';
+  const error = refused?.status === 0 ? why : failed || why;
   const [note, setNote] = useState('');
   const [to, setTo] = useState({});              // draft id → session id
   const [when, setWhen] = useState({});          // draft id → delivery time
