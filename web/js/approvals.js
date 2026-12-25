@@ -45,8 +45,8 @@ const NOTE_MAX = 500;      // what the tower keeps of a note
 const PLAN_NOTE_MAX = 4000; // what the tower keeps of a plan's feedback (design-answer §5.1)
 const OTHER_MAX = 2000;     // what a question's own answer may hold (src/core/answer.js MAX_OTHER)
 // Allow and Deny do nothing for this long after their card comes on screen or moves there by anything but the human's own
-// scrolling, or after a press decided another card: a press that was aimed at whatever was there a moment ago must not
-// become a decision.
+// scrolling, after what lay over the band was closed, or after a press decided another card: a press that was aimed at
+// whatever was there a moment ago must not become a decision.
 const SETTLE_MS = 800;
 // A request the gate gave back to the terminal stays in the band of its session this long (ARCHITECTURE, the approvals area).
 const GIVEN_BACK_MS = 10 * 60_000;
@@ -451,10 +451,17 @@ const moved = (a, b) => a.length !== b.length || a.some((v, i) => Math.abs(v - b
 
 /**
  * What starts every card's moment again at once (useSettle's hold, by the card), beside each card's look at its own place:
- * a press that decided one of them (useCard) closes the others, and the cards moved on the screen together (lookAtBand).
+ * a press that decided one of them (useCard) closes the others, the cards moved on the screen together (lookAtBand), and
+ * what lay over them went (holdBand).
  */
 const holds = new Map();
 const holdCards = (but = null) => { for (const [card, hold] of holds) if (card !== but) hold(); };
+
+/**
+ * What lay over the band is being closed — a sheet or the raw records (modal.js), a popover of the page's head (pilot.js,
+ * view.js) —: the cards it uncovers, or gives the focus back to, wait their moment again. Called before the focus goes back.
+ */
+export function holdBand() { holdCards(); }
 
 /** Where the band's cards stood on the screen when last looked at: their box and the scroll places that move it; null while none is drawn. */
 let stood = null;

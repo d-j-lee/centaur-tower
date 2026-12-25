@@ -44,7 +44,7 @@ import { api, isSnapshot } from './api.js';
 import { Pieces, SessionName } from './rack.js';
 import { sessionHash } from './route.js';
 import { useDraft } from './notes.js';
-import { lookAtBand, useSettle } from './approvals.js';
+import { holdBand, lookAtBand, useSettle } from './approvals.js';
 
 /** How long "personal" waits before it can be saved or confirmed: a declaration that widens (D19). */
 export const SETTLE_MS = 800;
@@ -298,11 +298,14 @@ export function PilotChip({ status, told: held = null, wide = false, offline = f
   useEffect(() => () => clearTimeout(unbox.current), []);
   // As the view's popover: a click outside closes it (the focus back on the chip if it was inside), and Esc is the
   // popover's while it is open, wherever the focus is — heard on the window in the capture phase, before the page's own
-  // Esc, which never hears it. Listened for as soon as it is drawn, before the browser paints it.
+  // Esc, which never hears it. Listened for as soon as it is drawn, before the browser paints it. As it goes, the band it
+  // lay over waits its moment again — not after a click outside: that one was meant for what is in sight there.
   useLayoutEffect(() => {
     if (!open) return undefined;
+    let outside = false;
     const away = (e) => {
       if (!box.current || box.current.contains(e.target)) return;
+      outside = true;
       const inside = box.current.contains(document.activeElement);
       setOpen(false);
       if (inside) btn.current?.focus();
@@ -310,7 +313,11 @@ export function PilotChip({ status, told: held = null, wide = false, offline = f
     const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); setOpen(false); btn.current?.focus(); } };
     document.addEventListener('mousedown', away, true);
     window.addEventListener('keydown', esc, true);
-    return () => { document.removeEventListener('mousedown', away, true); window.removeEventListener('keydown', esc, true); };
+    return () => {
+      document.removeEventListener('mousedown', away, true);
+      window.removeEventListener('keydown', esc, true);
+      if (!outside) holdBand();
+    };
   }, [open]);
   if (status?.enabled !== true) return null;
   const close = () => { setOpen(false); btn.current?.focus(); };
