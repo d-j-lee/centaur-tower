@@ -176,21 +176,19 @@ test('a snapshot opens from disk with no server, no network and no script blocke
   await context.close();
 });
 
-test('a snapshot read again after a reload is where it was read', async () => {
+test('a snapshot leaves the scroll place of a reload to the browser, which the tower\'s page takes from it', async () => {
   const file = path.join(tmpDir('centaur-snap-'), 'snapshot.html');
   fs.writeFileSync(file, renderSnapshot(await buildSnapshot(app.index)));
   const { page, context, problems, seen } = await open(pathToFileURL(file).href, { viewport: { width: 1280, height: 600 } });
   await waitOrTell(page, '.strip', seen);
-  await page.click('.strip:has-text("ts-migration")');
-  await page.waitForSelector('.deck h1');
-  await page.evaluate(() => window.scrollTo(0, 90));
-  await page.waitForFunction(() => window.scrollY === 90);
-  await page.waitForTimeout(300);                         // the browser writes the place down a moment after the scroll
-  await page.reload();
-  await page.waitForSelector('.deck h1');
-  await page.waitForFunction(() => window.scrollY === 90, null, { timeout: 5000 });
+  assert.equal(await page.evaluate(() => history.scrollRestoration), 'auto');
   assert.deepEqual(problems, []);
   await context.close();
+  const live = await open(app.url);
+  await waitOrTell(live.page, '.strip', live.seen);
+  assert.equal(await live.page.evaluate(() => history.scrollRestoration), 'manual');
+  assert.deepEqual(live.problems, []);
+  await live.context.close();
 });
 
 test('a snapshot fragment works inside a host page that does not pass the address hash along', async () => {

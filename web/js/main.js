@@ -334,7 +334,7 @@ function App() {
   }, []);
   // Another view or session of the tower's page starts at its top (the next effect), so the browser keeps no scroll place
   // for Back and Forward: it would put the page there first, and that reads as the human's own scrolling (approvals.js
-  // lookAtBand). A snapshot has nothing to press, and a reload of it goes back to where it was read.
+  // lookAtBand). A snapshot has nothing to press, and there the browser may bring a reload back to where it was read.
   useEffect(() => { if (!isSnapshot) history.scrollRestoration = 'manual'; }, []);
   useEffect(() => {
     loadDetail();
