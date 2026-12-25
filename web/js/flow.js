@@ -7,10 +7,11 @@ import { html, cx, store, useEffect, useRef, useState } from './lib.js';
 import { t, tOr } from './i18n.js';
 import { clock, compact, dur, explain, legible, marked } from './format.js';
 import { api } from './api.js';
+import { lookAtBand } from './approvals.js';
 import { Turn } from './story.js';
 import { Markdown } from './markdown.js';
 import { kindWord as ledgerKind, approvalOutcome, askOutcome, directiveOutcome, followedWords, ledgerWords, onlyLaunched, ranAnyway, restsOnUnseen } from './ledger.js';
-import { outboundWords, turnStateKey, wakeGlyph, wakeLabel } from './words.js';
+import { entryText, outboundWords, turnStateKey, wakeGlyph, wakeLabel, wordlessLabel } from './words.js';
 import { stopWords } from './delivery.js';
 
 const sig = (row) => JSON.stringify(row ?? null);
@@ -20,8 +21,7 @@ const CHECK_WORDS = new Set(['pass', 'fail', 'masked']);
 
 /** A row's words: the human's prompt, or what started a turn nobody typed. */
 export function rowLabel(row) {
-  if (row.human) return row.prompt || t('turn.continued');
-  return wakeLabel(row) || row.prompt || t('turn.continued');
+  return (!row.human && wakeLabel(row)) || row.prompt || wordlessLabel(row);
 }
 
 /**
@@ -230,7 +230,7 @@ export function ledgerOf(decisions, rows) {
   const lines = new Set(human.map((r) => r.line).filter(Number.isFinite));
   const turns = new Set(human.map((r) => r.n));
   const held = (x) => x?.kind === 'prompt' && (Number.isFinite(x.line) ? lines.has(x.line) : turns.has(x.ref));
-  const prompts = human.filter((r) => r.prompt).map((r) => ({ ts: r.start, kind: 'prompt', line: r.line, text: r.prompt, ref: r.n }));
+  const prompts = human.map((r) => ({ ts: r.start, kind: 'prompt', line: r.line, text: r.prompt, ref: r.n }));
   return [...(Array.isArray(decisions) ? decisions : []).filter((x) => !held(x)), ...prompts].sort((a, b) => (a.ts ?? 0) - (b.ts ?? 0));
 }
 
@@ -268,7 +268,7 @@ export function Ledger({ d, rows, onPick }) {
     return html`<li key=${`${x.kind}-${x.line ?? i}-${i}`} data-kind=${x.kind}>
       <span class="muted">${clock(x.ts, true)}</span>
       <span class="flag">${kindWord(x)}</span>
-      <span class="text"><span class=${cx(x.kind === 'approval' && 'mono')} translate=${false}>${x.kind === 'approval' ? legible(x.text ?? '') : marked(x.text ?? '')}</span>
+      <span class="text"><span class=${cx(x.kind === 'approval' && 'mono')} translate=${false}>${x.kind === 'approval' ? legible(x.text ?? '') : marked(entryText(x))}</span>
         ${said && html`<span class=${cx('ledger-out', ranAnyway(x) && 'ev-failing')} title=${ledgerTip(x)}>${marked(said)}</span>`}</span>
       ${x.ref && onPick ? html`<button class="linkish" onClick=${() => onPick(x.ref)}>${t(x.refBy ? 'flow.goto.inferred' : 'flow.goto', { n: x.ref })}</button>` : html`<span></span>`}
     </li>`;
@@ -410,7 +410,10 @@ export function FlowTab({ d, lookedAt, onRaw, keys, reportWhole = null, goTo = n
     setPicked(to === lastN ? null : to);
     setLedger(false);
     if (!keep) { setUnfolded(false); setStepsOpen(false); }
-    requestAnimationFrame(() => list.current?.querySelector(`[data-turn="${to}"]`)?.scrollIntoView?.({ block: 'nearest' }));
+    requestAnimationFrame(() => {
+      list.current?.querySelector(`[data-turn="${to}"]`)?.scrollIntoView?.({ block: 'nearest' });
+      lookAtBand();                          // the page may have moved with it, and the band of requests with the page (D19)
+    });
   };
   // The status line's turn ("전체 보기"): that turn, from whatever turn or view was on screen, its row in the list (one
   // already on screen keeps its phases as they are), its report brought into view; the deck has asked for it whole. A turn

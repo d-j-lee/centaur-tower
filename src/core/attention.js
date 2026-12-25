@@ -12,16 +12,26 @@ const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 /** When a rate-limit stop lifts: the status's word for it, else the session's last stop (the field contract's `until`, `rateLimit`). */
 const rateLimitEnd = (status, s) => (finite(status.until) ? status.until : finite(s.rateLimit?.resetsAt) ? s.rateLimit.resetsAt : null);
 
-function trailingErrors(s) {
-  let n = 0;
+/**
+ * The calls at the end of this turn that did not go through, back to the last that did: how many failed, how many something
+ * other than the human refused (`blocked`: a rule, a hook, a check nobody was there to answer), and the last of each. A
+ * refused call is no failure and a failed one was not refused, so neither ends the other's count; one the human refused,
+ * or Claude Code set aside for their message, counts in neither.
+ */
+function trailing(s) {
+  const failed = { n: 0, latest: null };
+  const blocked = { n: 0, latest: null };
   for (let i = s.events.length - 1; i >= 0; i -= 1) {
     const ev = s.events[i];
     if (ev.k === 'P' || ev.k === 'W') break;                // a new turn — prompted or woken — starts the count again
     if (ev.k !== 'U' || !ev.done) continue;
     if (!ev.err) break;
-    n += 1;
+    const run = ev.blocked ? blocked : ev.denied ? null : failed;
+    if (!run) continue;
+    run.n += 1;
+    run.latest ??= ev;
   }
-  return n;
+  return { failed, blocked };
 }
 
 /**
@@ -58,8 +68,10 @@ export function attentionFor(given, status, ctx = {}) {
     out.push(needsYouSignal(status, text));
   }
   if (live) {
-    const failures = trailingErrors(s);
-    if (failures >= LOOP_LENGTH) add('error_loop', 2, { n: failures, text: [...s.events].reverse().find((e) => e.k === 'U' && e.err)?.label ?? '' });
+    // At most one of the two: a call that fails again and again is what goes wrong, whatever is refused beside it.
+    const { failed, blocked } = trailing(s);
+    const [code, run] = failed.n >= LOOP_LENGTH ? ['error_loop', failed] : ['blocked_loop', blocked];
+    if (run.n >= LOOP_LENGTH) add(code, 2, { n: run.n, text: run.latest.label ?? '' });
     const c = contextInfo(s, ctx.context);
     const level = contextLevel(c.pct);
     if (level) add('context_high', level, { n: c.pct });

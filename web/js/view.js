@@ -8,6 +8,7 @@
 // keys stand down (main.js keysAreTaken). A snapshot draws no face, and has no face switch either.
 import { html, useLayoutEffect, useRef, useState } from './lib.js';
 import { t } from './i18n.js';
+import { holdConfirms } from './approvals.js';
 
 /** This browser's key for the face switch (D95): '0' off; anything else, nothing stored or no storage, on. */
 export const FACES_KEY = 'centaur.faces';
@@ -88,15 +89,19 @@ export function ViewMenu({ faces, onFaces, snapshot = false, local = null, onLoc
   const btn = useRef(null);
   const close = () => { setOpen(false); btn.current?.focus(); };
   // A click outside closes it; the focus goes back to the button if it was in the popover (a click on something that
-  // takes the focus then takes it from there). Listened for as soon as the popover is drawn, before the browser paints it:
-  // a click right after opening finds the listener there.
+  // takes the focus then takes it from there), and the page stays where it is scrolled to: what the click is on must not
+  // move from under it. Listened for as soon as the popover is drawn, before the browser paints it: a click right after
+  // opening finds the listener there. As the popover goes, the confirmations of the page it lay over wait their moment
+  // again — but not one in sight that the click outside is on (approvals.js holdConfirms).
   useLayoutEffect(() => {
     if (!open) return undefined;
+    let pressed = null;
     const away = (e) => {
       if (!box.current || box.current.contains(e.target)) return;
+      pressed = e.target;
       const inside = box.current.contains(document.activeElement);
       setOpen(false);
-      if (inside) btn.current?.focus();
+      if (inside) btn.current?.focus({ preventScroll: true });
     };
     // Esc is the popover's while it is open, wherever the focus is — in it, on its button, or fallen to the page's body
     // after a click on its words: heard on the window in the capture phase, before the page's own Esc (put the rail away,
@@ -104,7 +109,11 @@ export function ViewMenu({ faces, onFaces, snapshot = false, local = null, onLoc
     const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); setOpen(false); btn.current?.focus(); } };
     document.addEventListener('mousedown', away, true);
     window.addEventListener('keydown', esc, true);
-    return () => { document.removeEventListener('mousedown', away, true); window.removeEventListener('keydown', esc, true); };
+    return () => {
+      document.removeEventListener('mousedown', away, true);
+      window.removeEventListener('keydown', esc, true);
+      holdConfirms(pressed);
+    };
   }, [open]);
   const toggle = () => { if (open) close(); else { setTheme(themeChoiceFrom(kept(THEME_KEY))); setOpen(true); } };
   const pick = (c) => setTheme(applyTheme(c));

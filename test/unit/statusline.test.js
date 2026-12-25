@@ -414,7 +414,7 @@ test('Claude Code\'s percentage gives the context warning its level by the atten
   const loop = homeWith([entry({ signal: { code: 'error_loop', level: 2, n: 3 }, evidence: 'na' })]);
   for (const [pct, style] of [[85, 'bold'], [95, 'red']]) {
     const got = pieces(loop, pct);
-    assert.deepEqual([got.some((p) => Array.isArray(p) && p[1] === '같은 실패 3회'), context(loop, pct)], [true, [[style, `컨텍스트 ${pct}%`]]], `${pct} % beside a failure loop`);
+    assert.deepEqual([got.some((p) => Array.isArray(p) && p[1] === '연속 실패 3회'), context(loop, pct)], [true, [[style, `컨텍스트 ${pct}%`]]], `${pct} % beside a failure loop`);
   }
   const asked = homeWith([entry({ ...waiting, signal: null, evidence: 'na' })]);
   assert.deepEqual(context(asked, 95), [['red', '컨텍스트 95%']], 'beside a waiting approval');
@@ -466,6 +466,7 @@ test('the two rows tell another session\'s finished turn in the same words: its 
     [{ reason: 'turn_done', signal: { code: 'check_failed', level: 2 }, evidence: 'failing' }, { ko: '검사 실패 · 변경 없음', en: 'Check failed · nothing changed' }],
     [{ reason: 'turn_done', evidence: 'failing' }, { ko: '실패 중', en: 'Failing' }],
     [{ reason: 'turn_done', evidence: 'na' }, { ko: '보고', en: 'report' }],
+    [{ reason: 'interrupted', evidence: 'na' }, { ko: '중단됨', en: 'interrupted' }],
   ];
   for (const [shape, words] of shapes) {
     const done = entry({ id: OTHER, label: 'mobile-app', state: 'your_turn', since: T0 - 60_000, signal: null, intent: null, tool: null, unread: true, badge: 2, ...shape });
@@ -881,6 +882,19 @@ test('the real command: stdin fed by Node, a C:/ transcript path, COLUMNS honour
   assert.ok(cells(lines[0]) <= 56, lines[0]);
   assert.ok(lines[0].includes('force-push') && /\d:\d\d/.test(lines[0]), lines[0]);
   assert.equal(readIntake(new State(home), SID).context.window, 200_000, 'the intake was kept');
+});
+
+test('centaur statusline into a pipe whose reader went away ends quietly: the line, and what a wrong option says', { timeout: 30_000 }, async () => {
+  for (const args of [[], ['--nope']]) {
+    const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'centaur.js'), 'statusline', '--home', tmpDir('centaur-home-'), ...args]);
+    child.stdout.destroy();
+    let err = '';
+    child.stderr.on('data', (b) => { err += b; });
+    child.stdin.on('error', () => { /* it reads none of it */ });
+    child.stdin.end('{}');
+    const code = await new Promise((resolve) => { child.on('close', resolve); });
+    assert.deepEqual({ code, err }, { code: 0, err: '' }, args[0] ?? 'the line');
+  }
 });
 
 test('--setup: the settings.json entry for each shell, with forward slashes and refreshInterval 10', () => {

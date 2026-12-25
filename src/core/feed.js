@@ -20,7 +20,7 @@ export const CATCH_UP_PHASES = 6;
  * waiting for Enter among them (D86, D87) — or going wrong while it runs.
  */
 const NEEDS_YOU = new Set(['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked', 'elicitation', 'quota_enter']);
-const TOLD_SIGNALS = new Set([...NEEDS_YOU, 'error_loop', 'context_high', 'check_failed']);
+const TOLD_SIGNALS = new Set([...NEEDS_YOU, 'error_loop', 'blocked_loop', 'context_high', 'check_failed']);
 /** Beats with no line of their own (a subagent's check, a signal, news from the desk) come after everything that has one. */
 const LAST = Number.MAX_SAFE_INTEGER;
 /** Phases that hold the human's words — a message typed mid-turn, a queued prompt a hook delivered — not the session's. */
@@ -771,10 +771,10 @@ export function labelOf(view) {
 }
 
 /**
- * A signal as the live view carries it: its code, level and text, its count where it has one (the failures in a row
- * of error_loop, which a line says with its number or not at all), and for a turn a usage limit stopped when it lifts
- * and whether Claude Code is expected to continue on its own then (`until`, `auto`, D87) — as a glance entry's signal
- * carries them (src/core/fleet.js glanceOf), so the live line and the glance say the same words (D46).
+ * A signal as the live view carries it: its code, level and text, its count where it has one (the calls in a row of
+ * error_loop and blocked_loop, which a line says with their number or not at all), and for a turn a usage limit stopped
+ * when it lifts and whether Claude Code is expected to continue on its own then (`until`, `auto`, D87) — as a glance
+ * entry's signal carries them (src/core/fleet.js glanceOf), so the live line and the glance say the same words (D46).
  * @param {{code:string, level:number, text?:string, n?:number, until?:number, auto?:boolean}} a an attention signal (src/core/attention.js)
  * @returns {{code:string, level:number, text:string, n?:number, until?:number, auto?:true}}
  */

@@ -8,7 +8,8 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fake, tmpDir } from '../helpers.js';
-import { writeTree } from '../../src/demo/fabricate.js';
+import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
+import { runTower } from '../../src/cli/tower.js';
 import { NODE_MIN } from '../../src/cli/doctor.js';
 
 const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'centaur.js');
@@ -81,6 +82,34 @@ test('the tower starts on it all the same', async (t) => {
     p.on('exit', (code) => reject(new Error(`ended with ${code}: ${err}`)));
   });
   assert.ok(err.startsWith(LINE), err);
+});
+
+test('as it starts, the tower says what waits for the human since a restart, this one or one before it, in one line, and nothing where nothing does', async (t) => {
+  const [root, home] = [tmpDir('centaur-claude-'), tmpDir('centaur-home-')];
+  const ids = ['aaaaaaaa-0000-4000-8000-000000000001', 'bbbbbbbb-0000-4000-8000-000000000002'];
+  writeTree(root, ids.map((id, i) => new FakeSession({ id, cwd: `/work/out${i}`, start: Date.now() - 20_000, branch: 'main' }).prompt('go').say('on it')));
+  const said = async () => {
+    const p = spawn(process.execPath, [BIN, 'tower', '--port', '0', '--root', root, '--home', home], { env: { ...process.env, CENTAUR_LANG: 'en' } });
+    t.after(() => p.kill());
+    let out = '';
+    const ended = new Promise((resolve) => { p.on('exit', resolve); });
+    await new Promise((resolve, reject) => {
+      p.stdout.on('data', (c) => { out += c; if (out.includes('never prints its access token')) resolve(); });
+      ended.then((code) => reject(new Error(`ended with ${code}: ${out}`)));
+    });
+    p.kill();
+    await ended;
+    return out.split('\n').filter((line) => /^ {2}(waiting|restart) /.test(line));
+  };
+  assert.deepEqual(await said(), []);
+  const before = await runTower({ root: [root], home, port: 0, quiet: true });
+  try {
+    for (const text of ['첫 번째', '두 번째']) before.desk.queueDirective(ids[0], text);
+    before.desk.setNorthStar(ids[1], '결제만 고친다');
+  } finally { await before.stop(); }
+  assert.deepEqual(await said(), ['  waiting 2 directive(s) to put back, since a restart; see the page'], 'a pin the policy puts into no session is none');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ northStar: { onResume: true } }));
+  assert.deepEqual(await said(), ['  waiting 2 directive(s) to put back and 1 north star(s) to confirm, since a restart; see the page'], 'the drafts of the start before, counted as what waits');
 });
 
 test('the hook, the waiter and the status line say nothing about it, and doctor says it as its own check', () => {

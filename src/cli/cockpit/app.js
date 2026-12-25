@@ -17,15 +17,16 @@ import path from 'node:path';
 import { Index } from '../../store/index.js';
 import { State, ASSIST_TIMEOUT_MAX_SEC } from '../../store/state.js';
 import { runLastsMs } from '../../assist/run.js';
-import { Desk } from '../../store/desk.js';
+import { Desk, WATCHING_MS } from '../../store/desk.js';
 import { centaurHome, claudeRoot } from '../../store/paths.js';
+import { readGlance } from '../../store/glance.js';
 import { isWithin } from '../../core/text.js';
 import { newMemory, observe, recap, liveOf, liveCountsKey } from '../../core/feed.js';
 import { glanceEntries, fleetOf, awayDigest, chime } from '../../core/fleet.js';
 import { newKeys, step, ask, pending, QUIET_ACT_MS } from '../../core/keymap.js';
 import { writeDemo, startPulse } from '../../demo/scenarios.js';
 import { t, tOr, setLang } from '../../../web/js/i18n.js';
-import { dur, hhmm, sinceWords, accountLines, accountLabel, SAME_LIFT_MS, hookErrorsWords, STATE_STYLE, STATE_GLYPH, TAG_STYLES } from '../../../web/js/words.js';
+import { dur, hhmm, sinceWords, accountLines, accountLabel, SAME_LIFT_MS, hookErrorsWords, unfoundWords, STATE_STYLE, STATE_GLYPH, TAG_STYLES } from '../../../web/js/words.js';
 import { fleetSince } from '../../core/flow.js';
 import { wrapGroups } from '../groups.js';
 import { shellOf, resumeLine } from '../../../web/js/shellquote.js';
@@ -37,12 +38,12 @@ import { wrap } from '../brief.js';
 import { startInput } from '../tty/input.js';
 import { createEditor } from '../tty/editor.js';
 import { paint, fit, cells } from '../term.js';
-import { hostPort, attachPort, readOnlyPort, PortError } from './port.js';
+import { hostPort, attachPort, readOnlyPort, foundIn, PortError } from './port.js';
 import { findTower, parseTicket, claimTicket, readTicket } from './attach.js';
 import { footerRows, lineOf, fleetNamed, FOOTER_HINT_ROWS } from './footer.js';
 import { fitHints } from './hints.js';
 import { EDITORS, EDITOR_OF, nextWhen, promptOf, deliverOf, editorWhen, whatOf, remember, refusalOf, pasteRefusal, stopRefusal, editorWakes, openRefusal, reopenOf, KNOWN_MAX,
-  nextScope, scopeWord, directionTarget, withDirection, overlayEditor, staleWords, ledWords, rowBHolds, rowBDrew } from './commands.js';
+  nextScope, scopeWord, directionTarget, withDirection, overlayEditor, staleWords, waitingWords, ledWords, rowBHolds, rowBDrew } from './commands.js';
 import { openBrowser } from '../browser.js';
 import { readingOf, megabytes } from '../scope.js';
 import { overlayFor } from './overlays/index.js';
@@ -67,6 +68,8 @@ const HEALTH_EVERY_MS = 10_000;
 const AT_WORK_EVERY_MS = 10_000;
 /** A hint stays on row C this long. */
 const HINT_MS = 4000;
+/** Once its terminal is gone the cockpit is over within this long, whatever its stop still waits for. */
+const GONE_MS = 3000;
 /** The beats kept for the away recap. */
 const TOLD_MAX = 5000;
 /** The name the tower gives this cockpit's acts (D31). */
@@ -89,15 +92,24 @@ const ASSIST_LISTED_MS = 30_000;
 const KEPT_MAX = 64;
 
 /**
+ * Whether a write to `fd` failed because its reader or its terminal went away (Windows can call it EOF): the reader has what
+ * it wanted. A terminal that went away gives EIO, and so does a failing disk: to a regular file it is the disk's.
+ */
+function readerGone(err, fd) {
+  if (err.code !== 'EIO') return err.code === 'EPIPE' || err.code === 'EOF';
+  try { return !fs.fstatSync(fd).isFile(); } catch { return true; }
+}
+
+/**
  * A terminal written as a file: one frame, nothing redrawn, so --frame prints the same on a terminal and into a pipe. On a
  * terminal the frame leaves the last column alone, as every line the cockpit draws does (a terminal that wraps at the last
- * column would add a blank row).
+ * column would add a blank row). `failed` gets the error of a write that was not made.
  */
-function frameOut(out) {
+function frameOut(out, failed) {
   const cols = out.columns > 0 ? out.columns : 120;
   return {
     isTTY: false, columns: out.isTTY ? Math.max(1, cols - 1) : cols, rows: out.rows > 0 ? out.rows : 24,
-    write: (s, cb) => out.write(s, cb), on() {}, off() {},
+    write: (s, cb) => out.write(s, (err) => { if (err) failed(err); cb?.(err); }), on() {}, off() {},
   };
 }
 
@@ -224,7 +236,22 @@ export async function runCockpit(opts = {}) {
   // modes back, and nothing opens. Replaced by the cockpit's own stop once it stands.
   let cancelled = false;
   let cancelPrompt = null;
-  opts.onStop?.(async () => { cancelled = true; await cancelPrompt?.(); });
+  let halt = async () => { cancelled = true; await cancelPrompt?.(); };
+  opts.onStop?.(halt);
+  let resolveDone;
+  const done = new Promise((resolve) => { resolveDone = resolve; });
+  // The terminal went away (its window was closed): its input ends, and only the next write to it gives EIO or EPIPE. The
+  // same stop, over within GONE_MS whatever it waits for, and what is written from then on goes nowhere.
+  let gone = false;
+  const lost = () => {
+    if (gone) return;
+    gone = true;
+    out.write = (s, cb) => { cb?.(); return true; };
+    setTimeout(resolveDone, GONE_MS).unref();
+    halt().catch(() => {});
+  };
+  for (const s of new Set([out, inp])) s?.on?.('error', lost);
+  inp?.once?.('end', lost);
 
   // ── how this cockpit stands to the tower
   let tower = null;
@@ -233,10 +260,14 @@ export async function runCockpit(opts = {}) {
   let state = new State(home);
   const early = [];               // the tower's words before the screen exists
   let screen = null;
+  let unwritten = null;           // --frame: why the frame was not written (a full disk), the first failure
   const log = (...parts) => {
     const line = [['yellow', t('ck.tower.log', { text: logText(parts) })]];
     if (screen) screen.print([line]); else early.push(line);
   };
+  // Why there is no tower to attach to: one runs that hooks cannot find, nor this terminal, by its own fresh glance; else
+  // none is known here.
+  const noTower = () => t(foundIn(readGlance(home, { now: now() }))?.found === false ? 'ck.attach.lost' : 'ck.attach.noTower');
   let intro = null;
   if (opts.frame) {
     reader = await openReader({ roots, home, demo: opts.demo, now, days: opts.days, uptime: opts.uptime });
@@ -271,7 +302,7 @@ export async function runCockpit(opts = {}) {
         intro = [['dim', t('ck.readOnly')]];
       }
     } else if (opts.attach) {
-      throw new UsageError(t('ck.attach.noTower'));
+      throw new UsageError(noTower());
     } else {
       const read = reading();
       tower = await runTower({ root: opts.root, home: opts.home ?? home, days: opts.days, port: opts.port ?? 7373, demo: opts.demo, quiet: true, log }).finally(read);
@@ -326,9 +357,12 @@ export async function runCockpit(opts = {}) {
   let watchers = [];
   let you = null;
   let gate = state.config().gate ?? null;   // the gate policy in force, as the tower's health says it: footer row B words nobody watching by it
+  let unfound = false;            // hooks cannot find the tower, as its health says it (state.found): row B, and the stream when it turns
+  let unwritableTold = false;     // the stream told that a file of the state directory was not written (state.writable)
   let presenceMinutes = state.config().console?.presenceMinutes ?? 2;
   let lastActivity = now();
   let lastPresence = -Infinity;
+  let counted = null;             // the last beat answered, { port, at }: that port's tower counts this terminal as watching from then, for WATCHING_MS
   let lastHealth = -Infinity;
   const told = [];
   const knownApprovals = new Set();   // at most KNOWN_MAX each: a request adds one (I11)
@@ -347,8 +381,6 @@ export async function runCockpit(opts = {}) {
   let busy = false;
   let offs = [];
   const inflight = new Set();
-  let resolveDone;
-  const done = new Promise((resolve) => { resolveDone = resolve; });
 
   const can = () => port.can ?? { act: false, why: 'read_only', brief: false };
   /**
@@ -430,10 +462,12 @@ export async function runCockpit(opts = {}) {
 
   // ── the screen and the keyboard
   screen = (opts.screen ?? createScreen)({
-    out: opts.frame ? frameOut(out) : out, inp: opts.frame ? null : inp, now, color, footerMax: footerOn ? 4 : 1,
+    out: opts.frame ? frameOut(out, (err) => { unwritten ??= err; }) : out, inp: opts.frame ? null : inp, now, color, footerMax: footerOn ? 4 : 1,
     wt: !!env.WT_SESSION, sync: opts.frame ? 'off' : 'probe', cursorRow: env.TERM_PROGRAM === 'vscode' ? 'keep' : 'ask',
   });
   if (intro && !opts.frame) screen.print([intro]);
+  const waits = waitingWords(tower?.index.takenOut());
+  if (waits) screen.print(wrapGroups(waits, Math.max(20, screen.size().cols - 1)));
   if (early.length) screen.print(early.splice(0));
   offs.push(screen.on('resize', () => redraw()));
 
@@ -680,6 +714,15 @@ export async function runCockpit(opts = {}) {
       if (win.grants(h.gate.approveGrants === true, now()) && held) setHint(t('ck.approval.policy'));
     }
     const lines = [];
+    const width = Math.max(20, screen.size().cols - 1);
+    const lost = unfoundWords(h.state);
+    if (lost && !unfound) lines.push(...wrapGroups([...lost, ...(h.state.foundError ? [['dim', ' · '], ['dim', String(h.state.foundError)]] : [])], width, { first: [['bold red', '⚠ ']] }));
+    if (unfound && h.state?.found === true) lines.push([['green', t('state.foundAgain')]]);
+    unfound = lost !== null;
+    // Another file that was not written: told once, until every write is made again. tower.json's is told above.
+    const unwritable = !lost && h.state?.writable === false;
+    if (unwritable && !unwritableTold) lines.push(...wrapGroups([['yellow', `⚠ ${t('ck.unwritable')}`], ['dim', ' · '], ['dim', String(h.state.lastError ?? '')]], width));
+    unwritableTold = unwritable || (unwritableTold && !!lost);
     for (const p of h.policy?.problems ?? []) {
       const text = String(p);
       if (remember(problemsTold, text, KNOWN_MAX)) lines.push([['yellow', t('ck.policy.problem', { text })]]);
@@ -691,8 +734,18 @@ export async function runCockpit(opts = {}) {
 
   function presence() {
     if (!can().act || port.mode === 'read-only') return;
-    lastPresence = now();
-    track(port.act.presence().catch(() => {}));
+    const at = now();
+    const beaten = port;
+    lastPresence = at;
+    track(beaten.act.presence().then(() => {
+      // The health read before this beat was answered may say that nobody watches: with a port's first beat, and the first
+      // after its tower stopped counting this terminal, it is read again now, not at its next turn.
+      const already = counted?.port === beaten && at - counted.at < WATCHING_MS;
+      counted = { port: beaten, at };
+      if (already) return undefined;
+      lastHealth = -Infinity;
+      return refresh();
+    }).catch(() => {}));
   }
 
   /** Someone is at the keyboard (a key, the window back in focus): the away recap once, and presence. */
@@ -967,7 +1020,7 @@ export async function runCockpit(opts = {}) {
     // The tower that runs for the state directory now: after a restart, not the one this cockpit was attached to.
     const rec = findTower(state);
     const base = rec?.base ?? (port.mode === 'attach' ? port.base : null);
-    if (!base) { setHint(t('ck.attach.noTower')); return; }
+    if (!base) { setHint(noTower()); return; }
     editor = { kind: 'ticket', ed: createEditor({ prompt: promptOf('ticket'), echo: false, max: 4096 }), when: null, sid: null, dk: 'ticket', base, tower: rec };
   }
   function ticketKey(k) {
@@ -1145,15 +1198,15 @@ export async function runCockpit(opts = {}) {
     // The north star says Tab moves it through the scopes only where the directions read list its session's account.
     const scopes = editor?.kind === 'northStar' && pilotOn && targetOf(editor.sid, 'all') !== null;
     const deliver = editor && EDITORS[editor.kind]?.send ? busyHint ?? deliverOf(editor.kind, editor.when, entryOf(editor.sid),
-      { session: editor.sid ? rowById.get(editor.sid) ?? null : null, now: at, scope: editor.scope ?? null, name: editor.name ?? null, scopes, seen: editor.seen ?? null,
+      { session: editor.sid ? rowById.get(editor.sid) ?? null : null, now: at, scope: editor.scope ?? null, name: editor.name ?? null, scopes, seen: editor.seen ?? null, unfound,
         note: hinted && hint.beside ? hint.text : null }) : busyHint;
     return {
       fleet, focus, approvals, live: followed.get(focus)?.live ?? null, queued: Number(rowById.get(focus)?.directivesPending) || 0,
       compaction: rowById.get(focus)?.context?.compaction ?? null,
       stop: rowById.get(focus)?.stop ?? null, stopNote: rowById.get(focus)?.stopNote ?? null,
-      watchers, you, gate, can: can(), line, deliver,
+      watchers, you, gate, unfound, can: can(), line, deliver,
       // The editor's keys: Tab moves the scope in a direction's editor, and in the north star's while it may.
-      scopeKeys: editor?.kind === 'direction' || scopes,
+      scopeKeys: editor?.kind === 'direction' || scopes, ticket: editor?.kind === 'ticket',
     };
   }
   function footerNow(at) {
@@ -1429,6 +1482,7 @@ export async function runCockpit(opts = {}) {
     })();
     return stopping;
   }
+  halt = stop;
   opts.onStop?.(stop);
 
   const cockpit = {
@@ -1474,8 +1528,10 @@ export async function runCockpit(opts = {}) {
     if (opts.frame) {
       redraw();
       await stop();
+      if (unwritten && !readerGone(unwritten, out.fd)) throw unwritten;
       return cockpit;
     }
+    if (stopped) return cockpit;      // stopped during that first look: the keyboard is not taken any more
     input = startInput({ inp, out, now, onKey: (k) => press(k), onReply: (r) => screen.reply(r), onFocus: (inFocus) => { win.focus(inFocus, now()); if (inFocus) active(now()); redraw(); } });
     presence();
     redraw();

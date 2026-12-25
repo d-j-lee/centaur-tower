@@ -572,6 +572,47 @@ test('U8: sessions that could not be read, undigested records, policy problems a
   assert.equal(await page.locator(`.health a[href="#/s/${DEMO(3)}"]`).count(), 1, 'the unreadable session can be opened from the notice');
 });
 
+test('while hooks cannot find the tower every view says so under the header, and nothing says that approvals come here; written again, the words go by themselves', async (t) => {
+  const app = await start(t);
+  let state = { writable: false, lastError: 'tower.json: ENOSPC: no space left on device, write', found: false, foundError: 'tower.json: ENOSPC: no space left on device, write' };
+  const { page } = await open(t, app.url, {
+    prepare: (p) => p.route('**/api/health', async (route) => {
+      const response = await passOn(route);
+      if (!response) return;
+      const body = await bodyOf(response, route);
+      if (!body) return;
+      await route.fulfill({ response, json: { ...body, state } });
+    }),
+  });
+  const banner = page.locator('.banner.is-unfound[role="alert"]');
+  await banner.waitFor();
+  const words = /훅이 이 관제탑을 찾지 못합니다 · 승인 게이트가 여기서 묻지 않고, 멈춤도 지시도 세션에 가지 않습니다 · 남은 것은 Claude Code 자신의 권한 확인뿐입니다 · 디스크 공간과 상태 디렉터리의 tower\.json을 확인하세요[\s\S]*ENOSPC/;
+  assert.match(await banner.innerText(), words);
+  assert.equal(await page.locator('.live').getAttribute('title'), '훅이 이 관제탑을 찾지 못합니다', 'not that the gate waits here');
+  await page.click('a[href="#/timeline"]');
+  assert.match(await banner.innerText(), words, 'in every view');
+  await page.click('.top-clients');
+  await page.waitForSelector('.cl-away p');
+  const away = await page.locator('.cl-away').innerText();
+  assert.match(away, /훅이 이 관제탑을 찾지 못합니다/);
+  assert.doesNotMatch(away, /보는 사람이 없을 때 오는 승인 요청/);
+  await page.keyboard.press('Escape');
+  // On a phone, with a reason that names a path of one long word.
+  const why = `tower.json: EISDIR: illegal operation on a directory, rename '/home/${'operator_of_the_tower_'.repeat(4)}/tower.json'`;
+  state = { writable: false, lastError: why, found: false, foundError: why };
+  await page.setViewportSize({ width: 360, height: 800 });
+  const boards = [];      // the reads of the whole board from here on; news of a session names its ids
+  page.on('request', (r) => { const u = new URL(r.url()); if (u.pathname === '/api/overview' && !u.search) boards.push(u.pathname); });
+  app.tower.broadcast('found', { found: false });  // told as it turns: the page reads the health again
+  await page.waitForFunction(() => document.querySelector('.banner.is-unfound').textContent.includes('EISDIR'));
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), 0, 'no sideways scroll');
+  state = { writable: true, lastError: null, found: true, foundError: null };
+  app.tower.broadcast('found', { found: true });
+  await banner.waitFor({ state: 'detached' });
+  assert.deepEqual(boards, [], 'the health alone: no row of the board shows it');
+  assert.match(await page.locator('.live').getAttribute('title'), /승인 게이트가 관제탑에서 기다립니다/);
+});
+
 // ── U9: story and search ─────────────────────────────────────────────────────────────────────────
 
 test('U9: a turn that nobody typed is labelled by what started it', async (t) => {

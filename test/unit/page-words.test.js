@@ -71,3 +71,10 @@ test('why a state is "(추정)": the transcript\'s end, or a registry whose proc
   assert.match(t('basis.inferred.tip'), /session registry/);
   assert.match(t('basis.inferred.tip'), /Windows and macOS/);
 });
+
+test('the header\'s live word says what makes the gate wait in the tower: this tab in view, or a cockpit in use', () => {
+  setLang('ko');
+  assert.match(t('watch.tip'), /이 탭이 보이거나 관제 터미널을 쓰는 동안에만/);
+  setLang('en');
+  assert.match(t('watch.tip'), /only while this tab is visible or a cockpit is in use/);
+});

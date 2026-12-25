@@ -259,6 +259,33 @@ test('the human\'s last prompt: its time and permission mode — a steer counts,
   assert.deepEqual([local.promptMode, local.lastPromptTs], ['acceptEdits', steered.lastPromptTs], 'a command that never reached the model is not the human\'s last prompt');
 });
 
+test('a plan the human approved ends the plan mode of the prompt before it: no mode is said until their next prompt says one', () => {
+  const plan = (res) => fake().prompt('계획부터 세워줘', { mode: 'plan' }).say('읽어 봅니다.').tool('ExitPlanMode', { plan: '1. 고친다' }, res);
+  const approved = { text: 'User has approved your plan. You can now start coding.' };
+  assert.equal(load(plan({ pending: true })).promptMode, 'plan', 'still asked');
+  assert.equal(load(plan({ error: 'The user doesn\'t want to proceed with this tool use. The tool use was rejected.', denial: 'user-rejected' })).promptMode, 'plan', 'refused: planning goes on');
+  assert.equal(load(plan({ error: 'You are not in plan mode.' })).promptMode, 'plan', 'it failed by itself');
+  assert.equal(load(plan(approved)).promptMode, null, 'approved: which mode follows is not written');
+  assert.equal(load(plan(approved).end('했습니다.').prompt('이어서', { mode: 'acceptEdits' })).promptMode, 'acceptEdits');
+  assert.equal(load(plan(approved).end('했습니다.').prompt('다시 계획부터', { mode: 'plan' })).promptMode, 'plan');
+  // Taken into plan mode by a key, which no record tells: what the prompt said is still the last the records say.
+  assert.equal(load(fake().prompt('고쳐줘', { mode: 'bypassPermissions' }).tool('ExitPlanMode', { plan: '1. 고친다' }, approved)).promptMode, 'bypassPermissions');
+  assert.equal(load(fake().prompt('고쳐줘', { mode: 'default' }).tool('ExitPlanMode', { plan: '1. 고친다' }, approved)).promptMode, 'default', 'what is left of it is for the index to say');
+});
+
+test('a plan mode the session entered in the middle of a turn is its mode, until the plan is approved or a prompt says another', () => {
+  const enter = (mode, res) => fake().prompt('고쳐줘', { mode }).say('먼저 계획합니다.').tool('EnterPlanMode', {}, res);
+  const entered = { text: 'Entered plan mode.' };
+  assert.equal(load(enter('acceptEdits', entered)).promptMode, 'plan');
+  assert.equal(load(enter(undefined, entered)).promptMode, 'plan', 'a prompt whose record names no mode');
+  assert.equal(load(enter('acceptEdits', { pending: true })).promptMode, 'acceptEdits', 'not entered yet');
+  assert.equal(load(enter('acceptEdits', { error: 'The user doesn\'t want to proceed with this tool use. The tool use was rejected.', denial: 'user-rejected' })).promptMode, 'acceptEdits', 'refused');
+  assert.equal(load(enter('acceptEdits', { error: 'Exit code 1' })).promptMode, 'acceptEdits', 'it failed by itself');
+  const approved = { text: 'User has approved your plan. You can now start coding.' };
+  assert.equal(load(enter('acceptEdits', entered).tool('ExitPlanMode', { plan: '1. 고친다' }, approved)).promptMode, null, 'approved: which mode follows is not written');
+  assert.equal(load(enter('acceptEdits', entered).end('계획했습니다.').prompt('그냥 해줘', { mode: 'acceptEdits' })).promptMode, 'acceptEdits');
+});
+
 test('a Stop hook that sent a directive leaves one D event where it arrived, with the human\'s words', () => {
   // As 2.1.332 writes it (attachment, feedback record, summary) and as 2.1.334 does (no attachment): one continuation each.
   for (const attachment of [true, false]) {

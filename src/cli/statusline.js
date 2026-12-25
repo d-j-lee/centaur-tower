@@ -182,7 +182,7 @@ const towerWaits = (e) => Array.isArray(e?.approvals) && e.approvals.length > 0;
 
 /**
  * The session that most needs the human, other than this one: one with a tower approval waiting first, then the
- * fleet's order (waiting for the human, then an unread report).
+ * fleet's order (waiting for the human, then an unread turn).
  */
 function mostUrgent(sessions, id) {
   const others = sessions.filter((e) => e && e.id !== id && (e.state === 'needs_you' || (e.state === 'your_turn' && e.unread === true)));
@@ -209,7 +209,8 @@ function besideOther(entry, other, width, now) {
 
 /**
  * What a session's badge on the second row says after its name (words.js fleetTag, read through fleetLine: one rule for
- * both rows). For a finished turn: the alarm a line tells, else failing checks, else "보고" while its report is unread.
+ * both rows). For a finished turn: the alarm a line tells, else failing checks, else "보고" while its report is unread
+ * ("중단됨" where the human cut the turn).
  */
 function badgeTag(e, now) {
   const [, , ...tag] = fleetLine({ entries: [{ ...e, badge: '', label: '', basis: 'observed' }] }, { now, width: Infinity, cells });
@@ -528,6 +529,9 @@ export function runThen(command, input, { env = process.env, platform = process.
 /** The room Claude Code gives the line: COLUMNS less its margin, never under 10 cells. */
 const roomOf = (env) => Math.max(10, (Number(env.COLUMNS) || 80) - MARGIN);
 
+/** A reader that went away has what it wanted; it is not an error, as in `centaur glance`. Windows can call it EOF. */
+const quietPipe = (out) => { out.on?.('error', (err) => { if (err?.code !== 'EPIPE' && err?.code !== 'EOF') throw err; }); };
+
 /**
  * The status line's own command line is in settings.json, where Claude Code shows nothing of a command that fails: a
  * wrong option there is said in the one line it prints, and the exit code stays 0.
@@ -538,6 +542,7 @@ export function refuseStatusline(why, io = {}) {
   if (io.typed) { (io.err ?? process.stderr).write(`centaur statusline: ${safe(String(why ?? ''))} — see centaur --help\n`); return 2; }
   const env = io.env ?? process.env;
   const out = io.out ?? process.stdout;
+  quietPipe(out);
   try { setLang(env.CENTAUR_LANG ?? 'ko'); } catch { /* the default language */ }
   out.write(`${paint([['yellow', t('sl.badOption', { why: safeCell(String(why ?? '')) })]], { color: !env.NO_COLOR, cols: roomOf(env) })}\n`);
   return 0;
@@ -555,6 +560,7 @@ export function refuseStatusline(why, io = {}) {
 export async function runStatusline(opts = {}, io = {}) {
   const env = io.env ?? process.env;
   const out = io.out ?? process.stdout;
+  quietPipe(out);
   const platform = io.platform ?? process.platform;
   const color = !env.NO_COLOR;
   const cols = roomOf(env);

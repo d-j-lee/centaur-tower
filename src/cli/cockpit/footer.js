@@ -5,8 +5,8 @@
 //       Claude Code's own permission check is one of them (D91); questions and plans waiting are counted, as answered on
 //       the tower's page.
 //   B — the fleet (badges, glyphs, ages, tags) and who watches — nobody, and where an approval goes then by the gate policy;
-//       a cockpit that cannot act says why here, and how to get the act back. While an editor is open: when what is written
-//       would be delivered.
+//       a cockpit that cannot act says why here, and how to get the act back, and one whose tower no hook finds says that.
+//       While an editor is open: when what is written would be delivered.
 //   C — the focused session's live line (and a stop that stands for it, D85), or the editor, a confirm line, the lock line, a hint.
 //   D — key hints, only from FOOTER_HINT_ROWS rows: it gives way first.
 // Every row is drawn as the screen draws it, in the steady alphabet (term.js steady()), and cut one cell short of the window:
@@ -157,10 +157,15 @@ function nobodyWords(gate) {
   return gate.whenUnwatched === 'pass' ? t('ck.watch.none.pass') : t('ck.watch.none.ask');
 }
 
-/** What row B says on its right: why this cockpit cannot act and how to get the act back, else who watches. */
+/**
+ * What row B says on its right: why this cockpit lost the act and how to get it back; else that hooks cannot find the
+ * tower, whoever watches (nothing comes to them then) — before a cockpit that only reads says so, for A finds no tower to
+ * attach to meanwhile —; else who watches.
+ */
 function bannerOf(m) {
   const why = m.can?.act ? null : m.can?.why ?? 'read_only';
-  if (why) return [['bold yellow', tOr(`ck.why.${why}.short`, t('ck.why.read_only.short'))]];
+  if (why && !(m.unfound && (why === 'read_only' || why === 'unattached'))) return [['bold yellow', tOr(`ck.why.${why}.short`, t('ck.why.read_only.short'))]];
+  if (m.unfound) return [['bold red', t('state.notFound')]];
   const names = watchersOf(m);
   if (!names.length) return [['dim', nobodyWords(m.gate)]];
   return [['dim', `${t('ck.watch.by')} `], ['', names.join('·')]];
@@ -371,8 +376,9 @@ export function lineOf(m, { cols, now }) {
 /** Row D: the keys that do the most, for the mode the cockpit is in, by whole items (hints.js FOOTER_HINTS says what gives way). */
 function hintRow(m, max) {
   const why = m.can?.why;
-  // In an editor whose Tab moves the scope (a direction's, and the north star's while the autopilot is on) Tab says so.
-  const key = m.line?.kind === 'editor' ? (m.scopeKeys ? 'ck.hints.edit.scope' : 'ck.hints.edit') : m.can?.act ? 'ck.hints'
+  // In an editor whose Tab moves the scope (a direction's, and the north star's while the autopilot is on) Tab says so. The
+  // field a ticket is typed in is one line: Enter hands it over, and nothing typed there stays.
+  const key = m.line?.kind === 'editor' ? (m.ticket ? 'ck.hints.ticket' : m.scopeKeys ? 'ck.hints.edit.scope' : 'ck.hints.edit') : m.can?.act ? 'ck.hints'
     : why === 'read_only' ? 'ck.hints.readOnly' : why === 'unattached' ? 'ck.hints.unattached' : 'ck.hints.revoked';
   return clip([['dim', fitHints(t(key), max, FOOTER_HINTS)]], max);
 }
@@ -380,11 +386,12 @@ function hintRow(m, max) {
 /**
  * The footer's rows, top to bottom.
  * @param {{fleet:object, focus:string|null, approvals:object[], live:object|null, queued:number, watchers:object[], you:object|null,
- *   gate?:{enabled?:boolean, whenUnwatched?:string}|null, can:{act:boolean, why:string|null}, line:null|{kind:string},
- *   deliver:Array|null, stop?:'armed'|'applied'|null, stopNote?:'unreached'|'agent'|null, scopeKeys?:boolean}} m gate: the gate policy in force (the
- *   tower's health), for what row B says while nobody watches · stop: the stop the tower's row says stands for the focused
+ *   gate?:{enabled?:boolean, whenUnwatched?:string}|null, unfound?:boolean, can:{act:boolean, why:string|null}, line:null|{kind:string},
+ *   deliver:Array|null, stop?:'armed'|'applied'|null, stopNote?:'unreached'|'agent'|null, scopeKeys?:boolean, ticket?:boolean}} m gate: the gate policy in force (the
+ *   tower's health), for what row B says while nobody watches · unfound: hooks cannot find the tower (its health's
+ *   state.found) · stop: the stop the tower's row says stands for the focused
  *   session · stopNote: what only the index knows of it, from the same row (not reaching the session, taken by a subagent only)
- *   · scopeKeys: the open editor's Tab moves the direction's scope, and row D says so
+ *   · scopeKeys: the open editor's Tab moves the direction's scope, and row D says so · ticket: the open editor takes a ticket
  * @param {{cols:number, rows:number, now:number}} size
  * @returns {Array<Array<[string,string]>>}
  */

@@ -873,6 +873,8 @@ test('V10: doctor and the hook\'s own header describe the tower-off state as it 
   assert.doesNotMatch(tower.detail, /only observe|first prompt|remind/);
   assert.match(tower.detail, /hooks record telemetry only/);
   assert.match(tower.detail, /the north star, directives and the gate do nothing until you start it/);
+  // A tower that runs and could not write its record leaves doctor nothing to tell it by, as it leaves the hooks nothing.
+  assert.match(tower.detail, /one that runs but cannot write tower\.json looks the same from here; its terminal says so/);
   const header = fs.readFileSync(path.join(ROOT, 'src', 'hooks', 'hook.js'), 'utf8').split('\nimport ')[0].replace(/\n\/\/ ?/g, ' ');
   assert.doesNotMatch(header, /only observe|first prompt/);
   assert.match(header, /record telemetry and nothing else/);

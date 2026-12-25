@@ -282,6 +282,29 @@ test('read-only: a waiting request from the glance a tower beside it writes keep
   } finally { port.close(); index.stop(); }
 });
 
+test('read-only: whether hooks find the tower beside it comes from a fresh glance, as the tower\'s own health says it; a stale one, none, or one that says nothing of a tower is not believed (state.found)', async () => {
+  const root = tmpDir('centaur-claude-');
+  const home = tmpDir('centaur-home-');
+  const at = Date.now();
+  const state = new State(home);
+  const desk = new Desk({ state, readOnly: true });
+  const index = new Index({ roots: [root], state, desk, recentDays: 30 });
+  let now = at;
+  const port = readOnlyPort({ index, desk, state, home, now: () => now });
+  const said = async (tower, age = 0) => {
+    if (tower !== undefined) writeGlance(home, { schema: GLANCE_SCHEMA, at, writer: { pid: process.pid, kind: 'tower' }, tower, fleet: {}, rate: null, sessions: [] }, { now: at });
+    now = at + age;
+    return (await port.health()).state;
+  };
+  try {
+    assert.equal(await said(undefined), undefined, 'no glance');
+    assert.deepEqual(await said({ watching: false, gate: 'off', found: false }), { found: false });
+    assert.deepEqual(await said({ watching: false, gate: 'on' }), { found: true });
+    assert.equal(await said({ watching: false, gate: 'off', found: false }, 16_000), undefined, 'stale: the tower may be gone, or may have been found since');
+    for (const tower of [null, 'lost', ['lost']]) assert.equal(await said(tower), undefined, JSON.stringify(tower));
+  } finally { port.close(); index.stop(); }
+});
+
 test('read-only: the stop a tower beside it holds comes from its glance — row C and the strip from the row, the decisions overlay from the detail (D85, D46)', { timeout: 30_000 }, async () => {
   const root = tmpDir('centaur-claude-');
   const home = tmpDir('centaur-home-');
