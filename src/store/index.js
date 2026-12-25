@@ -2548,6 +2548,9 @@ export class Index extends EventEmitter {
     const stop = this.stopDetail(e);
     return {
       ...summary,
+      // The permission mode as it is known, "default" too, or null (modeOf): what the info sheet says. `mode` above is what
+      // there is to warn of, and says none for either.
+      modeSaid: this.modeOf(e),
       // The revision of the transcript this detail was made from: what a reader hands back to get only what changed since.
       rev: this.revisionOf(s),
       hookErrorsGrew: this.hookErrorsGrew(),

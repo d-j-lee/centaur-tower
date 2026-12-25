@@ -42,6 +42,16 @@ test('a row says no plan mode once the plan was approved: the deck\'s badge, the
   assert.deepEqual([rowOf(index, asked.id).mode, rowOf(index, working.id).mode, (await index.detail(working.id)).mode], ['plan', null, null]);
 });
 
+test('the detail tells the default mode from one that is not known, which the row shows alike', async () => {
+  const plain = fake().prompt('README를 고쳐줘', { mode: 'default' }).end('고쳤습니다.');
+  const loose = fake().prompt('바로 적용해줘', { mode: 'bypassPermissions' }).end('적용했습니다.');
+  const unsaid = fake().prompt('고쳐줘', { mode: undefined }).end('고쳤습니다.');
+  delete unsaid.records[0].permissionMode;
+  const { index } = await indexOf([plain, loose, unsaid]);
+  const said = async (f) => { const d = await index.detail(f.id); return [d.mode, d.modeSaid]; };
+  assert.deepEqual([await said(plain), await said(loose), await said(unsaid)], [[null, 'default'], ['bypassPermissions', 'bypassPermissions'], [null, null]]);
+});
+
 /** A plan the human approved in a session prompted under `mode`, and when Claude Code wrote the approval. */
 const approvedPlan = (mode, { entered = mode !== 'plan' } = {}) => {
   const f = fake().prompt('계획부터 세워줘', { mode });
@@ -57,7 +67,9 @@ async function modesOf(f, lines) {
   const row = rowOf(index, f.id);
   const detail = await index.detail(f.id);
   assert.deepEqual([detail.mode, glanceEntries([row])[0].mode, viewOf(detail).mode], [row.mode, row.mode, row.mode], 'the deck, the glance and the watch say the row\'s');
-  return { row: row.mode, facts: index.facts(f.id).mode };
+  const facts = index.facts(f.id).mode;
+  assert.equal(detail.modeSaid, facts, 'the info sheet says what the facts do');
+  return { row: row.mode, facts };
 }
 
 test('after an approved plan a session\'s mode is the one its next main-turn call ran under, as the hooks wrote it', async () => {
