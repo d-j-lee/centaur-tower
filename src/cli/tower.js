@@ -496,7 +496,7 @@ export async function runTower(opts = {}) {
     pilot.loop = loop;
     // Whether hooks find this tower. They look in tower.json alone, so it is found while the last heartbeat was written, or
     // while the last one that was is there still, this run's and fresh. The demo has no hooks to be found by. The health
-    // says it at each read, and the beat below tells the terminal when it turns.
+    // says it at each read, and the beat below tells the terminal and the open pages when it turns.
     let written = null;               // the last record written, as the file holds it
     let unwritten = null;             // why the last heartbeat was not written, or null
     const found = (now = Date.now()) => {
@@ -604,14 +604,16 @@ export async function runTower(opts = {}) {
         written = JSON.stringify({ ...record, heartbeatAt: now });
         watch.wrote({ ...record, heartbeatAt: now });
       } catch (err) { unwritten = `tower.json: ${err?.message ?? err}`; }
-      // Said when it turns, where the person who started the tower looks. A quiet tower's starter says it itself (the
-      // cockpit, from the health).
+      // Said when it turns: to open pages, which read the health again, and where the person who started the tower looks.
+      // A quiet tower's starter says it itself (the cockpit, from the health).
       const at = found(now);
-      if (at.found !== foundBefore && !opts.quiet) {
+      const turned = at.found !== foundBefore;
+      foundBefore = at.found;
+      if (turned) try { tower.broadcast('found', { found: at.found }); } catch { /* the pages read the health at their next tick */ }
+      if (turned && !opts.quiet) {
         log(at.found ? '[centaur] hooks find this tower again: tower.json is written'
           : `[centaur] ! hooks cannot find this tower (${at.foundError}): until tower.json is written the approval gate asks nothing, and no stop and no directive reaches a session — only Claude Code's own permission prompts remain. Check the disk space and ${path.join(home, 'tower.json')}`);
       }
-      foundBefore = at.found;
       // A hook waited out a request to this tower (src/store/unanswered.js): said once, where the person who started it looks.
       try { const line = sawMark(shownMark(state, { pid: process.pid, port: actual }, now)); if (line) log(line); } catch { /* the mark is shown, never relied on */ }
       try { tellPilot(policy); } catch { /* told at a later beat; the beat is the hooks' and goes on */ }

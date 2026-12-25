@@ -445,7 +445,8 @@ export const api = {
  * @param {(event:{type:string, ids?:string[]}) => void} onEvent change {ids} · approval {id, sessionId} · alarm (an
  *   authority alarm: what, kind, times…) · notes {scope} · pool · assist {sessionId, runId, state: running|done|failed}
  *   (a run of the assisting session started or ended; sessionId null for the fleet's) · pilot {ids} (the autopilot's
- *   accounts changed: the health says how) · tick
+ *   accounts changed: the health says how) · found {found} (hooks lost the tower or find it again: the health says why) ·
+ *   tick
  * @param {(link:'live'|'down'|'locked') => void} onLink
  *   live: the stream is open · down: the tower does not answer, and is asked again ·
  *   locked: the tower answers but does not know this page's token. A restarted tower has a new
@@ -482,7 +483,7 @@ export function subscribe(onEvent, onLink, { quietMs = STREAM_QUIET_MS } = {}) {
             const frame = buffer.slice(0, cut); buffer = buffer.slice(cut + 2);
             const type = /^event: (.+)$/m.exec(frame)?.[1];
             const data = /^data: (.+)$/m.exec(frame)?.[1];
-            if (type === 'change' || type === 'approval' || type === 'alarm' || type === 'notes' || type === 'pool' || type === 'assist' || type === 'pilot') {
+            if (type === 'change' || type === 'approval' || type === 'alarm' || type === 'notes' || type === 'pool' || type === 'assist' || type === 'pilot' || type === 'found') {
               let said = {};
               try { said = JSON.parse(data ?? '{}'); } catch { /* a frame that is not JSON carries nothing */ }
               onEvent({ ...(said && typeof said === 'object' ? said : {}), type });
