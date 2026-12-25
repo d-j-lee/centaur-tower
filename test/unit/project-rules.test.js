@@ -104,6 +104,7 @@ test('rule 3: src/core loads no module of Node\'s and none outside src/core, rea
     ['export const today = (ts) => globalThis.Date(ts);', 'new Date()'],
     ['export const today = () => Date?.();', 'new Date()'],
     ['export const today = () => new globalThis.Date();', 'new Date()'],
+    ['export const today = () => new globalThis.Date;', 'new Date()'],
     // … after a dot that names no property of anything: a spread's, however it is spaced, and one in a template's text.
     ['export const env = () => ({ ... process.env });', 'process'],
     ['export const said = (row) => `${row.id}. ${process.pid}`;', 'process'],
@@ -112,6 +113,8 @@ test('rule 3: src/core loads no module of Node\'s and none outside src/core, rea
     assert.deepEqual(breaksIn({ 'src/core/pilot/a.js': text }).breaks, [`src/core/pilot/a.js:2 ${what}`], code);
     assert.deepEqual(breaksIn({ 'src/store/a.js': text }).breaks, [], `${code} — outside src/core`);
   }
+  // A name that ends in `new`, on the line before, makes nothing of the Date called there.
+  assert.deepEqual(breaksIn({ 'src/core/a.js': 'export let last = own.renew\nDate(1);\n' }).breaks, ['src/core/a.js:2 new Date()']);
   // A time given is no clock, a comment and a string run nothing, and a property of another object is not the global.
   assert.deepEqual(breaksIn({ 'src/core/a.js': [
     '// Date.now() and new Date() belong to the caller, as process.platform does; import "node:fs" too',
@@ -137,7 +140,7 @@ test('rule 3: src/core loads no module of Node\'s and none outside src/core, rea
   for (const code of [
     'export const pid = (row) => row.\n  process.pid;', 'export const pid = (row) => row?.\n  process;', 'export const pid = (row) => row. /* its own */ process.pid;',
     'export const get = (io) => io. // the caller\'s\n  fetch;', 'export const at = (row) => row.\n  Date.now();', 'export const at = (row) => row.\n  Date(1);',
-    'export const process$ = 1;', 'export const process값 = 1;', 'export const 값process = 1;', 'export const of = (fetch값) => fetch값(1);', 'export const now$ = (Date$) => Date$.now() + Date.now$;',
+    'export const process$ = 1;', 'export const process값 = 1;', 'export const pid = (값process) => 값process.pid;', 'export const pid = ($process) => $process.pid;', 'export const of = (fetch값) => fetch값(1);', 'export const now$ = (Date$) => Date$.now() + Date.now$;',
     'export const day = (ts) => new\n  Date(ts);', 'export const day = (ts) => new globalThis.Date(ts);', 'export class Kit { Date(ts) { return ts; } }',
     'export const at = (text) => Date.parse(text) + Date?.UTC(2026, 0);', 'export const isDay = (x) => x instanceof Date || x?.constructor === Date;',
   ]) assert.deepEqual(breaksIn({ 'src/core/a.js': `${code}\n` }).breaks, [], code);

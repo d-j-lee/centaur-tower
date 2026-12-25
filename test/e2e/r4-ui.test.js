@@ -601,12 +601,15 @@ test('while hooks cannot find the tower every view says so under the header, and
   const why = `tower.json: EISDIR: illegal operation on a directory, rename '/home/${'operator_of_the_tower_'.repeat(4)}/tower.json'`;
   state = { writable: false, lastError: why, found: false, foundError: why };
   await page.setViewportSize({ width: 360, height: 800 });
+  const boards = [];      // the reads of the whole board from here on; news of a session names its ids
+  page.on('request', (r) => { const u = new URL(r.url()); if (u.pathname === '/api/overview' && !u.search) boards.push(u.pathname); });
   app.tower.broadcast('found', { found: false });  // told as it turns: the page reads the health again
   await page.waitForFunction(() => document.querySelector('.banner.is-unfound').textContent.includes('EISDIR'));
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth), 0, 'no sideways scroll');
   state = { writable: true, lastError: null, found: true, foundError: null };
   app.tower.broadcast('found', { found: true });
   await banner.waitFor({ state: 'detached' });
+  assert.deepEqual(boards, [], 'the health alone: no row of the board shows it');
   assert.match(await page.locator('.live').getAttribute('title'), /승인 게이트가 관제탑에서 기다립니다/);
 });
 
