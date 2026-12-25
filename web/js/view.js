@@ -91,14 +91,13 @@ export function ViewMenu({ faces, onFaces, snapshot = false, local = null, onLoc
   // A click outside closes it; the focus goes back to the button if it was in the popover (a click on something that
   // takes the focus then takes it from there). Listened for as soon as the popover is drawn, before the browser paints it:
   // a click right after opening finds the listener there. As the popover goes, the confirmations of the page it lay over
-  // wait their moment again (approvals.js holdConfirms) — not after a press on a button or a link outside: that one was
-  // meant for what is in sight there.
+  // wait their moment again — but not one in sight that the click outside is on (approvals.js holdConfirms).
   useLayoutEffect(() => {
     if (!open) return undefined;
-    let outside = false;
+    let pressed = null;
     const away = (e) => {
       if (!box.current || box.current.contains(e.target)) return;
-      outside = !!e.target.closest?.('button, a');
+      pressed = e.target;
       const inside = box.current.contains(document.activeElement);
       setOpen(false);
       if (inside) btn.current?.focus();
@@ -112,7 +111,7 @@ export function ViewMenu({ faces, onFaces, snapshot = false, local = null, onLoc
     return () => {
       document.removeEventListener('mousedown', away, true);
       window.removeEventListener('keydown', esc, true);
-      if (!outside) holdConfirms();
+      holdConfirms(pressed);
     };
   }, [open]);
   const toggle = () => { if (open) close(); else { setTheme(themeChoiceFrom(kept(THEME_KEY))); setOpen(true); } };

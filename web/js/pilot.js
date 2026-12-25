@@ -299,14 +299,14 @@ export function PilotChip({ status, told: held = null, wide = false, offline = f
   // As the view's popover: a click outside closes it (the focus back on the chip if it was inside), and Esc is the
   // popover's while it is open, wherever the focus is — heard on the window in the capture phase, before the page's own
   // Esc, which never hears it. Listened for as soon as it is drawn, before the browser paints it. As it goes, the
-  // page's confirmations it lay over wait their moment again — not after a press on a button or a link outside: that one
-  // was meant for what is in sight there.
+  // page's confirmations it lay over wait their moment again — but not one in sight that the click outside is on
+  // (approvals.js holdConfirms).
   useLayoutEffect(() => {
     if (!open) return undefined;
-    let outside = false;
+    let pressed = null;
     const away = (e) => {
       if (!box.current || box.current.contains(e.target)) return;
-      outside = !!e.target.closest?.('button, a');
+      pressed = e.target;
       const inside = box.current.contains(document.activeElement);
       setOpen(false);
       if (inside) btn.current?.focus();
@@ -317,7 +317,7 @@ export function PilotChip({ status, told: held = null, wide = false, offline = f
     return () => {
       document.removeEventListener('mousedown', away, true);
       window.removeEventListener('keydown', esc, true);
-      if (!outside) holdConfirms();
+      holdConfirms(pressed);
     };
   }, [open]);
   if (status?.enabled !== true) return null;

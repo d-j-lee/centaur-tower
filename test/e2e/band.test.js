@@ -802,10 +802,10 @@ test('a press on an Allow in sight beside an open popover of the head decides at
   }
 });
 
-test('a press beside an open popover of the head on nothing that can be pressed closes it, and the Allow it lay over takes no press for 0.8 s, and then does', async (t) => {
+test('a press beside an open popover of the head — on nothing that can be pressed, or on the page\'s name — closes it, and the Allow it lay over takes no press for 0.8 s, and then does', async (t) => {
   const app = await start(t);
   await pilotOn(app);
-  for (const [what, opener] of [['the autopilot\'s popover', '.top .ap-chip'], ['the view\'s popover', '.top .view-btn']]) {
+  for (const [what, opener] of [['the autopilot\'s popover', '.top .ap-chip'], ['the view\'s popover', '.top .view-btn']]) for (const on of ['nothing', 'the page\'s name']) {
     const { box } = COVERS[what];
     const { page, context, problems } = await open(t, app.url, { viewport: { width: 390, height: 740 }, prepare: withClock });
     await page.waitForSelector('.top .ap-chip');
@@ -816,24 +816,26 @@ test('a press beside an open popover of the head on nothing that can be pressed 
     await page.click(opener);
     await page.waitForSelector(box);
     await holdClock(page);
-    // A place where the popover lies over Allow, and one beside it, at the same height, that is no button.
-    const spots = await page.evaluate(({ sel, id }) => {
+    // A place where the popover lies over Allow, and one beside it: at the same height and no button, or the page's name,
+    // a link to where the page already is.
+    const spots = await page.evaluate(({ sel, id, name }) => {
       const m = document.querySelector(sel).getBoundingClientRect();
       const r = document.querySelector(`.approval[data-approval="${id}"] .btn.is-primary`).getBoundingClientRect();
       const [left, top, right, bottom] = [Math.max(m.left, r.left), Math.max(m.top, r.top), Math.min(m.right, r.right), Math.min(m.bottom, r.bottom)];
       if (right - left < 8 || bottom - top < 6) return null;
       const over = { x: (left + right) / 2, y: (top + bottom) / 2 };
-      const beside = [2, innerWidth - 3].flatMap((x) => [m.top + 4, over.y, m.bottom + 12].map((y) => ({ x, y })))
+      const at = document.querySelector('.top .brand').getBoundingClientRect();
+      const beside = name ? [{ x: at.left + 6, y: (at.top + at.bottom) / 2 }].find(({ x, y }) => document.elementFromPoint(x, y)?.closest('a.brand')) : [2, innerWidth - 3].flatMap((x) => [m.top + 4, over.y, m.bottom + 12].map((y) => ({ x, y })))
         .find(({ x, y }) => { const el = document.elementFromPoint(x, y); return el && !el.closest(`${sel}, button, a, input, select, textarea`); });
       return beside ? { over, beside } : null;
-    }, { sel: box, id: asked.A.id });
+    }, { sel: box, id: asked.A.id, name: on !== 'nothing' });
     assert.ok(spots, `${what} lies over Allow, and there is a place beside it`);
     await press(page, spots.beside);
     await page.waitForSelector(box, { state: 'detached' });
     await press(page, spots.over);
     await runClock(page);
     await page.waitForTimeout(300);
-    assert.deepEqual(await sentFor(page, asked), [], `${what}: the second press decides nothing`);
+    assert.deepEqual(await sentFor(page, asked), [], `${what}, a press on ${on}: the second press decides nothing`);
     await ready(page, asked.A);
     await press(page, spots.over);
     await left(page, asked.A);

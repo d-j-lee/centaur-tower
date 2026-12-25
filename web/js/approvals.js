@@ -456,14 +456,16 @@ const moved = (a, b) => a.length !== b.length || a.some((v, i) => Math.abs(v - b
 const holds = new Map();
 const holdCards = (but = null) => { for (const [card, hold] of holds) if (card !== but) hold(); };
 
-/** The hold of every useSettle on the page: the cards' and the other confirmations'. */
+/** What every useSettle on the page does as something that lay over it goes: the cards' and the other confirmations'. */
 const settles = new Set();
 /**
  * What lay over the page is being closed — a sheet or the raw records (modal.js), a popover of the page's head (pilot.js,
  * view.js), a select list an option was chosen in (ApprovalDock) —: every button that keeps useSettle's moment, a card's or
  * another confirmation's, waits it again, for any of them may be what is uncovered, or what the focus goes back to.
+ * @param {Element|null} [pressed] what the press that closes it is on: where that is such a button itself, in sight beside
+ *   what lay over the page, the press was meant for it, and it (with its card) does not wait
  */
-export function holdConfirms() { for (const hold of settles) hold(); }
+export function holdConfirms(pressed = null) { for (const uncovered of settles) uncovered(pressed); }
 
 /** Where the band's cards stood on the screen when last looked at: their box and the scroll places that move it; null while none is drawn. */
 let stood = null;
@@ -579,7 +581,9 @@ export function useSettle(card, { at: placeOf = controlsAt } = {}) {
     };
     timer.current = setTimeout(settle, SETTLE_MS);
   };
-  useLayoutEffect(() => { settles.add(hold); return () => { settles.delete(hold); }; }, []);
+  // The press that closed what lay over the page began on one of these buttons: it is theirs (onPress heard it first).
+  const uncovered = (pressed) => { if (!(pressed && pressAt.current !== null && card.current?.contains(pressed))) hold(); };
+  useLayoutEffect(() => { settles.add(uncovered); return () => { settles.delete(uncovered); }; }, []);
   // After every drawing — the band draws its cards again whenever it was laid out anew — look where the buttons are.
   useLayoutEffect(() => {
     const at = card.current ? placeOf(card.current) : null;
