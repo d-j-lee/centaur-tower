@@ -519,9 +519,10 @@ test('a press that decided one card closes the others for 0.8 s, though none of 
   assert.deepEqual(problems, []);
 });
 
-test('the band moved on the screen by the page — which got shorter under its scroll place, or went to a strip that was opened or to a field a key put the cursor in, or lost a banner — takes no press for 0.8 s', async (t) => {
+test('the band moved on the screen by the page — which got shorter under its scroll place, or went to a strip that was opened or to a field a key put the cursor in, or lost or got a banner — takes no press for 0.8 s', async (t) => {
   const app = await start(t);
   const at = Date.now() - 1000;
+  let lost = false;
   const moves = {
     'a request less': { viewport: { width: 1920, height: 945 }, go: async (page, asked) => { withdraw(app, asked.B); await left(page, asked.B); } },
     'another session': { viewport: { width: 1366, height: 633 }, go: (page) => page.locator('.strip').nth(1).click() },
@@ -530,6 +531,7 @@ test('the band moved on the screen by the page — which got shorter under its s
     'the key to the search, at the page\'s top': { viewport: { width: 1366, height: 633 }, go: (page) => page.keyboard.press('/') },
     'the key to the composer, below in the page': { viewport: { width: 1366, height: 633 }, top: true, open: 'last', go: (page) => page.keyboard.press('n') },
     'a key that brings another turn\'s row into sight': { viewport: { width: 1366, height: 633 }, top: true, open: 'last', go: (page) => page.keyboard.press('[') },
+    'the banner of a tower that hooks cannot find': { viewport: { width: 1366, height: 633 }, top: true, go: () => { lost = true; app.tower.broadcast('pilot', { ids: [] }); } },
     // Nothing of the band is drawn for it: the browser alone tells of the page's new scroll place, in its next frame.
     'a page shorter by something else': { viewport: { width: 1366, height: 633 }, go: (page) => page.evaluate(async () => {
       Object.assign(document.querySelector('.layout').style, { maxHeight: '200px', overflow: 'hidden' });
@@ -542,9 +544,10 @@ test('the band moved on the screen by the page — which got shorter under its s
       prepare: (p) => p.route('**/api/health**', async (route) => {
         const response = await passOn(route);
         const body = response && await bodyOf(response, route);
-        if (body) await route.fulfill({ response, json: { ...body, hooks: { ...(body.hooks ?? {}), unanswered: { at, cause: 'approval' } } } });
+        if (body) await route.fulfill({ response, json: { ...body, hooks: { ...(body.hooks ?? {}), unanswered: { at, cause: 'approval' } }, state: { ...body.state, ...(lost ? { found: false, foundError: 'tower.json: ENOSPC' } : {}) } } });
       }),
     });
+    lost = false;
     await page.locator('.banner.is-skipped').waitFor();
     if (what === 'a request less') await page.evaluate(() => { location.hash = '#/jobs'; });
     if (which === 'last') {
