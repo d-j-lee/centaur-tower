@@ -13,7 +13,7 @@ import { liveOf } from '../../src/core/feed.js';
 import { liveLine } from '../../web/js/words.js';
 import { fake, load } from '../helpers.js';
 import { cells, paint, steady } from '../../src/cli/term.js';
-import { setLang } from '../../web/js/i18n.js';
+import { setLang, t } from '../../web/js/i18n.js';
 
 setLang('ko');
 const NOW = Date.parse('2026-12-03T05:00:00Z');
@@ -188,6 +188,12 @@ test('while hooks cannot find the tower, the fleet row says that and names nobod
     setLang('ko');
     const cut = plain(footerRows(model({ approvals: [], unfound: true, can: { act: false, why: 'revoked' } }), { cols: 140, rows: 24, now: NOW })[0]);
     assert.match(cut, /연결 끊김/, 'a cockpit that cannot act says why first');
+    // One that only reads lost nothing of its own, and A finds no tower to attach to while hooks find none.
+    for (const why of ['read_only', 'unattached']) {
+      const reads = (unfound) => plain(footerRows(model({ approvals: [], unfound, can: { act: false, why } }), { cols: 140, rows: 24, now: NOW })[0]);
+      assert.ok(reads(true).endsWith('훅이 이 관제탑을 찾지 못합니다'), `${why}: ${reads(true)}`);
+      assert.ok(reads(false).endsWith(t(`ck.why.${why}.short`)), `${why}: ${reads(false)}`);
+    }
   } finally { setLang('ko'); }
 });
 

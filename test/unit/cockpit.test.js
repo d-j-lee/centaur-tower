@@ -24,7 +24,7 @@ import { remember, deliverOf, editorWhen, whatOf, refusalOf, editorWakes, openRe
 import { accountLabel } from '../../web/js/words.js';
 import { wakeState } from '../../src/core/wake.js';
 import { SETTLE_MS, CODE_QUIET_MS, CODE_MAX_MS } from '../../src/core/arming.js';
-import { readGlance } from '../../src/store/glance.js';
+import { readGlance, writeGlance } from '../../src/store/glance.js';
 import { handleHook } from '../../src/hooks/hook.js';
 import { Desk } from '../../src/store/desk.js';
 import { DIRECTION_REV_MAX } from '../../src/core/pilot/direction.js';
@@ -1152,6 +1152,70 @@ test('a tower whose tower.json cannot be written: the cockpit that hosts it says
     assert.ok(!rowB().includes(t('state.notFound')) && rowB().includes(t('ck.watch.by')), rowB());
     assert.equal(times('state.foundAgain'), 1);
   } finally { await cockpit.stop(); }
+});
+
+test('a cockpit that only reads says, from the tower\'s fresh glance, that hooks cannot find the tower — in row B and once in the stream —, and A, --attach and --frame say it too, not that no tower runs (state.found)', { timeout: 30_000 }, async () => {
+  const { root } = sessions(1);
+  const home = tmpDir('centaur-home-');
+  const file = path.join(home, 'tower.json');
+  // Its glance is made once, at the start: from there on the test writes it as the tower would.
+  const tower = await runTower({ root: [root], home, port: 0, quiet: true, log: () => {}, glanceMs: 600_000 });
+  const c = clock();
+  const glance = (found) => writeGlance(home, { ...readGlance(home, { now: c.now() })?.file, at: c.now(), tower: { watching: false, ...(found ? { gate: 'on' } : { gate: 'off', found: false }) } }, { now: c.now() });
+  const out = terminal(160, 30);
+  const inp = keyboard();
+  const started = runCockpit({ root: [root], home, out, inp, now: c.now, tickMs: 0, lang: 'ko', env: {} });
+  await new Promise((resolve) => { setTimeout(resolve, 50); });
+  inp.emit('data', '\r');
+  const cockpit = await started;
+  const rowB = () => cockpit.view().footer.join('\n');
+  const times = (key) => shown(out.text).join('').replace(/\s+/g, '').split(t(key).replace(/\s+/g, '')).length - 1;
+  const look = async () => { await cockpit.refresh(); await cockpit.settle(); };
+  const pressA = () => { cockpit.press(k('A', c.at(9000))); return cockpit.view().footer.join('\n'); };
+  try {
+    await cockpit.settle();
+    assert.ok(rowB().includes('연결 안 됨 · A 연결'), rowB());
+    fs.rmSync(file);
+    fs.mkdirSync(path.join(file, 'in the way'), { recursive: true });
+    c.at(11_000);
+    glance(false);
+    // At once, before the cockpit's own next look: a tower runs, and where to look is said.
+    const asked = pressA();
+    assert.ok(asked.includes(t('ck.attach.lost')), asked);
+    assert.ok(!asked.includes(t('ck.attach.noTower')), asked);
+    assert.equal(cockpit.view().editor, null, 'there is no address to claim a ticket at');
+    c.at(6000);
+    glance(false);
+    await look();
+    assert.ok(rowB().includes(t('state.notFound')), rowB());
+    for (const key of ['state.notFound.gate', 'state.notFound.left', 'state.notFound.look']) assert.equal(times(key), 1, key);
+    assert.ok(!shown(out.text).some((r) => /확인하세요\s*·\s*$/.test(r)), 'no separator before a reason nobody gave');
+    c.at(11_000);
+    glance(false);
+    await look();
+    assert.equal(times('state.notFound.gate'), 1, 'said once');
+    // Another cockpit opened meanwhile: --attach names what is there, and one frame says it as the stream does.
+    await assert.rejects(runCockpit({ root: [root], home, out: terminal(), inp: keyboard(), attach: true, now: c.now, lang: 'ko', env: {} }), (err) => err instanceof UsageError && err.message === t('ck.attach.lost'));
+    const framed = terminal(160, 30);
+    await runCockpit({ root: [root], home, out: framed, inp: keyboard(), frame: true, color: false, now: c.now, lang: 'ko', env: {} });
+    assert.ok(shown(framed.text).filter((r) => r.includes(t('state.notFound'))).length >= 2, shown(framed.text).join('\n'));
+    // Found again.
+    c.at(11_000);
+    glance(true);
+    await look();
+    assert.ok(!rowB().includes(t('state.notFound')) && rowB().includes('연결 안 됨 · A 연결'), rowB());
+    assert.equal(times('state.foundAgain'), 1);
+    // Lost, and then a glance nobody keeps fresh: it is not believed, and A says what it says where no tower is known.
+    c.at(11_000);
+    glance(false);
+    await look();
+    assert.ok(rowB().includes(t('state.notFound')), rowB());
+    c.at(16_000);
+    assert.ok(pressA().includes(t('ck.attach.noTower')), rowB());
+    await look();
+    assert.ok(!rowB().includes(t('state.notFound')), rowB());
+    assert.equal(times('state.foundAgain'), 1, 'nor is it said to be found');
+  } finally { await cockpit.stop(); fs.rmSync(file, { recursive: true, force: true }); await tower.stop(); }
 });
 
 test('the cockpit that starts the tower tells what waits since a restart and a state directory that cannot be written, a line each and once; nothing where there is neither', { timeout: 30_000 }, async (t) => {

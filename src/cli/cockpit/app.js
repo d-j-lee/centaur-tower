@@ -19,6 +19,7 @@ import { State, ASSIST_TIMEOUT_MAX_SEC } from '../../store/state.js';
 import { runLastsMs } from '../../assist/run.js';
 import { Desk, WATCHING_MS } from '../../store/desk.js';
 import { centaurHome, claudeRoot } from '../../store/paths.js';
+import { readGlance } from '../../store/glance.js';
 import { isWithin } from '../../core/text.js';
 import { newMemory, observe, recap, liveOf, liveCountsKey } from '../../core/feed.js';
 import { glanceEntries, fleetOf, awayDigest, chime } from '../../core/fleet.js';
@@ -37,7 +38,7 @@ import { wrap } from '../brief.js';
 import { startInput } from '../tty/input.js';
 import { createEditor } from '../tty/editor.js';
 import { paint, fit, cells } from '../term.js';
-import { hostPort, attachPort, readOnlyPort, PortError } from './port.js';
+import { hostPort, attachPort, readOnlyPort, foundIn, PortError } from './port.js';
 import { findTower, parseTicket, claimTicket, readTicket } from './attach.js';
 import { footerRows, lineOf, fleetNamed, FOOTER_HINT_ROWS } from './footer.js';
 import { fitHints } from './hints.js';
@@ -264,6 +265,9 @@ export async function runCockpit(opts = {}) {
     const line = [['yellow', t('ck.tower.log', { text: logText(parts) })]];
     if (screen) screen.print([line]); else early.push(line);
   };
+  // Why there is no tower to attach to: one runs that hooks cannot find, nor this terminal, by its own fresh glance; else
+  // none is known here.
+  const noTower = () => t(foundIn(readGlance(home, { now: now() }))?.found === false ? 'ck.attach.lost' : 'ck.attach.noTower');
   let intro = null;
   if (opts.frame) {
     reader = await openReader({ roots, home, demo: opts.demo, now, days: opts.days, uptime: opts.uptime });
@@ -298,7 +302,7 @@ export async function runCockpit(opts = {}) {
         intro = [['dim', t('ck.readOnly')]];
       }
     } else if (opts.attach) {
-      throw new UsageError(t('ck.attach.noTower'));
+      throw new UsageError(noTower());
     } else {
       const read = reading();
       tower = await runTower({ root: opts.root, home: opts.home ?? home, days: opts.days, port: opts.port ?? 7373, demo: opts.demo, quiet: true, log }).finally(read);
@@ -712,7 +716,7 @@ export async function runCockpit(opts = {}) {
     const lines = [];
     const width = Math.max(20, screen.size().cols - 1);
     const lost = unfoundWords(h.state);
-    if (lost && !unfound) lines.push(...wrapGroups([...lost, ['dim', ' · '], ['dim', String(h.state.foundError ?? '')]], width, { first: [['bold red', '⚠ ']] }));
+    if (lost && !unfound) lines.push(...wrapGroups([...lost, ...(h.state.foundError ? [['dim', ' · '], ['dim', String(h.state.foundError)]] : [])], width, { first: [['bold red', '⚠ ']] }));
     if (unfound && h.state?.found === true) lines.push([['green', t('state.foundAgain')]]);
     unfound = lost !== null;
     // Another file that was not written: told once, until every write is made again. tower.json's is told above.
@@ -1016,7 +1020,7 @@ export async function runCockpit(opts = {}) {
     // The tower that runs for the state directory now: after a restart, not the one this cockpit was attached to.
     const rec = findTower(state);
     const base = rec?.base ?? (port.mode === 'attach' ? port.base : null);
-    if (!base) { setHint(t('ck.attach.noTower')); return; }
+    if (!base) { setHint(noTower()); return; }
     editor = { kind: 'ticket', ed: createEditor({ prompt: promptOf('ticket'), echo: false, max: 4096 }), when: null, sid: null, dk: 'ticket', base, tower: rec };
   }
   function ticketKey(k) {

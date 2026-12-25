@@ -993,7 +993,7 @@ export function hookErrorsWords(grew) {
 /**
  * That hooks cannot find this tower — its tower.json could not be written (health.state.found, src/cli/tower.js) —, what
  * that means and what to look at, in groups: the page, the cockpit's stream and `centaur glance` say it alike. Null while
- * they find it, and where nothing says whether they do (a snapshot, a cockpit that only reads).
+ * they find it, and where nothing says whether they do (a snapshot, a cockpit that only reads beside no fresh glance).
  * @param {{found?:boolean}|null|undefined} state @returns {[string,string][]|null}
  */
 export function unfoundWords(state) {

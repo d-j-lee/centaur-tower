@@ -4,8 +4,8 @@
 //               for this cockpit, so it passes the same door as any other actor and is attributed by it (D31).
 //   attach    — a ticket was claimed for a terminal credential. Reads are /api, events /api/stream; acts as above.
 //   read-only — no credential: a local read-only index (as `centaur watch`), the desk's journals re-read each tick, and
-//               glance.json for a waiting approval's rule and times (D30: the request itself never leaves the tower) and for
-//               each session's stop (D85: it lives only in the tower). Every act is refused here with why.
+//               glance.json for a waiting approval's rule and times (D30: the request itself never leaves the tower), for
+//               each session's stop (D85: it lives only in the tower) and for whether hooks find the tower. Every act is refused here with why.
 // A port that holds a credential loses the act when its tower stops taking it, says why once ('gone'), and refuses every
 // later act here, without asking the tower again:
 //   revoked     — the tower answered 401: this credential was disconnected or the token rotated. A new one (reattach()).
@@ -362,6 +362,17 @@ export function attachPort({ base, credential, token, kind = 'terminal', label =
 }
 
 /**
+ * Whether hooks find the tower a glance is of, as that tower's health says it (state.found): the glance is its word, for a
+ * reader with no other way to ask. Only a fresh one is believed; a stale one, none, or one no tower wrote says nothing.
+ * For what is said only (D44): the file can be planted.
+ * @param {ReturnType<typeof readGlance>} glance @returns {{found:boolean}|undefined}
+ */
+export function foundIn(glance) {
+  const tower = glance && !glance.stale ? glance.file.tower : null;
+  return tower && typeof tower === 'object' && !Array.isArray(tower) ? { found: tower.found !== false } : undefined;
+}
+
+/**
  * A cockpit with no credential: what `centaur watch` reads, and nothing it could act with.
  * @param {{index:object, desk:object, state:object, home:string, now?:()=>number, isAlive?:(pid:number)=>boolean, why?:'read_only'|'unattached'}} o
  *   why: 'unattached' when a tower runs and no ticket was given (A attaches), 'read_only' when none was asked for (--frame)
@@ -429,7 +440,7 @@ export function readOnlyPort({ index, desk, state, home, now = Date.now, isAlive
     async probe() { return false; },
     async health() {
       const config = state.config();
-      return { you: null, watchers: [], gate: config.gate, policy: { problems: state.configProblems() }, console: { presenceMinutes: config.console?.presenceMinutes ?? 2 } };
+      return { you: null, watchers: [], gate: config.gate, state: foundIn(glanceNow()), policy: { problems: state.configProblems() }, console: { presenceMinutes: config.console?.presenceMinutes ?? 2 } };
     },
     /**
      * One tick of a reader: the transcripts that changed, and the desk's journals a tower beside it rewrote (amendment 14).
