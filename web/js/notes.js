@@ -1017,7 +1017,8 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   const setSnippet = (next) => keepPool('pool.snippet', next);
   // A write of this board's on its way, and what refused the last one: kept as the words are, so that the human who looked
   // at a session meanwhile does not send the same words twice, and is told.
-  const busy = drafts.get('pool.busy') === true;
+  // (The draft's id while it is one's edit that is being saved, and true for any other.)
+  const busy = !!drafts.get('pool.busy');
   const setBusy = (next) => keepPool('pool.busy', next);
   const refused = drafts.get('pool.refused') ?? null;
   const setRefused = (next) => keepPool('pool.refused', next);
@@ -1029,12 +1030,11 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   const [to, setTo] = useState({});              // draft id → session id
   const [when, setWhen] = useState({});          // draft id → delivery time
   // The draft being edited: {id, text, rev: the revision the human started from, from: its words then, origin and snippet:
-  // the draft's own, opened: this one opening of it, however it is changed since, stale: a change made elsewhere refused the
-  // save, unsure: what its save was last refused with, once one got no answer and may have gone in, copied: its words were
-  // copied after it was gone}.
+  // the draft's own, stale: a change made elsewhere refused the save, unsure: what its save was last refused with, once one
+  // got no answer and may have gone in, copied: its words were copied after it was gone}.
   const editing = drafts.get('pool.editing') ?? null;
   const setEditing = (next) => keepPool('pool.editing', next);
-  const startEdit = (p) => setEditing({ id: p.id, text: p.text, rev: p.rev, from: p.text, origin: p.origin, snippet: p.snippet === true, opened: {} });
+  const startEdit = (p) => setEditing({ id: p.id, text: p.text, rev: p.rev, from: p.text, origin: p.origin, snippet: p.snippet === true });
   // An edit whose save may have gone in did so when the draft, changed since the edit started, holds the words in the field:
   // it closes, and what the save was refused with goes.
   const wentIn = (list) => {
@@ -1046,7 +1046,7 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   const load = () => api.pool().then((r) => { setItems(poolOf(r)); wentIn(poolOf(r)); }, (e) => { setItems((x) => x ?? []); setError(explain(e)); });
   useEffect(() => { if (!isSnapshot) load(); }, [news]);
   if (isSnapshot) return null;
-  const begin = () => { setBusy(true); setRefused(null); setError(''); setNote(''); };
+  const begin = (what = true) => { setBusy(what); setRefused(null); setError(''); setNote(''); };
   const run = async (work, said = '') => {
     begin();
     try { await work(); if (said) setNote(said); return true; } catch (e) { setRefused(e); return false; } finally { setBusy(false); load(); }
@@ -1062,14 +1062,15 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   };
   // A change is saved at the revision the human started from: one made elsewhere meanwhile refuses it (`stale`), the
   // words stay in the field, and the changed draft is shown beside them — keep mine (at its revision) or take it. The
-  // answer closes the edit it was sent from, not one opened since — nor one of the same draft opened again, which started
-  // from the older words —; one typed on since goes on from what was saved.
+  // answer closes the edit it was sent from, not another draft's opened since; one typed on since goes on from what was
+  // saved. Given up while its save is out, the draft is not opened again until the answer: its words on the board are the
+  // ones from before the save.
   const saveEdit = async (rev) => {
     const e = editing;
-    begin();
+    begin(e.id);
     try {
       const now = await api.poolEdit(e.id, { text: e.text, rev });
-      setEditing((x) => (x === e ? null : x && x.opened === e.opened && x.rev === e.rev && Number.isInteger(now?.rev) ? { ...x, rev: now.rev, from: e.text, stale: false } : x));
+      setEditing((x) => (x === e ? null : x && x.id === e.id && x.rev === e.rev && Number.isInteger(now?.rev) ? { ...x, rev: now.rev, from: e.text, stale: false } : x));
     } catch (err) {
       setRefused(err);
       setEditing((x) => (x && x.id === e.id ? { ...x, stale: x.stale || err.code === 'stale', unsure: err.status === 0 || x.unsure ? err : null } : x));
@@ -1160,7 +1161,7 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
         </select>
         ${folderOf(p) !== null && editing?.id !== p.id ? launchFor(p, folderOf(p))
           : html`<button class="btn is-small pool-assign" disabled=${busy || offline || !poolChoice(to[p.id], folders).session || editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onClick=${() => assign(p)}>${t('pool.assign')}</button>`}
-        ${editing?.id !== p.id && html`<button class="linkish" data-act="edit" disabled=${offline} onClick=${() => startEdit(p)}>${t('act.edit')}</button>`}
+        ${editing?.id !== p.id && html`<button class="linkish" data-act="edit" disabled=${offline || drafts.get('pool.busy') === p.id} title=${drafts.get('pool.busy') === p.id ? t('nt.memo.saving') : undefined} onClick=${() => startEdit(p)}>${t('act.edit')}</button>`}
         <button class="linkish" data-act="snippet" disabled=${busy || offline} onClick=${() => toggle(p)}>${p.snippet ? `− ${t('nt.pool.snippetMark')}` : `+ ${t('nt.pool.snippetMark')}`}</button>
         <button class="linkish" data-act="drop" disabled=${busy || offline || editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onClick=${() => run(() => api.poolDrop(p.id, p.rev))}>${t('nt.pool.drop')}</button>
       </span></li>`)}</ul>`}

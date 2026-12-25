@@ -646,28 +646,35 @@ test('a pool draft typed on while its save was out, and changed by another tab a
   assert.deepEqual(seen.problems.filter((x) => !/409/.test(x)), []);
 });
 
-test('a pool draft opened for editing again while its save was out is not taken for that save\'s edit: its older words do not go over the saved ones unsaid', async (t) => {
-  const { app } = await tower(t, [working(8, '/work/pool-reopened')]);
-  const draft = app.desk.poolAdd('처음 글', { origin: 'typed', snippet: false, by: 'test' });
+test('a pool draft whose save is out is not opened for editing again until the answer, on return to the board too, and then opens on the saved words; the other drafts open meanwhile', async (t) => {
+  const s = working(8, '/work/pool-reopened');
+  const { app } = await tower(t, [s]);
+  const [draft, other] = ['처음 글', '다른 초안'].map((text) => app.desk.poolAdd(text, { origin: 'typed', snippet: false, by: 'test' }));
   const { page, seen } = await open(t, app);
-  const row = `.pool-board li[data-pool="${draft.id}"]`;
+  const button = (p, act) => page.locator(`.pool-board li[data-pool="${p.id}"] button[data-act="${act}"]`);
   const door = await holdOne(page, '**/api/pool/*', (r) => r.method() === 'PATCH');
-  await page.click(`${row} button[data-act="edit"]`);
+  await button(draft, 'edit').click();
   await page.fill('.pool-edit', '고친 글');
-  await page.click(`${row} button[data-act="save"]`);
+  await button(draft, 'save').click();
   await door.arrived;
-  await page.click(`${row} button[data-act="stop"]`);
-  await page.click(`${row} button[data-act="edit"]`);
-  assert.equal(await page.inputValue('.pool-edit'), '처음 글', 'opened before the answer');
+  await button(draft, 'stop').click();
+  assert.equal(await button(draft, 'edit').isDisabled(), true, 'its words there are the ones from before the save');
+  assert.equal(await button(draft, 'edit').getAttribute('title'), NOTES['nt.memo.saving']);
+  assert.equal(await button(other, 'edit').isDisabled(), false);
+  await page.evaluate((h) => { location.hash = h; }, `#/s/${s.id}`);
+  await page.waitForSelector('.deck h1');
+  await page.evaluate(() => { location.hash = '#/'; });
+  await button(draft, 'edit').waitFor();
+  assert.equal(await button(draft, 'edit').isDisabled(), true, 'on return too');
   door.release();
-  await page.waitForFunction((sel) => document.querySelector(`${sel} button[data-act="save"]`)?.disabled === false, row);
-  await page.fill('.pool-edit', '처음 글을 다르게');
-  await page.click(`${row} button[data-act="save"]`);
-  await page.waitForSelector(`${row} button[data-act="mine"]`);
-  assert.ok((await page.locator('.pool-board').innerText()).includes('고친 글'), 'the saved words are shown beside the ones in the field');
-  assert.equal(await page.inputValue('.pool-edit'), '처음 글을 다르게');
-  assert.deepEqual(app.desk.pool().map((x) => x.text), ['고친 글']);
-  assert.deepEqual(seen.problems.filter((x) => !/409/.test(x)), []);
+  await page.waitForFunction((id) => { const li = document.querySelector(`.pool-board li[data-pool="${id}"]`); return li?.textContent.includes('고친 글') && !li.querySelector('button[data-act="edit"]').disabled; }, draft.id);
+  await button(draft, 'edit').click();
+  assert.equal(await page.inputValue('.pool-edit'), '고친 글');
+  await page.fill('.pool-edit', '다시 고친 글');
+  await button(draft, 'save').click();
+  await page.waitForSelector('.pool-edit', { state: 'detached' });
+  assert.deepEqual(app.desk.pool().map((x) => x.text).sort(), ['다른 초안', '다시 고친 글']);
+  assert.deepEqual(seen.problems, []);
 });
 
 test('a pool draft kept as the human\'s own over a change made elsewhere, and typed on while that was out, goes on from it: its own words are not called changed elsewhere', async (t) => {
