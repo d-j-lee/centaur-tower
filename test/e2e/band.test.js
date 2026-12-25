@@ -717,6 +717,26 @@ test('what lay over the band went — a sheet, the raw records, a popover of the
   assert.deepEqual(problems, []);
 });
 
+// The browser draws an open select list itself, over the page and past the band's edge, and a page in this browser cannot
+// press in it: the choice is made as the list makes it, and the press comes right after.
+test('an option chosen in a select list, which can lie over the band — the buttons take no press for 0.8 s, and then do', async (t) => {
+  const app = await start(t);
+  app.desk.poolAdd('test drafts', { origin: 'typed', snippet: false, by: 'test' });
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 768 } });
+  await page.waitForSelector('.pool-to');
+  const asked = { A: askAs(app, 'permission', 'A', 1) };
+  await ready(page, asked.A);
+  await page.selectOption('.pool-to', { index: 1 });
+  await press(page, centre(await allowOf(page, asked.A).boundingBox()));
+  await page.waitForTimeout(300);
+  assert.deepEqual(await sentFor(page, asked), [], 'a press at once decides nothing');
+  await ready(page, asked.A);
+  await press(page, centre(await allowOf(page, asked.A).boundingBox()));
+  await left(page, asked.A);
+  assert.deepEqual(await sentFor(page, asked), ['A allow']);
+  assert.deepEqual(problems, []);
+});
+
 test('two Enters on a sheet\'s Close decide nothing: the focus goes back to the Allow it was opened from, and that takes no Enter for 0.8 s', async (t) => {
   const app = await start(t);
   const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 768 } });

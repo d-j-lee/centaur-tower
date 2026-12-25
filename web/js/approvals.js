@@ -459,7 +459,8 @@ const holdCards = (but = null) => { for (const [card, hold] of holds) if (card !
 
 /**
  * What lay over the band is being closed — a sheet or the raw records (modal.js), a popover of the page's head (pilot.js,
- * view.js) —: the cards it uncovers, or gives the focus back to, wait their moment again. Called before the focus goes back.
+ * view.js), a select list an option was chosen in (ApprovalDock) —: the cards it uncovers, or gives the focus back to, wait
+ * their moment again. Called before the focus goes back.
  */
 export function holdBand() { holdCards(); }
 
@@ -1206,7 +1207,11 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
     const onFocus = (e) => { if (!e.target.closest?.('.dock')) queueMicrotask(() => lookAtBand()); };
     document.addEventListener('scroll', onScroll, { capture: true, passive: true });
     document.addEventListener('focusin', onFocus);
-    return () => { document.removeEventListener('scroll', onScroll, { capture: true }); document.removeEventListener('focusin', onFocus); };
+    // The browser draws an open select list over the page, upwards where there is no room below: choosing uncovers the band.
+    // A list closed without a choice says nothing to the page.
+    const onChoice = (e) => { if (e.target.tagName === 'SELECT') holdBand(); };
+    document.addEventListener('change', onChoice, true);
+    return () => { document.removeEventListener('scroll', onScroll, { capture: true }); document.removeEventListener('focusin', onFocus); document.removeEventListener('change', onChoice, true); };
   }, []);
   // Why a request that left so did: the tower's record of it, asked once (its note, a stop's, headless — C5: one shape). A
   // gate request kept while asked stays only if its wait ran out (afterWait), saying for how long (waitedSec); any other
