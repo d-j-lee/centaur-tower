@@ -546,6 +546,10 @@ test('the mode before a plan is the later of the last call\'s, as the hooks wrot
   // A prompt written in plan mode says nothing of the mode before it, and does not hide the one that does.
   const planned = fake().prompt('README를 고쳐줘', { mode: 'bypassPermissions' }).end('고쳤습니다.').tick(60_000).prompt('계획부터', { mode: 'plan' });
   assert.equal(await before(planned, 'default', Date.parse(planned.records[0].timestamp) - 60_000), 'bypassPermissions');
+  // A prompt's mode that is no word is none, and hides no call's.
+  const odd = () => fake().prompt('고쳐줘', { mode: 'bypass permissions' }).tool('EnterPlanMode', {}, { text: 'Entered plan mode.' });
+  assert.equal(await before(odd(), null, null), null);
+  assert.equal(await before(odd(), 'acceptEdits', 1), 'acceptEdits');
 });
 
 test('a plan request carries the mode the tower last saw before plan mode; any request of a headless session says it is headless', async (t) => {

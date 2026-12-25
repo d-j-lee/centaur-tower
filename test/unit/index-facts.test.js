@@ -8,6 +8,7 @@ import { Desk, WAKE_SETTLE_MS } from '../../src/store/desk.js';
 import { Index, SYNTHETIC_EVENTS } from '../../src/store/index.js';
 import { glanceEntries } from '../../src/core/fleet.js';
 import { viewOf } from '../../src/cli/lines.js';
+import { MASK, redactDeep } from '../../src/core/redact.js';
 import { placeFiles, touched } from '../../src/store/workspace.js';
 import { autoContinueReader, useManagedSettingsDir } from '../../src/store/claudeSettings.js';
 import fs from 'node:fs';
@@ -135,6 +136,24 @@ test('a session that entered plan mode itself is said to plan until a later main
   assert.equal((await later((f) => f.end('계획했습니다.').prompt('계속 계획해줘', { mode: 'plan' }))).row, 'plan', 'their prompt names the mode again');
   assert.equal((await later((f) => f.tick(1000).prompt('<command-name>/cost</command-name>', { mode: 'default' })
     .raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), message: { role: 'user', content: '<local-command-stdout>$0.12</local-command-stdout>' } }))).row, 'bypassPermissions', 'a slash command that ran locally does not');
+});
+
+test('what a hook line says is a mode only if it is a word, and its time only if it is a number', async () => {
+  const { f, at } = approvedPlan('bypassPermissions');
+  for (const mode of ['bypass permissions', '<b>auto</b>', 'a'.repeat(21), '', 7, ['auto'], { word: 'auto' }]) {
+    assert.deepEqual(await modesOf(f, [{ mode, ts: at + 4000 }]), { row: null, facts: null }, JSON.stringify(mode));
+  }
+  assert.equal((await modesOf(f, [{ mode: 'bypassPermissions', ts: 'soon' }])).row, 'bypassPermissions', 'as a line without a time');
+  assert.equal((await modesOf(f, [{ mode: 'plan', ts: 'soon' }])).row, null);
+  // A key's shape is a word too: an export masks it here as everywhere.
+  const { index, state } = await indexOf([f], { mask: (value) => redactDeep(value) });
+  state.appendEvent(f.id, { event: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'u1', mode: 'AKIAABCDEFGHIJKLMNOP', ts: at + 4000 });
+  await index.touch(f.id);
+  assert.equal(rowOf(index, f.id).mode, MASK);
+  // A transcript none of whose records has a time: any call the hooks wrote down may be after the approval.
+  const undated = approvedPlan('bypassPermissions').f;
+  for (const r of undated.records) delete r.timestamp;
+  assert.equal((await modesOf(undated, [{ mode: 'bypassPermissions', ts: at }])).row, 'bypassPermissions');
 });
 
 test('the row names the repository, and a worktree after ⑂; it carries the last prompt\'s time, the version and the entrypoint', async () => {
