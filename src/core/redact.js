@@ -114,6 +114,49 @@ const TOKENS = [
   /(?<![A-Za-z0-9])Bearer\s+[A-Za-z0-9._~+/-]{19,}[A-Za-z0-9_~+/-]=*/g,   // ends on a token character: the full stop after it is the sentence's
 ];
 
+// More tokens whose head says what they are: [head, what follows it]. A head alone, or with less after it than a token
+// has, is a mention of one ("starts with gsk_") or a name (pypi-publish, r8_mapping), so what follows is as long as the
+// issuer or the public rule sets say, or a little less, and holds a dash or "_" only where the token does.
+const HEADED = [
+  [String.raw`ya29\.(?:[A-Za-z0-9_-]{1,4}\.)?`, String.raw`[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*`],     // Google access token; a service account's: ya29.c.…
+  ['GOCSPX-', '[A-Za-z0-9_-]{20,}'],                                  // Google OAuth client secret
+  ['pypi-', 'AgE[A-Za-z0-9_-]{50,}'],                                 // PyPI and TestPyPI: AgE is how the macaroon in it begins
+  ['gsk_', '[A-Za-z0-9]{40,}'],                                       // Groq
+  ['xai-', '[A-Za-z0-9_]{60,}'],
+  ['pplx-', '[A-Za-z0-9]{40,}'],                                      // Perplexity
+  ['r8_', '[A-Za-z0-9]{37}(?![A-Za-z0-9])'],                          // Replicate; exactly so many: r8_ and a hash is a name
+  ['dckr_[po]at_', '[A-Za-z0-9_-]{27,}'],                             // Docker
+  [String.raw`hv[sbr]\.`, '[A-Za-z0-9_-]{24,}'],                      // Vault: service, batch, recovery
+  ['ntn_', '[A-Za-z0-9]{40,}'],                                       // Notion
+  ['figd_', '[A-Za-z0-9_-]{36,}'],                                    // Figma
+  ['sntry[su]_', '[A-Za-z0-9+/=_-]{40,}'],                            // Sentry
+  ['lin_api_', '[A-Za-z0-9]{40,}'],                                   // Linear
+  ['shp(?:at|ca|pa|ss)_', '[A-Fa-f0-9]{32,}'],                        // Shopify
+  ['sq0(?:atp|csp)-', '[A-Za-z0-9_-]{22,}'],                          // Square; sq0idp- is an application's id
+  ['glsa_', '[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}'],                        // Grafana service account
+  ['sbp_', '[a-z0-9]{40,}'],                                          // Supabase
+  ['vc[piark]_', '[A-Za-z0-9_-]{50,}'],                               // Vercel
+  [String.raw`dp\.(?:pt|ct|st|sa|scim|audit)\.(?:[a-z0-9_-]{2,35}\.)?`, '[A-Za-z0-9]{40,}'],                  // Doppler; a service token names its config
+  ['NRAK-', '[A-Z0-9]{27,}'],                                         // New Relic
+  ['AGE-SECRET-KEY-(?:PQ-)?', '1[A-Z0-9]{58,}'],
+  ['xapp-', String.raw`\d-[A-Za-z0-9]+-\d+-[A-Za-z0-9]{20,}`],        // Slack app-level token
+  [String.raw`SG\.`, String.raw`[A-Za-z0-9_-]{16,32}\.[A-Za-z0-9_-]{32,}`],                                   // SendGrid
+];
+// The same with no "_", "-" or "." at the end of the head.
+const HEADED_BARE = [
+  ['1//0', '[A-Za-z0-9_-]{40,}'],                                     // Google refresh token
+  ['dapi', String.raw`[a-f0-9]{32}(?:-\d+)?(?![A-Za-z0-9])`],         // Databricks
+  ['ATATT3', '[A-Za-z0-9_=-]{60,}'],                                  // Atlassian
+  ['ASIA', '(?!PACIFIC)[0-9A-Z]{16}(?![A-Za-z0-9])'],                 // AWS temporary key id; ASIAPACIFICSOUTHEAST is as long
+];
+// Telegram's is <bot id>:AA…, and its API is called at /bot<token>/.
+const TELEGRAM = String.raw`(?<=(?<![A-Za-z0-9])(?:bot)?)\d{6,16}:AA[A-Za-z0-9_-]{32,33}(?![A-Za-z0-9_-])`;
+const heads = (rows) => rows.map(([head]) => head).join('|');
+const HEADED_TOKEN = new RegExp(`(?<![A-Za-z0-9])(?:${[...HEADED, ...HEADED_BARE].map(([head, tail]) => head + tail).join('|')})|${TELEGRAM}`, 'g');
+// Tried at every character, so many heads cost as much as a quarter of all the other rules. Whether one of them stands
+// in the text at all is asked first, at the few places a long run follows "_", "-" or ".": a text without one is not read.
+const HEAD_HINT = new RegExp(`[_.-](?=[A-Za-z0-9+/=_-]{16})(?<=${heads(HEADED)})|${heads(HEADED_BARE)}|:AA`);
+
 // Secrets recognisable by where they sit. Each keeps what is around the secret, so the text still reads.
 // They start as the tokens do: after anything but a letter or a digit.
 const SLACK_WEBHOOK = /(?<![A-Za-z0-9])(hooks\.slack\.com\/services\/)[A-Za-z0-9_/-]+/g;
@@ -659,7 +702,7 @@ const FLAGS = {
 };
 
 /** @type {Step[]} */
-const STEPS = [
+const FIRST = [
   step(keyBlocks),
   ...TOKENS.map((re) => step((text) => spansOf(re, text))),
   step((text) => spansOf(SLACK_WEBHOOK, text, (m) => [m.index + m[1].length, m.index + m[0].length])),
@@ -674,7 +717,16 @@ const EMAILS = {
   read: (text) => (mayHoldMail(text) ? spansOf(emailRule(), text).map(([from, to]) => [from, to, EMAIL_MASK]) : []),
   every: (text) => (mayHoldMail(text) ? spansOf(emailRule(), text).map(([from, to]) => [from, to, true]) : []),
 };
-const STEPS_WITH_EMAILS = [...STEPS, EMAILS];
+/**
+ * Read after everything above, emails too: a rule placed among those would change the text the ones after it read, and
+ * a match that only that text holds could be gone. Placed here, what the others mask stays masked.
+ * @type {Step[]}
+ */
+const LAST = [
+  step((text) => (HEAD_HINT.test(text) ? spansOf(HEADED_TOKEN, text) : [])),
+];
+const STEPS = [...FIRST, ...LAST];
+const STEPS_WITH_EMAILS = [...FIRST, EMAILS, ...LAST];
 
 /** Ranges [from, to, email] in order, overlapping and touching ones made one; email only when all of them were. */
 function merged(ranges) {
