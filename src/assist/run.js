@@ -361,11 +361,22 @@ function loginFolder(env, roots) {
 }
 
 /**
- * Of the credential and provider variables (CREDENTIAL_VARS), those that are no credential in the order Claude Code
- * picks one by (GROUND-TRUTH §8), and still change where its requests go or what they carry: a gateway's address, and
- * headers added to each request.
+ * Of the credential and provider variables (CREDENTIAL_VARS, GROUND-TRUTH §8), those that change where a run's requests
+ * go or what they carry: a gateway's address, a socket they go through, and headers added to each. The others choose what
+ * a run signs in with, or may.
  */
-const GATEWAY_VARS = Object.freeze(['ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS']);
+const GATEWAY_VARS = Object.freeze(['ANTHROPIC_BASE_URL', 'ANTHROPIC_UNIX_SOCKET', 'ANTHROPIC_CUSTOM_HEADERS']);
+/**
+ * A provider's own key, and the switches that choose that provider: Claude Code signs in with the key at that provider
+ * alone (GROUND-TRUTH §8), and people set one for other tools too. So it is named only beside its switch. A switch in a
+ * settings file is not seen here, as nothing a settings file sets is (GUIDE).
+ */
+const PROVIDER_KEYS = Object.freeze({
+  AWS_BEARER_TOKEN_BEDROCK: ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_MANTLE'],
+  ANTHROPIC_FOUNDRY_API_KEY: ['CLAUDE_CODE_USE_FOUNDRY'],
+  ANTHROPIC_FOUNDRY_AUTH_TOKEN: ['CLAUDE_CODE_USE_FOUNDRY'],
+  ANTHROPIC_AWS_API_KEY: ['CLAUDE_CODE_USE_ANTHROPIC_AWS'],
+});
 /**
  * The variables set in `env` that a run may use before the folder's login, and those that change where its requests go or
  * what they carry, by name: an empty one is not set.
@@ -374,7 +385,8 @@ const GATEWAY_VARS = Object.freeze(['ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEAD
 function sendingVars(env) {
   const set = Object.fromEntries(Object.entries(env).filter(([, value]) => value));
   const names = credentialNames(set, { platform: process.platform === 'win32' ? 'win32' : 'linux' });
-  return { credentials: names.filter((name) => !GATEWAY_VARS.includes(name)), gateway: names.filter((name) => GATEWAY_VARS.includes(name)) };
+  const chosen = (name) => !Object.hasOwn(PROVIDER_KEYS, name) || PROVIDER_KEYS[name].some((on) => names.includes(on));
+  return { credentials: names.filter((name) => !GATEWAY_VARS.includes(name) && chosen(name)), gateway: names.filter((name) => GATEWAY_VARS.includes(name)) };
 }
 
 /**

@@ -317,9 +317,15 @@ test('a relative CLAUDE_CONFIG_DIR is the folder beside where this process runs:
   assert.equal(await configDir(undefined), null);
 });
 
-test('a preview names the variables of the run\'s environment that hold a login Claude Code takes before the folder\'s: their names and no value; and apart from them those that change where its requests go or what they carry. An empty one is not set', () => {
-  const gateway = ['ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS'];
-  for (const name of CREDENTIAL_VARS) {
+// A provider's own key, and the switches that choose that provider (GROUND-TRUTH §8).
+const PROVIDER_KEYS = {
+  AWS_BEARER_TOKEN_BEDROCK: ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_MANTLE'],
+  ANTHROPIC_FOUNDRY_API_KEY: ['CLAUDE_CODE_USE_FOUNDRY'], ANTHROPIC_FOUNDRY_AUTH_TOKEN: ['CLAUDE_CODE_USE_FOUNDRY'],
+  ANTHROPIC_AWS_API_KEY: ['CLAUDE_CODE_USE_ANTHROPIC_AWS'],
+};
+test('a preview names the variables of the run\'s environment that may sign it in before the folder\'s login does: their names and no value; and apart from them those that change where its requests go or what they carry. An empty one is not set', () => {
+  const gateway = ['ANTHROPIC_BASE_URL', 'ANTHROPIC_UNIX_SOCKET', 'ANTHROPIC_CUSTOM_HEADERS'];
+  for (const name of CREDENTIAL_VARS.filter((n) => !Object.hasOwn(PROVIDER_KEYS, n))) {
     const p = previewWith({ CLAUDE_CONFIG_DIR: '/home/me/.claude-work', [name]: 'the-value-of-it' });
     assert.deepEqual([p.credentials, p.gateway], gateway.includes(name) ? [[], [name]] : [[name], []], name);
     assert.ok(!JSON.stringify(p).includes('the-value-of-it'), name);
@@ -328,6 +334,17 @@ test('a preview names the variables of the run\'s environment that hold a login 
   }
   assert.deepEqual(previewWith({ ANTHROPIC_API_KEY: 'a', PATH: '/bin', ANTHROPIC_AUTH_TOKEN: 'b' }).credentials, ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'], 'in the order Claude Code takes them');
   assert.deepEqual([previewWith({}).credentials, previewWith({}).gateway], [[], []]);
+});
+
+test('a preview names a provider\'s own key only where the run\'s environment chooses that provider: by the documentation, without its switch the key signs nothing in', () => {
+  const switches = CREDENTIAL_VARS.filter((name) => name.startsWith('CLAUDE_CODE_USE_'));
+  for (const [key, own] of Object.entries(PROVIDER_KEYS)) {
+    const named = (env) => previewWith({ [key]: 'the-value-of-it', ...env }).credentials;
+    assert.deepEqual(named({}), [], `${key} alone`);
+    assert.deepEqual(named({ ANTHROPIC_API_KEY: 'a' }), ['ANTHROPIC_API_KEY'], `${key} beside another login`);
+    for (const on of switches) assert.deepEqual(named({ [on]: '1' }), own.includes(on) ? [on, key] : [on], `${key} with ${on}`);
+    assert.deepEqual(named({ [own[0]]: '' }), [], `${key}, its switch empty`);
+  }
 });
 
 test('one run: its owner\'s pid file lies beside its directory, never in it, and the record is kept once', async () => {
