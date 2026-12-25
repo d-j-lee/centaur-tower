@@ -502,7 +502,7 @@ function foldHookEvent(hook, ev, show = short, seal = (id) => id) {
       // taken for as late as it may be, and one of plan mode for as early: a loose mode is never lost to it (modeOf).
       if (scope === 'main' && typeof ev.mode === 'string' && MODE_WORD.test(ev.mode)) {
         hook.mode = { word: show(ev.mode), ts: num(ev.ts) ?? (ev.mode === 'plan' ? ts : Infinity) };
-        if (ev.mode !== 'plan') hook.priorMode = ev.mode;
+        if (ev.mode !== 'plan') hook.priorMode = hook.mode;
       }
       break;
     // The tower's own line of an answer a hook handed over or tried to (D91): what it says is read by noteAnswers, against the desk (D92).
@@ -1458,15 +1458,16 @@ export class Index extends EventEmitter {
 
   /**
    * The last permission mode the session's main turn ran under, other than plan mode, as far as the tower saw it: the hooks'
-   * PreToolUse lines (`mode`), else the human's last prompt (D91). What a plan card says an approval may return to — the
-   * mode after an approval on this path is not documented (review). A word, or null.
+   * PreToolUse lines (`mode`) or the human's last prompt that named one (D91), whichever is later — at the same moment the
+   * call's, which follows the prompt it answers. What a plan card says an approval may return to — the mode after an
+   * approval on this path is not documented (review). A word, or null.
    */
   priorModeOf(id) {
     const e = this.entries.get(id);
     if (!e) return null;
-    if (e.hook.priorMode) return e.hook.priorMode;
-    const mode = e.session.lastPromptMode;
-    return typeof mode === 'string' && MODE_WORD.test(mode) && mode !== 'plan' ? mode : null;
+    const called = e.hook.priorMode;
+    const typed = MODE_WORD.test(e.session.lastPromptMode?.mode ?? '') ? e.session.lastPromptMode : null;
+    return called && !(typed?.ts > called.ts) ? called.word : typed?.mode ?? null;
   }
 
   /**

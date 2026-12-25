@@ -96,7 +96,7 @@ export function createSession({ id, file, project, agent = null, mask = null }) 
     // When a plan the human approved was, until a record names the mode again: from then on it is the hooks that may know
     // the mode (Index.modeOf). An approval written without a time came after the records before it (0: no record had one).
     planLeftTs: null,
-    lastPromptMode: null,     // the mode of the human's last prompt, whatever plan mode came after it
+    lastPromptMode: null,     // the mode of the human's last prompt that named one other than plan mode, and when: {mode, ts}
     lastPromptTs: null,       // when the human last spoke to it: a prompt, or a message typed mid-turn
     // When the newest record that opens a turn was written, and what it was: 'prompt' (the human's, or a wake's reminder —
     // the tower's turn; a slash command that ran locally is none) or 'wake' (a turn Claude Code opened on a notification,
@@ -687,7 +687,11 @@ function onPrompt(s, rec, t) {
     // resumed at a terminal) makes it a session somebody sits at, for good.
     s.headless = rec.headless === true && (s.headless || s.intents.length === 0);
     s.lastPromptTs = t;
-    if (rec.mode) { s.promptMode = s.lastPromptMode = kept(s, rec.mode, WORD_KEEP); s.planLeftTs = null; }
+    if (rec.mode) {
+      s.promptMode = kept(s, rec.mode, WORD_KEEP);
+      s.planLeftTs = null;
+      if (rec.mode !== 'plan') s.lastPromptMode = { mode: s.promptMode, ts: t };
+    }
   }
   if (queued) {                                             // a steer typed mid-turn: the turn keeps running
     if (rec.human) s.intents.push({ n: s.intents.length + 1, line: rec.line, ts: t, text, queued: true });
