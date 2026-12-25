@@ -105,6 +105,10 @@ test('rule 3: src/core loads no module of Node\'s and none outside src/core, rea
     ['export const today = () => Date?.();', 'new Date()'],
     ['export const today = () => new globalThis.Date();', 'new Date()'],
     ['export const today = () => new globalThis.Date;', 'new Date()'],
+    // … made with no parentheses of its own, and the line goes on: in brackets, or before an operator.
+    ['export const today = () => (new Date).getTime();', 'new Date()'],
+    ['export const ageOf = (ts) => new Date - ts;', 'new Date()'],
+    ['export const same = (ts) => new Date in ts;', 'new Date()'],
     // … after a dot that names no property of anything: a spread's, however it is spaced, and one in a template's text.
     ['export const env = () => ({ ... process.env });', 'process'],
     ['export const said = (row) => `${row.id}. ${process.pid}`;', 'process'],

@@ -10,8 +10,9 @@
 // Not seen: a global or a sink not listed below (`new EventSource`, `Document.parseHTMLUnsafe`), one reached through another
 // object (`window.fetch`, `module.require`, `frame.contentDocument.write`), a name taken apart (`const { now } = Date`,
 // `const { fetch: get } = globalThis`), asked for by a key (`Date['now']`), `Date` handed on as a value (`(clock = Date) =>
-// clock.now()`: a check of what a value is hands it on too), built at run time, or written in an HTML file or in a script that
-// a string holds.
+// clock.now()`: a check of what a value is hands it on too), in brackets (`new (Date)()`), called through (`Date.call(null)`) or
+// given a spread that is empty (`new Date(...[])`), built at run time, or written in an HTML file or in a script that a string
+// holds.
 import fs from 'node:fs';
 import path from 'node:path';
 import { readModule } from './hook-closure.js';
@@ -42,7 +43,7 @@ const global = (rest) => new RegExp(`${START}${OF_GLOBAL}(?:${rest})`, 'gu');
 const CALL = String.raw`\s*(?:\?\.\s*)?\(`;
 const REQUIRE = new RegExp(String.raw`${START}require${CALL}\s*(?:(['"])( *)\1\s*\))?`, 'gu');
 /** Date asked for the time now: called without `new` whatever it is given, or made of nothing. A call's match ends at the name, as `defines` wants it. */
-const DATE_NOW = [String.raw`Date(?=${CALL}\s*\))`, String.raw`(?<!${START}new\s+${OF_GLOBAL})Date(?=${CALL})`, String.raw`new\s+${OF_GLOBAL}Date${END}(?!\s*[(.[\w$])`].join('|');
+const DATE_NOW = [String.raw`Date(?=${CALL}\s*\))`, String.raw`(?<!${START}new\s+${OF_GLOBAL})Date(?=${CALL})`, String.raw`new\s+${OF_GLOBAL}Date${END}(?!\s*[(.[])`].join('|');
 const CORE = [
   ['Date.now', global(`Date${DOT}now${END}`)],
   ['performance.now', global(`performance${DOT}now${END}`)],
