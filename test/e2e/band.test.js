@@ -781,31 +781,39 @@ test('two Enters on a sheet\'s Close decide nothing: the focus goes back to the 
   assert.deepEqual(problems, []);
 });
 
-test('a press on an Allow in sight beside an open popover of the head decides at once: it closes the popover too, and is not taken for a press that was meant for it', async (t) => {
+test('a press on an Allow in sight beside an open popover of the head decides at once: it closes the popover too, and is not taken for a press that was meant for it — with the focus in the popover and the page scrolled as well', async (t) => {
   const app = await start(t);
   await pilotOn(app);
-  for (const [what, width] of [['the autopilot\'s popover', 1366], ['the view\'s popover', 1024]]) {
+  for (const [what, width] of [['the autopilot\'s popover', 1366], ['the view\'s popover', 1024]]) for (const scrolled of [false, true]) {
     const { page, context, problems } = await open(t, app.url, { viewport: { width, height: 768 } });
     await page.waitForSelector('.top .ap-chip');
     const asked = { A: askAs(app, 'permission', 'A', 1) };
     await ready(page, asked.A);
     await COVERS[what].open(page);
     await page.waitForSelector(COVERS[what].box);
+    if (scrolled) {
+      await page.locator(`${COVERS[what].box} :is(button, input)`).first().focus();
+      await page.mouse.move(width / 2, 740);
+      await page.mouse.wheel(0, 400);
+      await page.waitForFunction(() => window.scrollY === 400);
+      await ready(page, asked.A);
+    }
     const spot = centre(await allowOf(page, asked.A).boundingBox());
     assert.ok(await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.approval .btn.is-primary'), spot), `${what}: Allow is in sight`);
     await press(page, spot);
     await left(page, asked.A);
     assert.deepEqual(await sentFor(page, asked), ['A allow'], what);
     assert.equal(await page.locator(COVERS[what].box).count(), 0, `${what} is closed`);
+    if (scrolled) assert.notEqual(await page.evaluate(() => window.scrollY), 0, `${what} going does not take the page to its top`);
     assert.deepEqual(problems, []);
     await context.close();
   }
 });
 
-test('a press beside an open popover of the head — on nothing that can be pressed, or on the page\'s name — closes it, and the Allow it lay over takes no press for 0.8 s, and then does', async (t) => {
+test('a press beside an open popover of the head — on nothing that can be pressed, on the page\'s name, or on the words of the card, after a press on its Allow that was let go elsewhere too — closes it, and the Allow it lay over takes no press for 0.8 s, and then does', async (t) => {
   const app = await start(t);
   await pilotOn(app);
-  for (const [what, opener] of [['the autopilot\'s popover', '.top .ap-chip'], ['the view\'s popover', '.top .view-btn']]) for (const on of ['nothing', 'the page\'s name']) {
+  for (const [what, opener] of [['the autopilot\'s popover', '.top .ap-chip'], ['the view\'s popover', '.top .view-btn']]) for (const on of ['nothing', 'the page\'s name', 'the card\'s words', 'the card\'s words, a press on Allow let go elsewhere before']) {
     const { box } = COVERS[what];
     const { page, context, problems } = await open(t, app.url, { viewport: { width: 390, height: 740 }, prepare: withClock });
     await page.waitForSelector('.top .ap-chip');
@@ -813,22 +821,40 @@ test('a press beside an open popover of the head — on nothing that can be pres
     await page.waitForSelector('.dock-head');
     if (await page.locator('.approval').count() === 0) await page.click('.dock-head');
     await ready(page, asked.A);
+    if (on.endsWith('before')) {
+      const spot = centre(await allowOf(page, asked.A).boundingBox());
+      await page.mouse.move(spot.x, spot.y);
+      await page.mouse.down();
+      await page.mouse.move(200, 20);
+      await page.mouse.up();
+    }
     await page.click(opener);
     await page.waitForSelector(box);
     await holdClock(page);
-    // A place where the popover lies over Allow, and one beside it: at the same height and no button, or the page's name,
-    // a link to where the page already is.
-    const spots = await page.evaluate(({ sel, id, name }) => {
+    // A place where the popover lies over Allow, and one beside it: at the same height and no button, the page's name, a
+    // link to where the page already is, or words of the card that are in sight.
+    const spots = await page.evaluate(({ sel, id, name, words }) => {
       const m = document.querySelector(sel).getBoundingClientRect();
       const r = document.querySelector(`.approval[data-approval="${id}"] .btn.is-primary`).getBoundingClientRect();
       const [left, top, right, bottom] = [Math.max(m.left, r.left), Math.max(m.top, r.top), Math.min(m.right, r.right), Math.min(m.bottom, r.bottom)];
       if (right - left < 8 || bottom - top < 6) return null;
       const over = { x: (left + right) / 2, y: (top + bottom) / 2 };
       const at = document.querySelector('.top .brand').getBoundingClientRect();
+      if (words) {
+        const card = document.querySelector(`.approval[data-approval="${id}"]`);
+        for (const line of card.querySelectorAll('h2, p, pre, .approval-label')) {
+          const q = line.getBoundingClientRect();
+          for (let x = q.left + 3; x < q.right; x += 5) for (let y = q.top + 3; y < q.bottom; y += 5) {
+            const el = document.elementFromPoint(x, y);
+            if (el && card.contains(el) && !el.closest('button, a, input')) return { over, beside: { x, y } };
+          }
+        }
+        return null;
+      }
       const beside = name ? [{ x: at.left + 6, y: (at.top + at.bottom) / 2 }].find(({ x, y }) => document.elementFromPoint(x, y)?.closest('a.brand')) : [2, innerWidth - 3].flatMap((x) => [m.top + 4, over.y, m.bottom + 12].map((y) => ({ x, y })))
         .find(({ x, y }) => { const el = document.elementFromPoint(x, y); return el && !el.closest(`${sel}, button, a, input, select, textarea`); });
       return beside ? { over, beside } : null;
-    }, { sel: box, id: asked.A.id, name: on !== 'nothing' });
+    }, { sel: box, id: asked.A.id, name: on === 'the page\'s name', words: on.startsWith('the card') });
     assert.ok(spots, `${what} lies over Allow, and there is a place beside it`);
     await press(page, spots.beside);
     await page.waitForSelector(box, { state: 'detached' });

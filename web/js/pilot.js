@@ -296,11 +296,11 @@ export function PilotChip({ status, told: held = null, wide = false, offline = f
     told.current = status;
   }, [status]);
   useEffect(() => () => clearTimeout(unbox.current), []);
-  // As the view's popover: a click outside closes it (the focus back on the chip if it was inside), and Esc is the
-  // popover's while it is open, wherever the focus is — heard on the window in the capture phase, before the page's own
-  // Esc, which never hears it. Listened for as soon as it is drawn, before the browser paints it. As it goes, the
-  // page's confirmations it lay over wait their moment again — but not one in sight that the click outside is on
-  // (approvals.js holdConfirms).
+  // As the view's popover: a click outside closes it (the focus back on the chip if it was inside, the page staying where
+  // it is scrolled to), and Esc is the popover's while it is open, wherever the focus is — heard on the window in the
+  // capture phase, before the page's own Esc, which never hears it. Listened for as soon as it is drawn, before the
+  // browser paints it. As it goes, the page's confirmations it lay over wait their moment again — but not one in sight
+  // that the click outside is on (approvals.js holdConfirms).
   useLayoutEffect(() => {
     if (!open) return undefined;
     let pressed = null;
@@ -309,7 +309,7 @@ export function PilotChip({ status, told: held = null, wide = false, offline = f
       pressed = e.target;
       const inside = box.current.contains(document.activeElement);
       setOpen(false);
-      if (inside) btn.current?.focus();
+      if (inside) btn.current?.focus({ preventScroll: true });
     };
     const esc = (e) => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); setOpen(false); btn.current?.focus(); } };
     document.addEventListener('mousedown', away, true);

@@ -89,9 +89,10 @@ export function ViewMenu({ faces, onFaces, snapshot = false, local = null, onLoc
   const btn = useRef(null);
   const close = () => { setOpen(false); btn.current?.focus(); };
   // A click outside closes it; the focus goes back to the button if it was in the popover (a click on something that
-  // takes the focus then takes it from there). Listened for as soon as the popover is drawn, before the browser paints it:
-  // a click right after opening finds the listener there. As the popover goes, the confirmations of the page it lay over
-  // wait their moment again — but not one in sight that the click outside is on (approvals.js holdConfirms).
+  // takes the focus then takes it from there), and the page stays where it is scrolled to: what the click is on must not
+  // move from under it. Listened for as soon as the popover is drawn, before the browser paints it: a click right after
+  // opening finds the listener there. As the popover goes, the confirmations of the page it lay over wait their moment
+  // again — but not one in sight that the click outside is on (approvals.js holdConfirms).
   useLayoutEffect(() => {
     if (!open) return undefined;
     let pressed = null;
@@ -100,7 +101,7 @@ export function ViewMenu({ faces, onFaces, snapshot = false, local = null, onLoc
       pressed = e.target;
       const inside = box.current.contains(document.activeElement);
       setOpen(false);
-      if (inside) btn.current?.focus();
+      if (inside) btn.current?.focus({ preventScroll: true });
     };
     // Esc is the popover's while it is open, wherever the focus is — in it, on its button, or fallen to the page's body
     // after a click on its words: heard on the window in the capture phase, before the page's own Esc (put the rail away,

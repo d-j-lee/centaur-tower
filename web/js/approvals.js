@@ -565,7 +565,8 @@ export function useSettle(card, { at: placeOf = controlsAt } = {}) {
   const place = useRef(null);                    // where the buttons were when last looked at
   const readyAt = useRef(Infinity);
   const unseen = useRef(false);                  // drawn or moved while the page was in the background: not on screen yet
-  const pressAt = useRef(null);                  // when the press now going on began, if one is
+  const pressAt = useRef(null);                  // when the press now going on began, if one is,
+  const pressOn = useRef(null);                  // and the button it began on
   const timer = useRef(null);
   const forget = useRef(null);
   const hold = () => {
@@ -581,8 +582,9 @@ export function useSettle(card, { at: placeOf = controlsAt } = {}) {
     };
     timer.current = setTimeout(settle, SETTLE_MS);
   };
-  // The press that closed what lay over the page began on one of these buttons: it is theirs (onPress heard it first).
-  const uncovered = (pressed) => { if (!(pressed && pressAt.current !== null && card.current?.contains(pressed))) hold(); };
+  // The press that closed what lay over the page began on one of these buttons: it is theirs (onPress heard it first). One
+  // let go elsewhere is still remembered, so the button is asked for, not whether there was a press.
+  const uncovered = (pressed) => { if (!(pressed && pressOn.current?.contains(pressed))) hold(); };
   useLayoutEffect(() => { settles.add(uncovered); return () => { settles.delete(uncovered); }; }, []);
   // After every drawing — the band draws its cards again whenever it was laid out anew — look where the buttons are.
   useLayoutEffect(() => {
@@ -601,15 +603,16 @@ export function useSettle(card, { at: placeOf = controlsAt } = {}) {
   const onPress = (e) => {
     if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
     clearTimeout(forget.current);
-    if (!e.repeat) pressAt.current = performance.now();
+    if (!e.repeat) { pressAt.current = performance.now(); pressOn.current = e.currentTarget; }
     else if (pressAt.current === null) pressAt.current = -Infinity;
     if (e.type === 'keydown' && pressAt.current < readyAt.current) e.preventDefault();
   };
   // The click a release brings may come a little after it (a tap on a touch screen): the press is remembered until then.
-  const onRelease = () => { clearTimeout(forget.current); forget.current = setTimeout(() => { pressAt.current = null; }, 1000); };
+  const onRelease = () => { clearTimeout(forget.current); forget.current = setTimeout(() => { pressAt.current = null; pressOn.current = null; }, 1000); };
   const take = () => {
     const began = pressAt.current;
     pressAt.current = null;
+    pressOn.current = null;
     return !(performance.now() < readyAt.current || (began !== null && began < readyAt.current));
   };
   const guard = (can) => ({ 'aria-disabled': ready && can ? undefined : 'true', onPointerDown: onPress, onKeyDown: onPress, onPointerUp: onRelease, onPointerCancel: onRelease, onKeyUp: onRelease });
