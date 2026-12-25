@@ -1,0 +1,284 @@
+// The release ledger (scripts/release-ledger.js, D62): each version that reached the branch's first-parent history is
+// matched with its v<version> tag. The pure core is tested on tables; the git layer and the command on a repository
+// built here with merges, annotated and lightweight tags, as main is built.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { tmpDir } from '../helpers.js';
+import { compareVersions } from '../../src/core/version.js';
+import { KNOWN_UNTAGGED, SINCE, ledger, readHistory, readTags, report } from '../../scripts/release-ledger.js';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const SCRIPT = path.join(ROOT, 'scripts', 'release-ledger.js');
+
+/** A first-parent history from spans written oldest first ([version, ...shas]), newest first as git lists it. */
+const history = (...spans) => spans.flatMap(([version, ...shas]) => shas.map((sha) => ({ sha, version }))).reverse();
+const brief = (rows) => rows.map((r) => [r.version, r.verdict, r.n]);
+
+test('the five verdicts: missing, pending, tagged, tagged-one-of-n, tag-off-history', () => {
+  const rows = [
+    // An older version with no tag is missing; the current one with none is pending.
+    { h: history(['0.6.0', 'a1'], ['0.7.0', 'b1']), tags: {}, want: [['0.6.0', 'missing', 1], ['0.7.0', 'pending', 1]] },
+    // A tag on the one commit that carries the version.
+    { h: history(['0.6.0', 'a1'], ['0.7.0', 'b1']), tags: { 'v0.6.0': 'a1', 'v0.7.0': 'b1' }, want: [['0.6.0', 'tagged', 1], ['0.7.0', 'tagged', 1]] },
+    // A version over two first-parent commits: either may hold the tag (which one is the version is not decided, D62).
+    { h: history(['0.6.0', 'a1', 'a2'], ['0.7.0', 'b1']), tags: { 'v0.6.0': 'a2' }, want: [['0.6.0', 'tagged-one-of-n', 2], ['0.7.0', 'pending', 1]] },
+    { h: history(['0.6.0', 'a1', 'a2', 'a3']), tags: { 'v0.6.0': 'a1' }, want: [['0.6.0', 'tagged-one-of-n', 3]] },
+    // A tag off the commits that carry the version: on a branch commit, on another version's commit, or on no commit.
+    { h: history(['0.6.0', 'a1'], ['0.7.0', 'b1']), tags: { 'v0.6.0': 'zz', 'v0.7.0': 'b1' }, want: [['0.6.0', 'tag-off-history', 1], ['0.7.0', 'tagged', 1]] },
+    { h: history(['0.6.0', 'a1'], ['0.7.0', 'b1']), tags: { 'v0.6.0': 'b1' }, want: [['0.6.0', 'tag-off-history', 1], ['0.7.0', 'pending', 1]] },
+    { h: history(['0.6.0', 'a1']), tags: { 'v0.6.0': null }, want: [['0.6.0', 'tag-off-history', 1]] },
+    // The current version's tag off its commits is not pending: there is a tag, in the wrong place.
+    { h: history(['0.6.0', 'a1'], ['0.7.0', 'b1']), tags: { 'v0.6.0': 'a1', 'v0.7.0': 'zz' }, want: [['0.6.0', 'tagged', 1], ['0.7.0', 'tag-off-history', 1]] },
+    // Only v<version> counts: another tag on the commit, a tag without the v, is not the version's.
+    { h: history(['0.6.0', 'a1'], ['0.7.0', 'b1']), tags: { '0.6.0': 'a1', 'backup/x': 'a1', 'v0.6.0.1': 'a1' }, want: [['0.6.0', 'missing', 1], ['0.7.0', 'pending', 1]] },
+  ];
+  for (const { h, tags, want } of rows) {
+    assert.deepEqual(brief(ledger(h, new Map(Object.entries(tags)))), want, JSON.stringify({ h, tags }));
+    assert.deepEqual(brief(ledger(h, tags)), want, 'a plain object of tags reads the same');
+  }
+});
+
+test('a row names the commits that carry its version, oldest first, and the commit its tag is on', () => {
+  const [row] = ledger(history(['0.6.0', 'a1', 'a2']), { 'v0.6.0': 'a2' });
+  assert.deepEqual(row, { version: '0.6.0', verdict: 'tagged-one-of-n', n: 2, commits: ['a1', 'a2'], tag: 'a2' });
+  const [none] = ledger(history(['0.6.0', 'a1']), {});
+  assert.equal(none.tag, null);
+});
+
+test('the current version is the newest commit\'s unless given; commits before package.json carried a version are not rows', () => {
+  const h = history([null, 'o1', 'o2'], ['0.6.0', 'a1'], ['0.7.0', 'b1']);
+  assert.deepEqual(brief(ledger(h, {})), [['0.6.0', 'missing', 1], ['0.7.0', 'pending', 1]]);
+  assert.deepEqual(brief(ledger(h, {}, { current: '0.6.0' })), [['0.6.0', 'pending', 1], ['0.7.0', 'missing', 1]]);
+  assert.deepEqual(ledger([], {}), []);
+});
+
+test('the since boundary: a version below it is not judged, the boundary itself and everything above it is', () => {
+  const h = history(['0.5.9', 'p'], ['0.6.0', 'a'], ['0.6.1', 'b'], ['0.10.0', 'c'], ['0.11.0', 'd']);
+  const versions = (since) => ledger(h, {}, { since }).map((r) => r.version);
+  assert.deepEqual(versions('0.6.0'), ['0.6.0', '0.6.1', '0.10.0', '0.11.0']);
+  assert.deepEqual(versions('0.6.1'), ['0.6.1', '0.10.0', '0.11.0'], 'by number, not as text: 0.10.0 comes after 0.6.1');
+  assert.deepEqual(versions('0.11.0'), ['0.11.0']);
+  assert.deepEqual(versions('1.0.0'), []);
+  assert.deepEqual(versions(null), ['0.5.9', '0.6.0', '0.6.1', '0.10.0', '0.11.0'], 'no boundary: every version');
+  assert.deepEqual(versions(undefined), ['0.5.9', '0.6.0', '0.6.1', '0.10.0', '0.11.0']);
+  // A version written in a form the comparison does not read cannot be placed below the boundary, so it is judged.
+  assert.deepEqual(ledger(history(['0.5.0', 'p'], ['0.7.0-rc.1', 'r']), {}, { since: '0.6.0' }).map((r) => r.version), ['0.7.0-rc.1']);
+});
+
+test('what each verdict does to the job: a missing tag fails unless it is a known gap, pending and a tag off history warn', () => {
+  const h = history(['1.0.0', 'a'], ['1.1.0', 'b'], ['1.2.0', 'c1', 'c2'], ['1.3.0', 'd'], ['1.4.0', 'e']);
+  const rows = ledger(h, { 'v1.0.0': 'a', 'v1.2.0': 'c2', 'v1.3.0': 'zz' });
+  const r = report(rows, { known: {} });
+  assert.deepEqual(r.entries.map((e) => [e.version, e.verdict, e.level]), [
+    ['1.0.0', 'tagged', 'ok'],
+    ['1.1.0', 'missing', 'fail'],
+    ['1.2.0', 'tagged-one-of-n', 'ok'],
+    ['1.3.0', 'tag-off-history', 'warn'],
+    ['1.4.0', 'pending', 'warn'],
+  ]);
+  assert.equal(r.failed, true);
+  // Each line says what to do: tag the version's commit, and on which commits a tag would count.
+  const text = Object.fromEntries(r.entries.map((e) => [e.version, e.text]));
+  assert.match(text['1.1.0'], /v1\.1\.0/);
+  assert.match(text['1.1.0'], /\bb\b/);
+  assert.match(text['1.2.0'], /one of the 2 first-parent commits/);
+  assert.match(text['1.3.0'], /\bzz\b/);
+  assert.match(text['1.4.0'], /\be\b/);
+  // A known gap is named, with its reason, and does not fail.
+  const known = report(rows, { known: { '1.1.0': 'released before the check' } });
+  assert.equal(known.failed, false);
+  assert.deepEqual(known.entries.find((e) => e.version === '1.1.0').level, 'note');
+  assert.match(known.entries.find((e) => e.version === '1.1.0').text, /released before the check/);
+  // A known gap that has its tag now is a line to take off the list, said as a warning.
+  const backfilled = report(ledger(h, { 'v1.0.0': 'a', 'v1.1.0': 'b' }), { known: { '1.1.0': 'released before the check' } });
+  assert.equal(backfilled.entries.find((e) => e.version === '1.1.0').level, 'warn');
+  assert.match(backfilled.entries.find((e) => e.version === '1.1.0').text, /KNOWN_UNTAGGED/);
+  // Listed but still the current version, untagged (the history as it was before the next version): pending, nothing more.
+  const early = report(ledger(history(['1.0.0', 'a'], ['1.1.0', 'b']), { 'v1.0.0': 'a' }), { known: { '1.1.0': 'released before the check' } });
+  assert.deepEqual(early.entries.map((e) => [e.version, e.level]), [['1.0.0', 'ok'], ['1.1.0', 'warn']]);
+  assert.doesNotMatch(early.entries[1].text, /KNOWN_UNTAGGED/);
+  // Nothing judged, nothing failed.
+  assert.deepEqual(report([], { known: {} }), { entries: [], failed: false });
+});
+
+// Centaur's own main up to 0.6.0 (first parent, the version package.json carries), every commit from 0.5.0 on and, before
+// it, only the first and last commit of each version (0.1.0 has 15, 0.3.0 7, 0.4.0 4): 0.5.1 over two merges (5c19774
+// and the Windows pilot 34ce7cd), 0.6.0 over two (834ad8c and aeb593c, where v0.6.0 is). The v tags are the
+// repository's: v0.5.0 and v0.5.1 annotated, v0.6.0 lightweight; 0.5.2 (f1a330a) and 0.5.3 (b805ffb) went out with no
+// tag. backup/x is made up: a tag without the v, on a commit off the history, which counts for no version.
+const CENTAUR = history(
+  ['0.1.0', 'afa2335', '9291be4'], ['0.3.0', 'bb3208e', '4647ab0'], ['0.4.0', '1d71a73', '930eb15'],
+  ['0.5.0', '2366415'], ['0.5.1', '5c19774', '34ce7cd'], ['0.5.2', 'f1a330a'], ['0.5.3', 'b805ffb'], ['0.6.0', '834ad8c', 'aeb593c'],
+);
+const CENTAUR_TAGS = { 'v0.5.0': '2366415', 'v0.5.1': '5c19774', 'v0.6.0': 'aeb593c', 'backup/x': 'zz' };
+const upTo = (sha) => CENTAUR.slice(CENTAUR.findIndex((c) => c.sha === sha));
+
+test('over Centaur\'s own history from 0.5.0, 0.5.2 and 0.5.3 are missing; from the baseline (0.6.0) main passes today', () => {
+  const wide = ledger(CENTAUR, CENTAUR_TAGS, { since: '0.5.0' });
+  assert.deepEqual(brief(wide), [
+    ['0.5.0', 'tagged', 1], ['0.5.1', 'tagged-one-of-n', 2], ['0.5.2', 'missing', 1], ['0.5.3', 'missing', 1], ['0.6.0', 'tagged-one-of-n', 2],
+  ]);
+  const failing = report(wide, { known: {} });
+  assert.equal(failing.failed, true);
+  assert.deepEqual(failing.entries.filter((e) => e.level === 'fail').map((e) => e.version), ['0.5.2', '0.5.3']);
+  // Listed as known, with a reason each, they are named and the run passes.
+  const listed = report(wide, { known: { '0.5.2': 'went out with no tag', '0.5.3': 'went out with no tag' } });
+  assert.equal(listed.failed, false);
+  assert.deepEqual(listed.entries.filter((e) => e.level === 'note').map((e) => e.version), ['0.5.2', '0.5.3']);
+  // The baseline: 0.6.0 alone, tagged on the second of its two merges.
+  assert.deepEqual(brief(ledger(CENTAUR, CENTAUR_TAGS, { since: SINCE })), [['0.6.0', 'tagged-one-of-n', 2]]);
+  assert.equal(report(ledger(CENTAUR, CENTAUR_TAGS, { since: SINCE })).failed, false);
+});
+
+test('had the check run from 0.5.0 on each push to main, 0.5.2\'s merge would have warned and 0.5.3\'s would have failed', () => {
+  // At 0.5.2's merge: 0.5.2 is the current version, pending; nothing older is missing.
+  const at052 = report(ledger(upTo('f1a330a'), CENTAUR_TAGS, { since: '0.5.0' }), { known: {} });
+  assert.deepEqual(at052.entries.map((e) => [e.version, e.level]), [['0.5.0', 'ok'], ['0.5.1', 'ok'], ['0.5.2', 'warn']]);
+  assert.equal(at052.failed, false);
+  // At 0.5.3's merge: 0.5.2 never got its tag, and 0.5.3 is pending.
+  const at053 = report(ledger(upTo('b805ffb'), CENTAUR_TAGS, { since: '0.5.0' }), { known: {} });
+  assert.deepEqual(at053.entries.map((e) => [e.version, e.level]), [['0.5.0', 'ok'], ['0.5.1', 'ok'], ['0.5.2', 'fail'], ['0.5.3', 'warn']]);
+  assert.equal(at053.failed, true);
+});
+
+test('the baseline and the known gaps: each known version is older than the baseline, so the list cannot excuse a version the job judges', () => {
+  assert.notEqual(compareVersions(SINCE, '0.0.0'), null, `SINCE is a version: ${SINCE}`);
+  for (const [version, why] of Object.entries(KNOWN_UNTAGGED)) {
+    assert.equal(compareVersions(version, SINCE), -1, `${version} is older than ${SINCE}`);
+    assert.ok(typeof why === 'string' && why.trim().length > 20, `${version} says why it has no tag`);
+  }
+  assert.ok(Object.isFrozen(KNOWN_UNTAGGED));
+  // The default report reads the list.
+  const rows = ledger(CENTAUR, CENTAUR_TAGS, { since: '0.5.0' });
+  const listed = Object.keys(KNOWN_UNTAGGED);
+  for (const e of report(rows).entries) if (listed.includes(e.version)) assert.equal(e.level, 'note', e.version);
+});
+
+// A repository built here as main is built: each version comes in on a branch merged with --no-ff, so the merge is the
+// first-parent commit that carries it.
+const ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY)$/.test(k)));
+const GIT_CONFIG = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', '-c', 'core.autocrlf=false', '-c', 'init.defaultBranch=main'];
+const git = (cwd, ...args) => {
+  const r = spawnSync('git', [...GIT_CONFIG, ...args], { cwd, encoding: 'utf8', env: ENV });
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+  return r.stdout.trim();
+};
+const hasGit = spawnSync('git', ['--version'], { env: ENV }).status === 0;
+
+/** Writes package.json (and a file of its own) on a new branch, merges it into main, and returns [branch commit, merge]. */
+function merged(repo, branch, { version, file }) {
+  git(repo, 'checkout', '-q', '-b', branch, 'main');
+  if (version) fs.writeFileSync(path.join(repo, 'package.json'), `${JSON.stringify({ name: 'x', version, scripts: { b: branch } }, null, 2)}\n`);
+  if (file) fs.writeFileSync(path.join(repo, file), `${branch}\n`);
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', branch);
+  const tip = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'checkout', '-q', 'main');
+  git(repo, 'merge', '-q', '--no-ff', '-m', `merge ${branch}`, branch);
+  return [tip, git(repo, 'rev-parse', 'HEAD')];
+}
+
+/** main: 1.0.0 (annotated tag), 1.1.0 over two merges (the second leaves package.json alone, annotated tag on the first),
+ * 1.2.0 (no tag), 1.3.0 over two merges (the second changes package.json but not the version; lightweight tag on it),
+ * 1.4.0 (lightweight tag on its branch commit, not the merge), 1.5.0 (current, no tag). */
+function buildRepo() {
+  const repo = tmpDir('centaur-ledger-');
+  git(repo, 'init', '-q');
+  git(repo, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+  fs.writeFileSync(path.join(repo, 'README.md'), 'x\n');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'start, before package.json');
+  const m = {};
+  [, m.v100] = merged(repo, 'r100', { version: '1.0.0' });
+  git(repo, 'tag', '-a', 'v1.0.0', '-m', 'v1.0.0', m.v100);
+  [, m.v110] = merged(repo, 'r110', { version: '1.1.0' });
+  git(repo, 'tag', '-a', 'v1.1.0', '-m', 'v1.1.0', m.v110);
+  [, m.docs] = merged(repo, 'docs', { file: 'docs.md' });
+  [, m.v120] = merged(repo, 'r120', { version: '1.2.0' });
+  [, m.v130] = merged(repo, 'r130', { version: '1.3.0' });
+  [, m.v130b] = merged(repo, 'r130b', { version: '1.3.0', file: 'fix.md' });
+  git(repo, 'tag', 'v1.3.0', m.v130b);
+  [m.tip140, m.v140] = merged(repo, 'r140', { version: '1.4.0' });
+  git(repo, 'tag', 'v1.4.0', m.tip140);
+  [, m.v150] = merged(repo, 'r150', { version: '1.5.0' });
+  git(repo, 'tag', 'backup/old', m.v100);
+  return { repo, m };
+}
+// Built once: the tests below only read it.
+let built = null;
+const repoOnce = () => (built ??= buildRepo());
+
+test('the git layer reads main\'s first-parent history with the version at each commit, and each v tag\'s commit, annotated or not', { skip: !hasGit && 'git is not installed' }, () => {
+  const { repo, m } = repoOnce();
+  const commits = readHistory(repo, 'HEAD');
+  const shas = commits.map((c) => c.sha);
+  assert.equal(shas.length, 9, 'the first commit and eight merges, none of the branch commits');
+  assert.equal(shas[0], m.v150);
+  assert.ok(!shas.includes(m.tip140), 'a branch commit is not on the first-parent history');
+  const versionOf = Object.fromEntries(commits.map((c) => [c.sha, c.version]));
+  assert.equal(versionOf[m.docs], '1.1.0', 'a merge that leaves package.json alone carries the version before it');
+  assert.equal(versionOf[m.v130b], '1.3.0');
+  assert.equal(commits.at(-1).version, null, 'before package.json, no version');
+  const tags = readTags(repo);
+  assert.deepEqual([...tags.keys()].sort(), ['v1.0.0', 'v1.1.0', 'v1.3.0', 'v1.4.0']);
+  assert.equal(tags.get('v1.0.0'), m.v100, 'an annotated tag reads as its commit');
+  assert.equal(tags.get('v1.3.0'), m.v130b, 'a lightweight one too');
+  assert.deepEqual(brief(ledger(commits, tags)), [
+    ['1.0.0', 'tagged', 1], ['1.1.0', 'tagged-one-of-n', 2], ['1.2.0', 'missing', 1], ['1.3.0', 'tagged-one-of-n', 2], ['1.4.0', 'tag-off-history', 1], ['1.5.0', 'pending', 1],
+  ]);
+  // An older ref: what the history was at 1.2.0's merge.
+  assert.deepEqual(brief(ledger(readHistory(repo, m.v120), tags)), [['1.0.0', 'tagged', 1], ['1.1.0', 'tagged-one-of-n', 2], ['1.2.0', 'pending', 1]]);
+});
+
+const command = (cwd, args = [], env = {}) => spawnSync(process.execPath, [SCRIPT, ...args], { cwd, encoding: 'utf8', env: { ...ENV, GITHUB_ACTIONS: '', ...env } });
+
+test('the command: a missing tag before the current version fails (1), and in GitHub Actions each failure and warning is an annotation', { skip: !hasGit && 'git is not installed' }, () => {
+  const { repo, m } = repoOnce();
+  const r = command(repo);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /FAIL\s+1\.2\.0\s+missing/);
+  assert.match(r.stdout, /warn\s+1\.4\.0\s+tag-off-history/);
+  assert.match(r.stdout, /warn\s+1\.5\.0\s+pending/);
+  assert.match(r.stdout, /ok\s+1\.3\.0\s+tagged-one-of-n/);
+  assert.doesNotMatch(r.stdout, /^::/m, 'no workflow commands outside GitHub Actions');
+  const gh = command(repo, [], { GITHUB_ACTIONS: 'true' });
+  assert.equal(gh.status, 1);
+  const annotations = gh.stdout.split('\n').filter((l) => l.startsWith('::'));
+  assert.deepEqual(annotations.map((l) => /^::(\w+) title=release ledger::v(\S+) /.exec(l)?.slice(1, 3)), [['error', '1.2.0'], ['warning', '1.4.0'], ['warning', '1.5.0']]);
+  // From 1.3.0 on, nothing is missing: the warnings stay and the run passes.
+  const later = command(repo, ['--since', '1.3.0']);
+  assert.equal(later.status, 0, later.stdout + later.stderr);
+  assert.doesNotMatch(later.stdout, /1\.2\.0/);
+  // --ref: the history at 1.2.0's merge, where 1.2.0 is pending.
+  const then = command(repo, ['--ref', m.v120]);
+  assert.equal(then.status, 0, then.stdout + then.stderr);
+  assert.match(then.stdout, /warn\s+1\.2\.0\s+pending/);
+  // --json: the rows, and whether the run failed.
+  const json = JSON.parse(command(repo, ['--json']).stdout);
+  assert.equal(json.failed, true);
+  assert.equal(json.since, SINCE);
+  assert.equal(json.current, '1.5.0');
+  assert.deepEqual(json.rows.map((row) => row.verdict), ['tagged', 'tagged-one-of-n', 'missing', 'tagged-one-of-n', 'tag-off-history', 'pending']);
+});
+
+test('the command cannot judge a shallow checkout, a folder that is not one, or arguments it does not know (2)', { skip: !hasGit && 'git is not installed' }, () => {
+  const { repo } = repoOnce();
+  // A shallow clone would show the current version alone, pending, and pass: it is refused instead.
+  const shallow = path.join(tmpDir('centaur-ledger-shallow-'), 'c');
+  git(path.dirname(shallow), 'clone', '-q', '--depth', '1', '--no-single-branch', pathToFileURL(repo).href, shallow);
+  const s = command(shallow);
+  assert.equal(s.status, 2, s.stdout + s.stderr);
+  assert.match(s.stderr, /shallow/);
+  assert.match(s.stderr, /fetch-depth: 0/);
+  const none = command(tmpDir('centaur-ledger-none-'));
+  assert.equal(none.status, 2, none.stdout + none.stderr);
+  for (const args of [['--nope'], ['--since'], ['--since', 'one'], ['--ref'], ['extra']]) {
+    const u = command(repo, args);
+    assert.equal(u.status, 2, `${args.join(' ')}: ${u.stdout}${u.stderr}`);
+    assert.match(u.stderr, /usage/i, args.join(' '));
+  }
+});

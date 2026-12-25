@@ -1,8 +1,8 @@
 // The environment a child process of the autopilot is given (D114). It has two shapes:
 //
 // - The allow list: for the pilot, whichever way it runs, and for an account's assist session once that account's
-//   autopilot is on. It holds what the OS needs to run a program, the proxy variables, CENTAUR_HOME, that account's
-//   CLAUDE_CONFIG_DIR and the credential variables declared for that account, and nothing else.
+//   autopilot is on. It holds what the OS needs to run a program, the proxy and TLS variables, CENTAUR_HOME, that
+//   account's CLAUDE_CONFIG_DIR and the credential variables declared for that account, and nothing else.
 // - The subtraction: for a session the pilot makes. Such a session has to work as one a person opened does (GH_TOKEN,
 //   a toolchain's variables, a company's proxy settings), so it keeps the tower's environment, less the credential and
 //   provider variables nobody declared for that account, with CLAUDE_CONFIG_DIR set to that account's folder.
@@ -31,17 +31,31 @@
 /**
  * The credential and provider variables (GROUND-TRUTH §8): the switches that choose a provider, then the tokens, the key,
  * the profile, the federation rule (it signs in together with ANTHROPIC_ORGANIZATION_ID, which is no credential), the
- * gateway and the headers sent with every request, which can carry a gateway's token.
+ * gateway and the headers sent with every request, which can carry a gateway's token, then a provider's or the API's own
+ * credentials: the Bedrock and Foundry keys and token, the Claude Platform on AWS key, the identity token file a
+ * federation exchanges, and the descriptors an API key, an OAuth token or a gateway's token is read from. A name is here
+ * when it can choose the credential or the provider a session runs with. Some are known from the executable's strings
+ * alone, and what CLAUDE_CODE_USE_GATEWAY_AUTH does is not known: a name that turns out to choose nothing costs a
+ * declaration, one that is missed lets a made session pick another account's credentials.
  */
-export const CREDENTIAL_VARS = Object.freeze(['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'CLAUDE_CODE_USE_MANTLE',
-  'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_PROFILE', 'ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS']);
-/** What the OS needs to run a program: Windows's, and every other platform's. */
+export const CREDENTIAL_VARS = Object.freeze([
+  'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'CLAUDE_CODE_USE_MANTLE', 'CLAUDE_CODE_USE_GATEWAY_AUTH',
+  'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_PROFILE', 'ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS',
+  'AWS_BEARER_TOKEN_BEDROCK', 'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_AUTH_TOKEN', 'ANTHROPIC_AWS_API_KEY', 'ANTHROPIC_IDENTITY_TOKEN_FILE',
+  'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', 'CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR',
+]);
+/** What the OS needs to run a program: Windows's, with where Claude Code finds Git Bash there, and every other platform's. */
 export const OS_VARS = Object.freeze({
-  win32: Object.freeze(['SystemRoot', 'windir', 'ComSpec', 'PATH', 'PATHEXT', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA']),
+  win32: Object.freeze(['SystemRoot', 'windir', 'ComSpec', 'PATH', 'PATHEXT', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'CLAUDE_CODE_GIT_BASH_PATH']),
   other: Object.freeze(['HOME', 'PATH', 'TMPDIR', 'LANG']),
 });
-/** The proxy variables in both cases, and the extra CA certificates a company's proxy needs Node to trust. */
-export const PROXY_VARS = Object.freeze(['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy', 'NODE_EXTRA_CA_CERTS']);
+/**
+ * The proxy variables in both cases, and the TLS material a company's proxy or gateway needs: the extra CA certificates
+ * Node must trust, where Claude Code takes its CA certificates from and whether it keeps looped cross-certificates, and
+ * the mTLS client certificate, its key and the key's passphrase. They belong to the machine's
+ * network, not to an account, and a made session keeps them anyway; a proxy URL can hold a password just as well.
+ */
+export const PROXY_VARS = Object.freeze(['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy', 'NODE_EXTRA_CA_CERTS', 'CLAUDE_CODE_CERT_STORE', 'CLAUDE_CODE_DISABLE_LOOPED_CROSS_CERT_DROP', 'CLAUDE_CODE_CLIENT_CERT', 'CLAUDE_CODE_CLIENT_KEY', 'CLAUDE_CODE_CLIENT_KEY_PASSPHRASE']);
 
 /** The values Node's documentation gives for process.platform, android among them. No other spelling is a platform here. */
 export const PLATFORMS = Object.freeze(['aix', 'android', 'darwin', 'freebsd', 'linux', 'openbsd', 'sunos', 'win32']);
