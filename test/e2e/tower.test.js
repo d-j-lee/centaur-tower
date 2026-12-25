@@ -201,7 +201,10 @@ test('another search starts at the top of its results, by an address typed in an
   await page.evaluate(() => { location.hash = '#/search/test'; });
   await shown('test');
   assert.ok(await down() > 100, 'the page is longer than the window');
+  // The heading says the new words a moment before their results come: the page is scrolled over those, not the old ones.
+  const answered = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/search' && new URL(r.url()).searchParams.get('q') === 'npm');
   await page.evaluate(() => { location.hash = '#/search/npm'; });
+  await (await answered).finished();
   await shown('npm');
   await atTop('the next search');
   assert.ok(await down() > 100, 'the page is longer than the window');
