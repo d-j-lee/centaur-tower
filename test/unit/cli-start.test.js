@@ -36,6 +36,31 @@ test('--help names --version, and --no-face beside --face', () => {
   assert.match(help, /^ {2}--version {13}Print the version of this copy and do nothing else$/m);
 });
 
+/** Runs the command line with `gone`, one of its outputs, already closed at the reader's end; what it says on the other one. */
+const intoClosed = (args, gone) => new Promise((resolve) => {
+  const p = spawn(process.execPath, [BIN, ...args], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CENTAUR_HOME: tmpDir('centaur-home-'), CENTAUR_LANG: 'en' } });
+  p[gone].destroy();
+  let said = '';
+  p[gone === 'stdout' ? 'stderr' : 'stdout'].on('data', (c) => { said += c; });
+  p.on('close', (code) => resolve({ code, said }));
+});
+
+test('help and the version into a pipe whose reader went away (`centaur --help | head -1`) end quietly, and so does what is said of a wrong command line', { timeout: 60_000 }, async () => {
+  for (const args of [[], ['help'], ['-h'], ['--help'], ['watch', '--help'], ['hook', '--help'], ['--version']]) assert.deepEqual(await intoClosed(args, 'stdout'), { code: 0, said: '' }, args.join(' '));
+  for (const args of [['nope'], ['watch', '--bogus'], ['statusline', '--setup', '--bogus'], ['cockpit']]) assert.deepEqual(await intoClosed(args, 'stderr'), { code: 2, said: '' }, args.join(' '));
+});
+
+test('a reader or a terminal that went away is what each system calls it (EPIPE, Windows\' EOF, EIO); any other failed write still fails, and so does EIO to a file, which is the disk\'s', () => {
+  /** `centaur --help` whose write to `out` fails with `code`. */
+  const failing = (code, out = 'pipe') => spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(`process.stdout._write = (chunk, encoding, done) => done(Object.assign(new Error(${JSON.stringify(`write ${code}`)}), { code: ${JSON.stringify(code)} }));`)}`, BIN, '--help'], { encoding: 'utf8', stdio: ['ignore', out, 'pipe'], timeout: 30_000 });
+  for (const code of ['EPIPE', 'EOF', 'EIO']) { const r = failing(code); assert.deepEqual([r.status, r.stderr], [0, ''], code); }
+  const full = failing('ENOSPC');
+  assert.notEqual(full.status, 0);
+  assert.match(full.stderr, /ENOSPC/);
+  const fd = fs.openSync(path.join(tmpDir('centaur-out-'), 'help.txt'), 'w');
+  try { const r = failing('EIO', fd); assert.notEqual(r.status, 0); assert.match(r.stderr, /EIO/); } finally { fs.closeSync(fd); }
+});
+
 test('on a Node.js older than the oldest one tested a command a person starts says so in one line on stderr, and runs', () => {
   const root = tmpDir('centaur-claude-');
   writeTree(root, [fake().prompt('작업').end('끝')]);
