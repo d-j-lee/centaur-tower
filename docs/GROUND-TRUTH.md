@@ -234,6 +234,8 @@ Centaur Tower가 의존하는 외부 사실과 그 근거 등급. 코드가 이 
 
 앞에서 돌던 명령을 사람이 Esc로 끊었을 때의 결과는 메인 세션에서도 서브에이전트 안에서도 보지 못했다. 거부와 같은 꼴(`toolDenialKind: "user-rejected"`)로 적히는지도 모른다.
 
+`EnterPlanMode`와 `ExitPlanMode`의 결과 레코드도 보지 못했다. 등급은 추론이다: 위에서 실측한 다른 도구의 결과처럼, 거절된 호출의 결과에는 `is_error`가 있고 받아들여진 것에는 없다고 본다. 관제탑은 본문을 읽지 않고, 오류가 아닌 `EnterPlanMode`의 결과를 계획 모드에 든 것으로, 오류가 아닌 `ExitPlanMode`의 결과를 계획이 승인된 것으로 읽는다.
+
 ## 3. 훅
 
 ### 플러그인이 등록하는 훅 (`hooks/hooks.json`)
