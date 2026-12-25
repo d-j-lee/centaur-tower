@@ -20,6 +20,7 @@ import path from 'node:path';
 import { fake, tmpDir } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
+import { readGlance } from '../../src/store/glance.js';
 import { Desk } from '../../src/store/desk.js';
 import { handleHook } from '../../src/hooks/hook.js';
 import { runTower, towerFileWatch } from '../../src/cli/tower.js';
@@ -198,6 +199,57 @@ test('a tower.json that cannot be written: the health and the terminal say that 
   inTheWay();
   await waitFor(() => lost().length === 2);
   assert.equal((await healthState(app)).found, false);
+});
+
+test('open screens hear at once that hooks lost this tower or found it again: one found event each time it turns, none from the beats between, and from a quiet tower too', async (t) => {
+  const { home, root } = towerHome(null);
+  const app = await runTower({ home, root: [root], port: 0, quiet: true, auth: false, heartbeatMs: 25, log: () => {} });
+  t.after(() => app.stop());
+  const ctl = new AbortController();
+  t.after(() => ctl.abort());
+  const reader = (await fetch(`${app.base}/api/stream`, { signal: ctl.signal })).body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  (async () => { for (;;) { const { done, value } = await reader.read(); if (done) return; text += decoder.decode(value, { stream: true }); } })().catch(() => {});
+  let beats = 0;
+  const write = app.state.writeTower.bind(app.state);
+  t.mock.method(app.state, 'writeTower', (...args) => { beats += 1; return write(...args); });
+  /** What the stream told of it by a frame of the test's own, five beats from now. */
+  const told = async (mark) => {
+    const last = beats + 5;
+    await waitFor(() => beats >= last);
+    app.tower.broadcast('mark', { mark });
+    await waitFor(() => text.includes(`"mark":${mark}`));
+    return [...text.matchAll(/^event: found\ndata: (.*)$/gm)].map((m) => JSON.parse(m[1]));
+  };
+  assert.deepEqual(await told(1), [], 'found from the start: nothing is told');
+  const file = path.join(home, 'tower.json');
+  fs.rmSync(file);
+  fs.mkdirSync(path.join(file, 'in the way'), { recursive: true });
+  assert.deepEqual(await told(2), [{ found: false }]);
+  fs.rmSync(file, { recursive: true });
+  assert.deepEqual(await told(3), [{ found: false }, { found: true }]);
+});
+
+test('the glance says at the tower\'s next look at it that hooks lost this tower, or find it again, though no session changed (state.found)', { timeout: 30_000 }, async (t) => {
+  const { home, root } = towerHome(null);
+  let looks = 0;
+  const app = await runTower({ home, root: [root], port: 0, quiet: true, auth: false, heartbeatMs: 25, glanceMs: 25, onGlance: () => { looks += 1; }, log: () => {} });
+  t.after(() => app.stop());
+  const file = path.join(home, 'tower.json');
+  /** Whether the glance says it is found, one look after the health said that it is `found`. */
+  const next = async (found) => {
+    for (;;) { if ((await healthState(app)).found === found) break; }
+    const last = looks + 1;
+    await waitFor(() => looks >= last);
+    return readGlance(home).file.tower.found !== false;
+  };
+  assert.equal(await next(true), true);
+  fs.rmSync(file);
+  fs.mkdirSync(path.join(file, 'in the way'), { recursive: true });
+  assert.equal(await next(false), false);
+  fs.rmSync(file, { recursive: true });
+  assert.equal(await next(true), true);
 });
 
 test('a heartbeat that failed once is no loss while the record on disk is this run\'s and fresh; another process\'s record there is not this tower (state.found)', async (t) => {

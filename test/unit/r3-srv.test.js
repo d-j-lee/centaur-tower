@@ -170,13 +170,18 @@ test('S2: a second start on a port in use leaves the running tower\'s journals a
 test('a port the system refuses (EACCES: on Windows a range Hyper-V, WSL2 or Docker reserved) is said like a port in use, with where to look', async () => {
   // How each refusal reads, on Windows and elsewhere; any other error passes as it was.
   const refused = (code) => Object.assign(new Error(`listen ${code}: 127.0.0.1:7373`), { code });
-  assert.equal(portRefusal(refused('EADDRINUSE'), 7373, 'linux').message, 'port 7373 is in use — pick another with --port');
-  assert.equal(portRefusal(refused('EADDRINUSE'), 7373, 'win32').message, 'port 7373 is in use — pick another with --port');
-  assert.equal(portRefusal(refused('EACCES'), 7373, 'win32').message,
+  // A tower of this state directory that hooks find was named before the listen: one that they do not find may hold the port.
+  // The demo is no second tower of anyone's: another port is all it needs, whoever holds this one.
+  for (const platform of ['linux', 'win32']) {
+    assert.equal(portRefusal(refused('EADDRINUSE'), 7373, { platform }).message,
+      'port 7373 is in use — pick another with --port, unless your own tower already runs there: then look at its terminal (hooks may not find it)');
+    assert.equal(portRefusal(refused('EADDRINUSE'), 7373, { platform, demo: true }).message, 'port 7373 is in use — pick another with --port');
+  }
+  assert.equal(portRefusal(refused('EACCES'), 7373, { platform: 'win32' }).message,
     'port 7373 cannot be used here — another program holds it, or Windows reserves it (netsh interface ipv4 show excludedportrange protocol=tcp lists the reserved ranges) — pick another with --port');
-  assert.equal(portRefusal(refused('EACCES'), 80, 'linux').message, 'port 80 cannot be used here (permission denied) — pick another with --port');
+  assert.equal(portRefusal(refused('EACCES'), 80, { platform: 'linux' }).message, 'port 80 cannot be used here (permission denied) — pick another with --port');
   const other = refused('EADDRNOTAVAIL');
-  assert.equal(portRefusal(other, 7373, 'win32'), other);
+  assert.equal(portRefusal(other, 7373, { platform: 'win32' }), other);
   // A start whose listen is refused so says it, and leaves nothing behind.
   const root = tmpDir('centaur-claude-');
   writeTree(root, one());
@@ -493,7 +498,7 @@ test('S5: a demo that fails to start removes its scratch directory', async (t) =
   await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));
   t.after(() => blocker.close());
   const tmp = tmpDir('centaur-tmp-');
-  await withTmp(tmp, () => refusesToStart({ demo: true, port: blocker.address().port }, /in use/));
+  await withTmp(tmp, () => refusesToStart({ demo: true, port: blocker.address().port }, / is in use — pick another with --port$/));
   assert.deepEqual(fs.readdirSync(tmp), []);
 });
 

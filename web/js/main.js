@@ -418,6 +418,8 @@ function App() {
       // The autopilot's accounts changed (a level, an off, a declaration, a direction, a person's line): the health says
       // how, and the directions are read again where it says the autopilot is on. No row of the board shows it.
       if (ev.type === 'pilot') { loadPilot(); return; }
+      // Hooks lost the tower, or find it again: the health says it with why, and the banner follows it. No row shows it.
+      if (ev.type === 'found') { loadAside(); return; }
       // The stream's heartbeat: now and then, everything again (what no news names, such as the health, changes too).
       if (ev.type === 'tick') {
         ticks += 1;

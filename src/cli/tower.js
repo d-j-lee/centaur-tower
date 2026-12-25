@@ -212,9 +212,10 @@ export function glanceFileWithFaces({ index, faces = null, ...rest }) {
 }
 
 /**
- * The glance file (D44): made from the index and the desk when a session changed (the index says so) or every
- * GLANCE_REMAKE_MS, handed to writeGlance every tick — which writes it when what it says changed and otherwise only keeps
- * it fresh — and removed while the policy says glance.write: false. A failure to write is said once, until it is written.
+ * The glance file (D44): made from the index and the desk when a session changed (the index says so), when hooks lost the
+ * tower or found it again, or every GLANCE_REMAKE_MS, handed to writeGlance every tick — which writes it when what it says
+ * changed and otherwise only keeps it fresh — and removed while the policy says glance.write: false. A failure to write is
+ * said once, until it is written.
  * Each session's face is read as the glance is made (glanceFileWithFaces, D99).
  * @returns the timer
  */
@@ -223,6 +224,7 @@ function startGlance({ index, desk, state, home, log, wrote, found, faces = null
   let made = null;
   let madeAt = -Infinity;
   let changed = true;
+  let foundThen = null;           // whether hooks found the tower when it was made
   let failing = false;
   let on = false;
   index.on('change', () => { changed = true; });
@@ -237,10 +239,12 @@ function startGlance({ index, desk, state, home, log, wrote, found, faces = null
         onTick('off');
         return;
       }
-      if (!made || changed || now - madeAt >= GLANCE_REMAKE_MS || now < madeAt) {
+      const foundNow = found(now).found;
+      if (!made || changed || foundNow !== foundThen || now - madeAt >= GLANCE_REMAKE_MS || now < madeAt) {
         changed = false;
+        foundThen = foundNow;
         madeAt = now;
-        const next = glanceFileWithFaces({ index, faces, desk, state, now, prev, found: found(now).found });
+        const next = glanceFileWithFaces({ index, faces, desk, state, now, prev, found: foundNow });
         prev = next.fleet;
         made = next.file;
       }
@@ -336,14 +340,18 @@ function refuseSecondTower(state) {
 }
 
 /**
- * What a refused listen says: a port in use, and one the system will not give (EACCES), each with the way out. On Windows
- * EACCES is mostly a port in one of the ranges Hyper-V, WSL2 or Docker reserve (or one another program holds for itself
- * alone), and netsh lists those ranges; elsewhere it is a port that needs privileges. Any other error is passed as it was.
- * @param {Error & {code?:string}} err @param {number} port @param {string} [platform]
+ * What a refused listen says: a port in use, and one the system will not give (EACCES), each with the way out. A tower of
+ * this state directory whose tower.json could not be written is not there for refuseSecondTower to find: the port it holds
+ * is all that tells of it, so the words name it as the case for no other port. Not to a demo, which has a state directory
+ * of its own. On Windows EACCES is mostly a port in one of the ranges Hyper-V, WSL2 or Docker reserve (or one another
+ * program holds for itself alone), and netsh lists those ranges; elsewhere it is a port that needs privileges. Any other
+ * error is passed as it was.
+ * @param {Error & {code?:string}} err @param {number} port @param {{demo?:boolean, platform?:string}} [o] demo: what was
+ *   to start is a demo
  * @returns {Error}
  */
-export function portRefusal(err, port, platform = process.platform) {
-  if (err?.code === 'EADDRINUSE') return new Error(`port ${port} is in use — pick another with --port`);
+export function portRefusal(err, port, { demo = false, platform = process.platform } = {}) {
+  if (err?.code === 'EADDRINUSE') return new Error(`port ${port} is in use — pick another with --port${demo ? '' : ', unless your own tower already runs there: then look at its terminal (hooks may not find it)'}`);
   if (err?.code !== 'EACCES') return err;
   return new Error(platform === 'win32'
     ? `port ${port} cannot be used here — another program holds it, or Windows reserves it (netsh interface ipv4 show excludedportrange protocol=tcp lists the reserved ranges) — pick another with --port`
@@ -496,7 +504,7 @@ export async function runTower(opts = {}) {
     pilot.loop = loop;
     // Whether hooks find this tower. They look in tower.json alone, so it is found while the last heartbeat was written, or
     // while the last one that was is there still, this run's and fresh. The demo has no hooks to be found by. The health
-    // says it at each read, and the beat below tells the terminal when it turns.
+    // says it at each read, and the beat below tells the terminal and the open pages when it turns.
     let written = null;               // the last record written, as the file holds it
     let unwritten = null;             // why the last heartbeat was not written, or null
     const found = (now = Date.now()) => {
@@ -530,7 +538,7 @@ export async function runTower(opts = {}) {
     stillWanted();
 
     await new Promise((resolve, reject) => {
-      tower.server.once('error', (err) => reject(portRefusal(err, port)));
+      tower.server.once('error', (err) => reject(portRefusal(err, port, { demo: opts.demo })));
       tower.server.listen(port, host, resolve);
     });
     stillWanted();
@@ -604,14 +612,16 @@ export async function runTower(opts = {}) {
         written = JSON.stringify({ ...record, heartbeatAt: now });
         watch.wrote({ ...record, heartbeatAt: now });
       } catch (err) { unwritten = `tower.json: ${err?.message ?? err}`; }
-      // Said when it turns, where the person who started the tower looks. A quiet tower's starter says it itself (the
-      // cockpit, from the health).
+      // Said when it turns: to open pages, which read the health again, and where the person who started the tower looks.
+      // A quiet tower's starter says it itself (the cockpit, from the health).
       const at = found(now);
-      if (at.found !== foundBefore && !opts.quiet) {
+      const turned = at.found !== foundBefore;
+      foundBefore = at.found;
+      if (turned) try { tower.broadcast('found', { found: at.found }); } catch { /* the pages read the health at their next tick */ }
+      if (turned && !opts.quiet) {
         log(at.found ? '[centaur] hooks find this tower again: tower.json is written'
           : `[centaur] ! hooks cannot find this tower (${at.foundError}): until tower.json is written the approval gate asks nothing, and no stop and no directive reaches a session — only Claude Code's own permission prompts remain. Check the disk space and ${path.join(home, 'tower.json')}`);
       }
-      foundBefore = at.found;
       // A hook waited out a request to this tower (src/store/unanswered.js): said once, where the person who started it looks.
       try { const line = sawMark(shownMark(state, { pid: process.pid, port: actual }, now)); if (line) log(line); } catch { /* the mark is shown, never relied on */ }
       try { tellPilot(policy); } catch { /* told at a later beat; the beat is the hooks' and goes on */ }

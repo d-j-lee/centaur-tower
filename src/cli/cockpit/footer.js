@@ -158,12 +158,13 @@ function nobodyWords(gate) {
 }
 
 /**
- * What row B says on its right: why this cockpit cannot act and how to get the act back; else that hooks cannot find the
- * tower, whoever watches (nothing comes to them then); else who watches.
+ * What row B says on its right: why this cockpit lost the act and how to get it back; else that hooks cannot find the
+ * tower, whoever watches (nothing comes to them then) — before a cockpit that only reads says so, for A finds no tower to
+ * attach to meanwhile —; else who watches.
  */
 function bannerOf(m) {
   const why = m.can?.act ? null : m.can?.why ?? 'read_only';
-  if (why) return [['bold yellow', tOr(`ck.why.${why}.short`, t('ck.why.read_only.short'))]];
+  if (why && !(m.unfound && (why === 'read_only' || why === 'unattached'))) return [['bold yellow', tOr(`ck.why.${why}.short`, t('ck.why.read_only.short'))]];
   if (m.unfound) return [['bold red', t('state.notFound')]];
   const names = watchersOf(m);
   if (!names.length) return [['dim', nobodyWords(m.gate)]];
