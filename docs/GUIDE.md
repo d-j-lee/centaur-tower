@@ -35,13 +35,13 @@ node <받은 폴더>/bin/centaur.js watch
 | 하려는 일 | 명령 |
 |---|---|
 | 설치 | `claude plugin marketplace add d-j-lee/centaur-tower` 다음 `claude plugin install centaur@centaur-tower` |
-| 판을 고정해 설치(Releases의 ZIP으로 받았을 때) | `claude plugin marketplace add d-j-lee/centaur-tower#v0.7.0` 다음 같은 `install` |
+| 판을 고정해 설치(Releases의 ZIP으로 받았을 때) | `claude plugin marketplace add d-j-lee/centaur-tower#v0.7.1` 다음 같은 `install` |
 | 갱신 | `claude plugin marketplace update centaur-tower` 다음 `claude plugin update centaur@centaur-tower` |
 | 플러그인만 지우기 | `claude plugin uninstall centaur@centaur-tower`(팀 저장소에서 넣었으면 범위를 준다, 아래) |
 | 마켓플레이스 등록까지 지우기 | `claude plugin marketplace remove centaur-tower`(거기서 설치한 플러그인도 함께 지워진다) |
 
 - 지우기는 한 범위에서만 지운다(기본은 `user`, [GROUND-TRUTH](GROUND-TRUTH.md#플러그인-갱신)). README의 [팀 저장소에서 권하기](../README.md#팀-저장소에서-권하기)대로 `--scope project`로 넣었으면 그 저장소의 클론에서 같은 범위(`--scope project`)를 준다. 그 범위의 설정 파일은 팀이 커밋한 `.claude/settings.json`이다. 지우기가 그 파일을 고쳤으면 그 변경을 커밋할지는 팀과 정한다. 커밋하면 팀 모두의 권하기가 바뀐다. 갱신 명령이 범위를 받는지는 확인하지 않았다.
-- 마켓플레이스는 플러그인을 받아 오는 목록이고, 이 저장소가 그 목록이다. 판을 고정하는 것은 관제탑을 Releases의 ZIP으로 받았을 때뿐이고, Download ZIP이나 `git clone`으로 받았으면 표의 설치 줄로 넣는다(Releases에 그 판이 아직 없을 때의 받기는 [설치와 첫 실행](../README.md#설치와-첫-실행)). 태그 `v0.7.0`에 고정한 등록은 갱신해도 그 태그에 머문다. 다른 판으로 옮기려면 마켓플레이스 등록을 지우고, 새 태그로 다시 더한 뒤, 다시 설치한다. 이 절차는 표의 명령을 이어 짠 것이고 돌려 보지 않았다.
+- 마켓플레이스는 플러그인을 받아 오는 목록이고, 이 저장소가 그 목록이다. 판을 고정하는 것은 관제탑을 Releases의 ZIP으로 받았을 때뿐이고, Download ZIP이나 `git clone`으로 받았으면 표의 설치 줄로 넣는다(Releases에 그 판이 아직 없을 때의 받기는 [설치와 첫 실행](../README.md#설치와-첫-실행)). 태그 `v0.7.1`에 고정한 등록은 갱신해도 그 태그에 머문다. 다른 판으로 옮기려면 마켓플레이스 등록을 지우고, 새 태그로 다시 더한 뒤, 다시 설치한다. 이 절차는 표의 명령을 이어 짠 것이고 돌려 보지 않았다.
 - 저절로 갱신하게 하려면 Claude Code의 `/plugin`에서 Marketplaces 탭으로 켠다. 관제탑은 저절로 갱신되지 않는다. 0.5.1이나 0.5.2의 관제탑을 쓰고 있으면 관제탑부터 새 판으로 띄우고, 이미 켜 두었으면 그때까지 끈다(까닭은 README의 [갱신](../README.md#갱신)에 있는 "0.5.x에서 올릴 때"). 모든 플러그인을 한 번에 올리는 명령은 없으므로 손으로는 표의 갱신 두 줄을 친다. `centaur doctor`의 판 경고는 새 세션이 새 판으로 시작할 때까지 남을 수 있다.
 - ref를 준 등록이 무엇을 따르는지, 제3자 마켓플레이스의 자동 갱신과 받아 둔 사본이 언제 바뀌는지는 Claude Code 쪽 사실이라 근거와 함께 [GROUND-TRUTH](GROUND-TRUTH.md#플러그인-갱신)에 있다. 표의 명령은 Claude Code의 문서에서 읽은 것이다. 설치 두 줄은 실제 Windows 데스크톱에서 돌렸고, 나머지 줄은 돌려 보지 않았다([VERIFICATION](VERIFICATION.md#windows-데스크톱-파일럿)).
 
