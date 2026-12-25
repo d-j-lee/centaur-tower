@@ -163,6 +163,25 @@ test('a mode changed by a key in the middle of a turn is the one a main-turn cal
   const steered = prompted('default');
   steered.f.raw({ type: 'attachment', timestamp: new Date(steered.f.clock).toISOString(), attachment: { type: 'queued_command', prompt: '이것도 봐줘', origin: { kind: 'human' } } });
   assert.equal((await modesOf(steered.f, [{ mode: 'bypassPermissions', ts: steered.f.clock + 4000 }])).row, 'bypassPermissions');
+  // A slash command that never reached the model names one in some versions: it is no prompt, and takes nothing back either.
+  const costed = prompted('default');
+  costed.f.tick(9000).prompt('<command-name>/cost</command-name>', { mode: 'default' })
+    .raw({ type: 'user', timestamp: new Date(costed.f.clock).toISOString(), message: { role: 'user', content: '<local-command-stdout>$0.12</local-command-stdout>' } });
+  assert.equal((await modesOf(costed.f, [{ mode: 'bypassPermissions', ts: costed.at + 3000 }])).row, 'bypassPermissions');
+});
+
+test('a plan entered by a key and approved leaves the mode from before the plan, which its card says too: the last call\'s, not the prompt\'s; the default one is not known to be back', async () => {
+  // [the prompt's, a call's after it, what is said once the plan is approved]
+  for (const [typed, called, left] of [['bypassPermissions', 'default', null], ['acceptEdits', 'bypassPermissions', 'bypassPermissions'], ['bypassPermissions', 'acceptEdits', 'acceptEdits'],
+    ['bypassPermissions', null, 'bypassPermissions'], ['default', 'bypassPermissions', 'bypassPermissions'], ['default', null, null]]) {
+    const { f, at } = approvedPlan(typed, { entered: false });
+    const typedAt = Date.parse(f.records[0].timestamp);
+    const plan = { mode: 'plan', ts: at - 10 };
+    const lines = called ? [{ mode: called, ts: typedAt }, plan] : [plan];
+    assert.deepEqual(await modesOf(f, lines), { row: left, facts: left }, `${typed}, a call under ${called}`);
+    assert.equal((await modesOf(f, [{ mode: 'auto', ts: typedAt - 1000 }, ...lines])).facts, left, 'a call from before the prompt says nothing');
+    assert.equal((await modesOf(f, [...lines, { mode: 'dontAsk', ts: at + 4000 }])).facts, 'dontAsk', 'the next call says it');
+  }
 });
 
 test('a line of plan mode that came late takes back no mode a call after the approval ran under', async () => {

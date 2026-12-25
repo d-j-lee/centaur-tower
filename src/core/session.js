@@ -519,11 +519,11 @@ function onToolResult(s, rec, result) {
   if (result.denied) { ev.denied = true; s.counts.denied = (s.counts.denied ?? 0) + 1; }
   else if (result.error) s.counts.toolErrors += 1;
   // A session may enter plan mode itself in the middle of a turn. A plan the human approved ends plan mode, and no record
-  // read here says which mode follows it, until their next prompt. Where a key had taken the session into plan mode, the
-  // prompt's own mode stands — but not the default one: a loose mode they may have picked is not to be called that.
+  // read here says which mode follows it, until their next prompt. Where a key had taken the session into plan mode, no
+  // record said so, and the prompt's own mode stands: what that is still good for is for Index.modeOf to say.
   if ((ev.name === 'EnterPlanMode' || ev.name === 'ExitPlanMode') && !result.error) {
     if (ev.name === 'EnterPlanMode') s.promptMode = 'plan';
-    else if (s.promptMode === 'plan' || s.promptMode === 'default') s.promptMode = null;
+    else if (s.promptMode === 'plan') s.promptMode = null;
     s.planCallTs = rec.ts ?? s.lastTs ?? 0;
   }
   if (result.error) retractEdit(s, ev);

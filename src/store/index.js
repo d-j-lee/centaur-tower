@@ -1452,12 +1452,18 @@ export class Index extends EventEmitter {
    * that same moment counts as after it, so that a loose mode which is known is shown — but not one of plan mode, which an
    * approval ended, nor, where the prompt has the word, one without a time. A plan line that came late does not hide the
    * mode of a call before it.
+   * Where a key took the session into the plan that was approved, what is left until the next call is the mode from before
+   * the plan, as the plan's card says it (priorModeOf) — but not the default one: the human may have approved it into a
+   * loose mode, and that is not to be called the default.
    */
   modeOf(e) {
     const { promptMode, promptModeTs, planCallTs } = e.session;
     const since = planCallTs ?? promptModeTs ?? 0;
     const after = (told) => told && (told.word === 'plan' ? told.ts > since : told.ts >= since) && (planCallTs !== null || told.ts !== Infinity);
-    return [e.hook.mode, e.hook.priorMode].find(after)?.word ?? promptMode;
+    const told = [e.hook.mode, e.hook.priorMode].find(after)?.word;
+    if (told || planCallTs === null || promptMode === null || promptMode === 'plan') return told ?? promptMode;
+    const before = this.priorModeOf(e.id) ?? promptMode;
+    return before === 'default' ? null : before;
   }
 
   /**

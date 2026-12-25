@@ -268,10 +268,9 @@ test('a plan the human approved ends the plan mode of the prompt before it: no m
   assert.equal(load(plan(approved)).promptMode, null, 'approved: which mode follows is not written');
   assert.equal(load(plan(approved).end('했습니다.').prompt('이어서', { mode: 'acceptEdits' })).promptMode, 'acceptEdits');
   assert.equal(load(plan(approved).end('했습니다.').prompt('다시 계획부터', { mode: 'plan' })).promptMode, 'plan');
-  // Under another mode the plan was the model's own to enter: what the prompt said is still the last word on the mode.
+  // Taken into plan mode by a key, which no record tells: what the prompt said is still the last the records say.
   assert.equal(load(fake().prompt('고쳐줘', { mode: 'bypassPermissions' }).tool('ExitPlanMode', { plan: '1. 고친다' }, approved)).promptMode, 'bypassPermissions');
-  // But not that it is the default one: the human may have approved it into another, and a loose mode is not to be called so.
-  assert.equal(load(fake().prompt('고쳐줘', { mode: 'default' }).tool('ExitPlanMode', { plan: '1. 고친다' }, approved)).promptMode, null);
+  assert.equal(load(fake().prompt('고쳐줘', { mode: 'default' }).tool('ExitPlanMode', { plan: '1. 고친다' }, approved)).promptMode, 'default', 'what is left of it is for the index to say');
 });
 
 test('a plan mode the session entered in the middle of a turn is its mode, until the plan is approved or a prompt says another', () => {
