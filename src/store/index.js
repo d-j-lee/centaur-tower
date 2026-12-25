@@ -359,7 +359,7 @@ const STAR_TRIGGERS = new Set(['compact', 'resume', 'every']);
  * (D86). Telemetry is written by anything local (D16): all of it is shown and inferred from, never trusted to decide.
  */
 const newHook = () => ({ count: 0, last: null, perms: new Map(), pre: new Map(), permissionSince: null, endedAt: null, version: null, elicit: new Map(), elicitSince: null, quota: null, interruptedAt: null, stoppedAt: null,
-  priorMode: null, moves: [], moveN: 0, answered: [], answeredN: 0, wait: null, woke: [], northStar: null, northStarN: 0 });
+  mode: null, priorMode: null, moves: [], moveN: 0, answered: [], answeredN: 0, wait: null, woke: [], northStar: null, northStarN: 0 });
 /**
  * The directive ids a session's wake waiters said they woke with (their Wait lines, phase `woke`), the newest kept: read
  * by the confirmation of a wake (Index.observeWake) — all of them, not only the last line's, since the next Stop's waiter
@@ -496,9 +496,14 @@ function foldHookEvent(hook, ev, show = short, seal = (id) => id) {
   switch (ev.event) {
     case 'PreToolUse':
       if (ev.tool_use_id) { hook.pre.set(ev.tool_use_id, { name: ev.tool_name, hash: ev.input_hash ?? null, scope }); if (hook.pre.size > 64) hook.pre.delete(hook.pre.keys().next().value); }
-      // The last permission mode the main turn ran under that was not plan mode: what an approved plan's card says it may
-      // return to (review: the mode after a PreToolUse-path approval is not documented). A word, or nothing.
-      if (scope === 'main' && typeof ev.mode === 'string' && MODE_WORD.test(ev.mode) && ev.mode !== 'plan') hook.priorMode = ev.mode;
+      // The permission mode the main turn last ran a call under, and when: what a session is said to work under after an
+      // approved plan (modeOf). And the last that was not plan mode: what a plan's card says an approval may return to
+      // (review: the mode after a PreToolUse-path approval is not documented). A word, or nothing. A line without a time is
+      // taken for as late as it may be, and one of plan mode for as early: a loose mode is never lost to it (modeOf).
+      if (scope === 'main' && typeof ev.mode === 'string' && MODE_WORD.test(ev.mode)) {
+        hook.mode = { word: show(ev.mode), ts: num(ev.ts) ?? (ev.mode === 'plan' ? ts : Infinity) };
+        if (ev.mode !== 'plan') hook.priorMode = ev.mode;
+      }
       break;
     // The tower's own line of an answer a hook handed over or tried to (D91): what it says is read by noteAnswers, against the desk (D92).
     case 'Answered':
@@ -1439,6 +1444,19 @@ export class Index extends EventEmitter {
   headlessOf(id) { return this.entries.get(id)?.session.headless === true; }
 
   /**
+   * The permission mode the session works under, as written ("default", "auto", …), or null where it is not known. The
+   * transcript says it (session.js promptMode) until the human approves a plan: which mode follows is in no record the
+   * session model reads, and the calls of the main turn the hooks wrote down since then say it. A line of the approval's
+   * own moment counts as after it, so that a loose mode which is known is shown — but not one of plan mode, which it ended.
+   */
+  modeOf(e) {
+    const { promptMode, planLeftTs } = e.session;
+    const told = e.hook.mode;
+    if (planLeftTs === null || !told) return promptMode;
+    return (told.word === 'plan' ? told.ts > planLeftTs : told.ts >= planLeftTs) ? told.word : promptMode;
+  }
+
+  /**
    * The last permission mode the session's main turn ran under, other than plan mode, as far as the tower saw it: the hooks'
    * PreToolUse lines (`mode`), else the human's last prompt (D91). What a plan card says an approval may return to — the
    * mode after an approval on this path is not documented (review). A word, or null.
@@ -1975,6 +1993,7 @@ export class Index extends EventEmitter {
     const activeTask = tasks.find((t) => t.status === 'in_progress');
     const pendingTool = [...s.pending.values()].at(-1);
     const reg = this.registry.get(e.id);
+    const mode = this.modeOf(e);
     const pin = this.desk.northStar(e.id);
     const fallback = pin ? null : northStarOf(s.intents);
     const takenOut = this.takenOutOf(e);
@@ -2016,11 +2035,11 @@ export class Index extends EventEmitter {
       // work is (cwdNow) —, the folder the page's reopen link and the cockpit's t both open (D89, D46: one source; the
       // detail carries this same field).
       resume: { command: `claude --resume ${e.id}`, cwd: s.cwdNow ?? s.cwd },
-      // Key metadata: the permission mode the human last prompted under (unless the default) or the plan mode the session
-      // entered since, none once an approved plan ended a plan mode; when they last prompted, the Claude Code it runs, and
-      // the checkout by the name a person knows it. When is the human's prompt, never a woken turn's words (humanPromptTs, I6): the page's chain note and "since"
-      // count from it as the desk's release guard counts from facts() (lesson 9).
-      mode: s.promptMode && s.promptMode !== 'default' ? s.promptMode : null, lastPromptTs: this.humanPromptTs(e),
+      // Key metadata: the permission mode it works under (modeOf), none where that is the default one or is not known; when
+      // the human last prompted, the Claude Code it runs, and the checkout by the name a person knows it. When is the human's
+      // prompt, never a woken turn's words (humanPromptTs, I6): the page's chain note and "since" count from it as the desk's
+      // release guard counts from facts() (lesson 9).
+      mode: mode !== 'default' ? mode : null, lastPromptTs: this.humanPromptTs(e),
       // The Claude Code it runs, the version its wake is judged by (versionOf): the page reads it to know whether "waking is
       // off" applies to this session (web/js/ledger.js wakeApplies, FB-1).
       version: this.versionOf(e),
@@ -2130,14 +2149,14 @@ export class Index extends EventEmitter {
 
   /**
    * The few facts about a session the desk and the hooks' answers need, without building its story (cheap): when
-   * the human last prompted, the permission mode as far as the records say, whether its process is alive, where it is.
+   * the human last prompted, the permission mode it works under (modeOf), whether its process is alive, where it is.
    * @returns {{lastPromptTs:number|null, mode:string|null, alive:boolean, cwd:string|null}|null}
    */
   facts(id) {
     const e = this.entries.get(id);
     if (!e) return null;
     const s = e.session;
-    return { lastPromptTs: this.humanPromptTs(e), mode: s.promptMode, alive: this.registry.get(id)?.alive === true, cwd: s.cwdNow ?? s.cwd ?? null };
+    return { lastPromptTs: this.humanPromptTs(e), mode: this.modeOf(e), alive: this.registry.get(id)?.alive === true, cwd: s.cwdNow ?? s.cwd ?? null };
   }
 
   /**
