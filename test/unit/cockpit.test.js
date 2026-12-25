@@ -1238,7 +1238,7 @@ test('the cockpit that starts the tower tells what waits since a restart and a s
     if (to === file) throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), { code: 'EPERM' });
     return real(from, to);
   });
-  const { cockpit, out, c } = await hosting({ root: [root], home, cols: 400 });
+  const { cockpit, out, c } = await hosting({ root: [root], home, cols: 2000 });
   const look = async () => { c.at(11_000); await cockpit.refresh(); await cockpit.settle(); };
   try {
     const told = lines(out.text);
