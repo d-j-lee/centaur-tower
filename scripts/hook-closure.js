@@ -48,7 +48,7 @@ const isFile = (root, rel) => { try { return fs.statSync(path.join(root, rel)).i
  * @param {string} src
  * @returns {{code:string, strings:{at:number, text:string, spans:[number, number][]}[], loads:{at:number, spec:string|null, dynamic:boolean}[]}}
  */
-function readModule(src) {
+export function readModule(src) {
   const { comments, strings, regexes } = jsPieces(src);
   const out = src.split('');
   const blank = (from, to) => { for (let j = from; j < to; j++) if (out[j] !== '\n') out[j] = ' '; };

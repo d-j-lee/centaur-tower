@@ -70,7 +70,7 @@ test('a signal\'s levels: the first is neither a state\'s colour nor the alarm, 
     assert.ok(!Object.values(STATE_STYLE).includes(s), `${what}: '${s}' is a state's style`);
     assert.deepEqual(hues(s).filter((h) => SAID.has(h)), [], `${what}: '${s}'`);
   }
-  assert.equal(style(2, 'error_loop'), 'red');
+  assert.deepEqual([style(2, 'error_loop'), style(2, 'blocked_loop')], ['red', 'red']);
   assert.equal(words.contextStyle(92), 'red');
   assert.equal(style(3, 'question'), STATE_STYLE.needs_you);
   assert.equal(words.contextStyle(79), 'dim');

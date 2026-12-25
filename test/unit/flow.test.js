@@ -604,6 +604,11 @@ test('page: the ledger lists each prompt once after the reader paged back, known
   assert.equal(ledgerOf([steer, unlined], held.rows).filter((x) => x.kind === 'prompt' && x.ref === 3).length, 1);
   assert.deepEqual(ledgerOf(lite.decisions, []).filter((x) => x.kind === 'prompt').map((x) => x.ref), [1, 2, 3, 4, 5]);
   assert.deepEqual(ledgerOf(null, null), []);
+  // A prompt that was only an image has a row like any other, whichever of the two holds it.
+  const image = load(fake().prompt([{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }]).end('네.').prompt('고쳐줘').end('네.'));
+  const wordless = liteOf({ ...detail, story: buildStory(image), commands: image.commands, intents: image.intents }, { limit: 1 });
+  assert.deepEqual(prompts(ledgerOf(wordless.decisions, wordless.story.index)), [1, 2], 'before paging back');
+  assert.deepEqual(prompts(ledgerOf([], liteOf({ ...detail, story: buildStory(image), commands: image.commands, intents: image.intents }).story.index)), [1, 2], 'as a row of the list');
 });
 
 test('page: an answer about some sessions takes their rows\' places on the board, in the board\'s order; a row asked about and not answered is gone', async () => {

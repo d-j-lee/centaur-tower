@@ -280,3 +280,32 @@ test('snapshot: the file holds every session\'s prompts, so it is created for it
   try { await runSnapshot({ root: [root], home: tmpDir('centaur-home-'), out, days: 100_000 }); } finally { process.umask(umask); console.log = log; }
   assert.equal(fs.statSync(out).mode & 0o777, 0o600);
 });
+
+test('snapshot: written over a file others can read, it is its owner\'s alone before the content is in it; a mode that cannot be set fails no export, and what is no regular file keeps its mode', { skip: process.platform === 'win32' ? 'POSIX modes' : false }, async (t) => {
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [fake().prompt('배포해줘').end('끝')]);
+  const out = path.join(tmpDir('centaur-out-'), 'snap.html');
+  const older = () => { fs.writeFileSync(out, 'an older page'); fs.chmodSync(out, 0o644); };
+  const run = (to) => runSnapshot({ root: [root], home: tmpDir('centaur-home-'), out: to, days: 100_000 });
+  t.mock.method(console, 'log', () => {});
+  older();
+  const write = fs.writeFileSync;
+  const asWritten = [];
+  const writing = t.mock.method(fs, 'writeFileSync', (file, ...rest) => {
+    if (String(rest[0]).includes('배포해줘')) asWritten.push(fs.statSync(out).mode & 0o777);
+    return write(file, ...rest);
+  });
+  await run(out);
+  writing.mock.restore();
+  assert.deepEqual(asWritten, [0o600]);
+  assert.equal(fs.statSync(out).mode & 0o777, 0o600);
+  assert.match(fs.readFileSync(out, 'utf8'), /배포해줘/);
+
+  older();
+  const set = t.mock.method(fs, 'fchmodSync', () => { throw Object.assign(new Error('EPERM: operation not permitted, fchmod'), { code: 'EPERM' }); });
+  await run(out);
+  assert.equal(set.mock.callCount(), 1);
+  assert.match(fs.readFileSync(out, 'utf8'), /배포해줘/, 'exported all the same');
+  await run('/dev/null');
+  assert.equal(set.mock.callCount(), 1, 'a device is not a file of ours');
+});

@@ -5,7 +5,7 @@ Claude Code 세션을 사람이 관제하기 위한 로컬 도구와 플러그�
 ## 명령
 
 ```bash
-npm run check        # 구문 · 매니페스트 · 훅 닫힘 · UI 문자열 · 스타일시트 · 문서의 링크와 판 · 단위 테스트. 커밋 전에 통과해야 한다
+npm run check        # 구문 · 매니페스트 · 훅 닫힘 · 프로젝트의 규칙 · UI 문자열 · 스타일시트 · 문서의 링크와 판 · 단위 테스트. 커밋 전에 통과해야 한다
 npm test             # 단위 테스트만
 npm run render       # watch·관제 터미널의 바이트를 헤드리스 터미널에 그려 읽는다 (npm ci 필요)
 npm run e2e          # 실제 서버 + Chromium (playwright 필요)

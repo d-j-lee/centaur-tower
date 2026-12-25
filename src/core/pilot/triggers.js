@@ -21,7 +21,7 @@ export const POINT_KINDS = Object.freeze(['turn_back', 'blocked', 'held', 'signa
 /** The reasons of a session waiting on the human that block it — a question, a plan, a permission check, an MCP input
  * dialog: they raise `blocked`, never `turn_back`. */
 export const BLOCKED_REASONS = Object.freeze(['question', 'plan', 'permission', 'elicitation']);
-/** The attention codes that raise `signal`: the same failure again and again, and a turn that ended in an error. */
+/** The attention codes that raise `signal`: failures in a row, and a turn that ended in an error. */
 export const SIGNAL_CODES = Object.freeze(['error_loop', 'turn_failed']);
 /** The least level at which one of SIGNAL_CODES raises `signal`, when the earlier row did not carry it at this level. */
 export const SIGNAL_LEVEL = 2;

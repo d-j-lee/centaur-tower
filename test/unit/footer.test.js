@@ -13,7 +13,7 @@ import { liveOf } from '../../src/core/feed.js';
 import { liveLine } from '../../web/js/words.js';
 import { fake, load } from '../helpers.js';
 import { cells, paint, steady } from '../../src/cli/term.js';
-import { setLang } from '../../web/js/i18n.js';
+import { setLang, t } from '../../web/js/i18n.js';
 
 setLang('ko');
 const NOW = Date.parse('2026-12-03T05:00:00Z');
@@ -166,6 +166,39 @@ test('with nobody watching, the fleet row says where an approval goes as the gat
         const watched = plain(footerRows(model({ gate, approvals: [] }), { cols: 200, rows: 24, now: NOW })[0]);
         assert.ok(watched.endsWith(lang === 'ko' ? '관제: 이 터미널·페이지' : 'Watching: this terminal·page'), `${lang}: ${watched}`);
       }
+    }
+  } finally { setLang('ko'); }
+});
+
+test('while hooks cannot find the tower, the fleet row says that and names nobody as watching, whoever watches and whatever the policy (state.found)', () => {
+  try {
+    for (const [lang, want] of [['ko', '훅이 이 관제탑을 찾지 못합니다'], ['en', 'Hooks cannot find this tower']]) {
+      setLang(lang);
+      for (const over of [{}, { watchers: [], gate: { enabled: true, whenUnwatched: 'ask' } }]) {
+        for (const cols of [60, 80, 200]) {
+          const rows = footerRows(model({ approvals: [], unfound: true, ...over }), { cols, rows: 30, now: NOW });
+          const b = plain(rows[0]);
+          assert.ok(b.endsWith(want), `${lang} ${cols}: ${b}`);
+          assert.ok(!b.includes(lang === 'ko' ? '관제:' : 'Watching:') && !b.includes(lang === 'ko' ? '보는 사람' : 'nobody'), b);
+          assert.match(rows[0].at(-1)[0], /red/, 'an alarm, not a dim word');
+          for (const r of rows) assert.ok(width(r) <= cols - 1, `${lang} ${cols}: ${width(r)} ${plain(r)}`);
+        }
+      }
+    }
+    setLang('ko');
+    const cut = plain(footerRows(model({ approvals: [], unfound: true, can: { act: false, why: 'revoked' } }), { cols: 140, rows: 24, now: NOW })[0]);
+    assert.match(cut, /연결 끊김/, 'a cockpit that cannot act says why first');
+    // One that only reads lost nothing of its own, and A finds no tower to attach to while hooks find none.
+    for (const why of ['read_only', 'unattached']) {
+      const reads = (unfound) => plain(footerRows(model({ approvals: [], unfound, can: { act: false, why } }), { cols: 140, rows: 24, now: NOW })[0]);
+      assert.ok(reads(true).endsWith('훅이 이 관제탑을 찾지 못합니다'), `${why}: ${reads(true)}`);
+      assert.ok(reads(false).endsWith(t(`ck.why.${why}.short`)), `${why}: ${reads(false)}`);
+    }
+    // What A answers there fits row C of a window of 80 columns whole: its end is where to look.
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      const hint = footerRows(model({ approvals: [], unfound: true, line: { kind: 'hint', text: t('ck.attach.lost') }, can: { act: false, why: 'unattached' } }), { cols: 80, rows: 24, now: NOW })[1];
+      assert.equal(plain(hint), t('ck.attach.lost'), lang);
     }
   } finally { setLang('ko'); }
 });

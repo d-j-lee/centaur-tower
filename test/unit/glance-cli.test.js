@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { fake, tmpDir, T0 } from '../helpers.js';
 import { writeTree, statusLineInput } from '../../src/demo/fabricate.js';
@@ -256,6 +256,25 @@ test('a tower writes the glance only while the policy says glance.write, and lea
   assert.equal(fs.existsSync(path.join(home, 'tower.json')), false);
 });
 
+test('a tower whose tower.json cannot be written says in its glance that hooks do not find it: the gate off whatever the policy says, and centaur glance tells why (state.found)', async (t) => {
+  const root = tmpDir('centaur-claude-');
+  writeTree(root, [fake().prompt('작업').say('살펴봅니다.')]);
+  const home = tmpDir('centaur-home-');
+  fs.mkdirSync(path.join(home, 'tower.json', 'in the way'), { recursive: true });
+  const app = await runTower({ home, root: [root], port: 0, quiet: true, glanceMs: 20, heartbeatMs: 20, log: () => {} });
+  t.after(() => app.stop());
+  assert.deepEqual(readGlance(home).file.tower, { watching: false, gate: 'off', found: false });
+  const lines = (await glance({ home, plain: true }, { now: Date.now() })).split('\n');
+  assert.match(lines[0], / · 자리 비움 · 게이트 꺼짐 · /);
+  assert.match(lines.slice(1, 4).join(' '), /^훅이 이 관제탑을 찾지 못합니다 · 승인 게이트가 여기서 묻지 않고.*디스크 공간.*tower\.json/);
+});
+
+test('centaur glance: a stale glance says nothing of whether hooks find the tower, which may be gone since', async () => {
+  const home = homeWith(GLANCE(SESSIONS, { tower: { watching: false, gate: 'off', found: false } }));
+  assert.match(await glance({ home, plain: true }), /훅이 이 관제탑을 찾지 못합니다/, 'fresh');
+  assert.doesNotMatch(await glance({ home, plain: true }, { now: T0 + 60_000 }), /찾지 못합니다/, 'stale');
+});
+
 // ── centaur glance ───────────────────────────────────────────────────────────────────────────────
 const SID = '66666666-aaaa-4bbb-8ccc-000000000006';
 const entry = (o = {}) => ({
@@ -451,6 +470,18 @@ test('centaur glance runs from the command line and exits 0', () => {
     assert.match(help.stdout, /centaur statusline \[options\]/);
   }
   assert.equal(spawnSync(process.execPath, [BIN, 'glance', '--setup'], { encoding: 'utf8' }).status, 2, 'an option of another command');
+});
+
+test('centaur glance into a pipe whose reader went away (`centaur glance | head -1`) ends quietly, as text and as --json', { timeout: 30_000 }, async () => {
+  const root = tmpDir('centaur-claude-');
+  for (const args of [['--plain'], ['--json']]) {
+    const child = spawn(process.execPath, [BIN, 'glance', ...args, '--home', tmpDir('centaur-home-'), '--root', root], { stdio: ['ignore', 'pipe', 'pipe'] });
+    child.stdout.destroy();
+    let err = '';
+    child.stderr.on('data', (b) => { err += b; });
+    const code = await new Promise((resolve) => { child.on('close', resolve); });
+    assert.deepEqual({ code, err }, { code: 0, err: '' }, args[0]);
+  }
 });
 
 test('the options of glance and statusline', () => {

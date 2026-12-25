@@ -10,6 +10,7 @@ import { nameText } from './rack.js';
 import { composeActions, ctrlEnterOf, deliveryOf, resumeAid, waitingWords } from './delivery.js';
 import { wakeNotes, wakeRefusal, waking } from './ledger.js';
 import { REFUSAL_WORDS, deepLinkOf, launchWhy } from './deeplink.js';
+import { currentRoute } from './route.js';
 
 // The tower's own limit (MAX_TEXT in src/store/desk.js). The memo and pool fields never hold more than a save can carry.
 // The composer may: no path into it cuts words (a seed, a save that came back, the human's own paste), and it says by
@@ -42,6 +43,64 @@ const drafts = new Map();
 export function useDraft(key, initial) {
   const [value, setValue] = useState(() => (drafts.has(key) ? drafts.get(key) : initial));
   return [value, (next) => { if (next === initial) drafts.delete(key); else drafts.set(key, next); setValue(next); }];
+}
+
+/**
+ * What was typed on this page and not sent, out of those drafts: a directive, with what its field held before the item
+ * being edited; a memo as it was not saved yet, and the words a save could not keep (memoFields `left`); a north star whose
+ * editor is open; a direction (`part`, `scope`: the account and the scope pilot.js keys it by); the pool's new draft and
+ * the one being edited. Words that are still those the tower has are not among them. `id`: the session it was typed for.
+ * @returns {{kind:'directive'|'memo'|'north'|'direction'|'pool', text:string, id?:string, part?:string, scope?:string}[]}
+ */
+function unsent() {
+  const out = [];
+  const add = (kind, text, had, of = {}) => { if (typeof text === 'string' && text.trim() && text !== had) out.push({ kind, text, ...of }); };
+  for (const [key, value] of drafts) {
+    const cut = key.lastIndexOf('/');
+    const id = key.slice(0, cut);
+    const what = key.slice(cut + 1);
+    if (key.startsWith('ap-dir/')) {
+      const [, part, scope] = /^ap-dir\/([^/]+)\/(.*)$/s.exec(key);
+      add('direction', value, null, { part, scope });
+    } else if (what === 'compose.text') add('directive', value, drafts.get(`${id}/compose.editing`)?.from, { id });
+    else if (what === 'compose.editing') add('directive', value?.stash?.text, null, { id });
+    else if (what === 'memo.text') add('memo', value, memoFields.get(id)?.slot.saved, { id });
+    else if (key === 'pool.text') add('pool', value, null);
+    else if (key === 'pool.editing') add('pool', value.text, value.from);
+    else if (what === 'north.text' && drafts.get(`${id}/north.open`)) add('north', value, drafts.get(`${id}/north.from`), { id });
+  }
+  for (const [id, field] of memoFields) add('memo', field.left, null, { id });
+  return out;
+}
+
+/** One text of the locked page: whose it is, its words to read, and the button that copies them. */
+function UnsentText({ label, text }) {
+  const [done, setDone] = useState(null);
+  const copy = async () => { try { await navigator.clipboard.writeText(text); setDone('copied'); } catch { setDone('failed'); } };
+  const said = legibleText(label);
+  return html`<div class="unsent-one">
+    <p class="memo-label" translate=${false}><b>${marked(label)}</b></p>
+    <textarea class="memo-field" rows="3" readOnly aria-label=${said} value=${text}></textarea>
+    <div class="row"><button class="btn is-small" aria-label=${`${t('nt.pool.copy')} ${said}`} onClick=${copy}>${t('nt.pool.copy')}</button>
+      ${done === 'copied' && html`<span class="muted" role="status">${t('nt.pool.copied')}</span>`}${done === 'failed' && html`<span class="form-error" role="alert">${t('nt.copy.failed')}</span>`}</div>
+  </div>`;
+}
+
+/**
+ * On the locked page (main.js): what was typed here and not sent, each text with its kind and the name of the session it
+ * was for, to be copied before a new link starts the page over — the page keeps it in its memory alone. Nothing where
+ * nothing was typed.
+ * @param {{sessions:object[], scopeOf:(part:string, scope:string) => string}} props sessions: the board's rows as last read,
+ *   for the names · scopeOf: a direction's scope in words (pilot.js scopeWords)
+ */
+export function UnsentTexts({ sessions, scopeOf }) {
+  const texts = unsent();
+  if (!texts.length) return null;
+  const kinds = { directive: t('nt.unsent.directive'), memo: t('nt.unsent.memo'), north: t('deck.north'), direction: t('ap.dir.fold'), pool: t('pool.label') };
+  const nameOf = (x) => { const s = sessions.find((row) => row.id === x.id); return s ? sessionName(s) : x.id.slice(0, 8); };
+  const labelOf = (x) => [kinds[x.kind], x.kind === 'direction' ? scopeOf(x.part, x.scope) : x.id ? nameOf(x) : null].filter(Boolean).join(' · ');
+  return html`<section class="unsent"><h3>${t('nt.unsent.h')}</h3><p>${t('nt.unsent.p')}</p>
+    ${texts.map((x, i) => html`<${UnsentText} key=${i} label=${labelOf(x)} text=${x.text} />`)}</section>`;
 }
 
 /**
@@ -701,7 +760,8 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnE
   </section>`;
 }
 
-// What each session's memo field writes to, for as long as the page lives (memory only): {text, slot, saving, waiting,
+// What each session's memo field writes to, for as long as the page lives (memory only): {text, slot (`saved`: the words
+// of it the tower has), saving, waiting,
 // ui: the card on screen, left: words a save could not keep because their memo was deleted elsewhere}. A card is drawn
 // anew for every session opened, and a save still out when the human looked at another session must find, when it
 // comes back, the field it was typed in — not make a second memo from the next words.
@@ -758,6 +818,7 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
       const at = slot.bound;
       const m = at ? await api.editMemo(d.id, at.id, { text: body, rev: at.rev }) : await api.memo(d.id, body);
       slot.bound = { id: m.id, rev: m.rev };
+      slot.saved = body;
       if (here()) { l.ui.setBound(slot.bound); l.ui.setState(l.text === body ? 'saved' : 'typing'); l.ui.setError(''); }
     } catch (e) {
       // Deleted here meanwhile (drop): its words go with it, and there is nothing to say. Deleted elsewhere (404, another
@@ -766,7 +827,7 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
       // saved, and offers the same.
       if (slot.dropped) return l.ui.load();
       if (e.status === 404 && slot.bound) {
-        slot.bound = null;
+        slot.bound = null; slot.saved = null;
         if (here()) { slot.gone = true; l.ui.setBound(null); l.ui.setState('gone'); } else { l.left = body; l.ui.redraw(); }
       } else if (!here()) l.ui.setError(t('nt.memo.left', { why: explain(e) }));
       else if (e.code === 'stale') l.ui.setState('stale');
@@ -800,7 +861,7 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
   /** The field writes to another memo (or a new one: null) from now on, holding `words`. What waited for its moment is saved first, to the memo it was typed for. */
   const bindTo = (b, words, now) => {
     if (timer.current) save();
-    live.current.slot = { bound: b }; setBound(b);
+    live.current.slot = { bound: b, saved: words }; setBound(b);
     live.current.text = words; setText(words); setState(now); setError('');
   };
   // The field's memo was deleted elsewhere and the field holds words saved nowhere: nothing replaces them in the field
@@ -809,7 +870,7 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
   const fresh = (memos ?? []).find((m) => m.id === bound?.id) ?? null;
   // The same memo at its changed revision: the field stays where it is.
   const mine = () => { const f = fresh; if (!f) return; const b = { id: f.id, rev: f.rev }; live.current.slot.bound = b; setBound(b); setState('typing'); save(); };
-  const theirs = () => { const f = fresh; if (!f) return; const b = { id: f.id, rev: f.rev }; live.current.slot.bound = b; setBound(b); live.current.text = f.text; setText(f.text); setState('saved'); };
+  const theirs = () => { const f = fresh; if (!f) return; const b = { id: f.id, rev: f.rev }; live.current.slot.bound = b; live.current.slot.saved = f.text; setBound(b); live.current.text = f.text; setText(f.text); setState('saved'); };
   const begin = () => { if (held) return; bindTo(null, '', 'idle'); field.current?.focus(); };
   // The field's memo was deleted elsewhere: what it holds becomes a memo of its own, on the human's click — or, on the
   // human's click too, it is let go and the field is a new memo.
@@ -824,7 +885,7 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
     bindTo({ id: m.id, rev: m.rev }, m.text, 'saved');
     field.current?.focus();
   };
-  const act = async (work) => { setError(''); try { await work(); } catch (e) { setError(explain(e)); } finally { load(); } };
+  const act = async (work, why = explain) => { setError(''); try { await work(); } catch (e) { setError(why(e)); } finally { load(); } };
   // Deleting the memo the field writes to: what waited to be saved to it is let go with it.
   const drop = (m) => act(async () => {
     const slot = live.current.slot;
@@ -834,7 +895,7 @@ export function NotesCard({ d, now, offline, opener, news = null }) {
     if (mineToo && live.current.slot === slot) bindTo(null, '', 'idle');
   });
   const confirm = (m) => act(() => api.editMemo(d.id, m.id, { rev: m.rev }));
-  const toPool = (m) => act(() => api.poolAdd(m.text.slice(0, DIRECTIVE_MAX), { origin: 'memo' }));
+  const toPool = (m) => act(() => api.poolAdd(m.text.slice(0, DIRECTIVE_MAX), { origin: 'memo' }), poolRefusal);
   const list = (memos ?? []).slice(-MEMOS_SHOWN);
   const words = { typing: t('nt.memo.typing'), saving: t('nt.memo.saving'), saved: t('nt.memo.saved'), failed: t('nt.memo.failed', { why: error }), stale: t('nt.memo.stale'), gone: t('nt.memo.gone') };
   const alarm = shown === 'failed' || shown === 'stale' || shown === 'gone';
@@ -877,6 +938,12 @@ function PoolText({ p }) {
 const poolOf = (r) => (Array.isArray(r) ? r : Array.isArray(r?.pool) ? r.pool : []);
 
 /**
+ * Why a write of the pool failed. One that got no answer may have gone through: a second press would make a second draft, or
+ * give a session a snippet twice, so the words say where to look first.
+ */
+export const poolRefusal = (e) => (e?.status === 0 ? t('nt.pool.unanswered') : explain(e));
+
+/**
  * The prompt pool in the rail, for this session: read only when asked for (the deck's reads stay what they are), then
  * again when the stream says the pool changed. A snippet goes into the composer in one click; any draft goes to this
  * session at the delivery time chosen.
@@ -886,13 +953,14 @@ export function PoolCard({ d, offline, news = 0 }) {
   const [items, setItems] = useState(null);       // null: not asked for
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const load = () => api.pool().then((r) => { setItems(poolOf(r)); }, (e) => { setItems((x) => x ?? []); setError(explain(e)); });
+  // (A pool that could not be read does not take the place of why the write before it failed.)
+  const load = () => api.pool().then((r) => { setItems(poolOf(r)); }, (e) => { setItems((x) => x ?? []); setError((x) => x || explain(e)); });
   useEffect(() => { if (items !== null) load(); }, [news]);
   if (isSnapshot || !d) return null;
   if (items === null) return html`<div class="pool-card"><button class="linkish pool-open" disabled=${offline} onClick=${load}>${t('nt.pool.open')}</button></div>`;
   const assign = async (p, when) => {
     setBusy(true); setError('');
-    try { await api.poolAssign(p.id, d.id, when, p.rev); } catch (e) { setError(explain(e)); } finally { setBusy(false); load(); }
+    try { await api.poolAssign(p.id, d.id, when, p.rev); } catch (e) { setError(poolRefusal(e)); } finally { setBusy(false); load(); }
   };
   return html`<div class="pool-card">
     <p class="memo-label"><b>${t('pool.label')}</b></p>
@@ -914,6 +982,16 @@ const sessionName = (s) => nameText(s) || s.id.slice(0, 8);
 /** A sentence of the interface with a session's name in it, the name drawn with its marks (`{who}` in the template). */
 const naming = (key, who) => t(key).split('{who}').flatMap((piece, i) => (i ? [html`<span translate=${false}>${marked(who)}</span>`, piece] : [piece]));
 
+// The pool's board on screen, to be drawn again when something of it in the drafts changes: there is one at a time, and it
+// may not be the one a save was sent from (the human looked at a session meanwhile).
+let drawPool = null;
+/** Keeps something the human has on the pool's board among the drafts (nothing: it goes); `next` may be made from what is kept. */
+function keepPool(key, next) {
+  const value = typeof next === 'function' ? next(drafts.get(key) ?? null) : next;
+  if (value) drafts.set(key, value); else drafts.delete(key);
+  drawPool?.();
+}
+
 /**
  * The prompt pool on the briefing: drafts for any session. A draft is added (a snippet stays in the pool when used),
  * changed, deleted, and given to a session at the delivery time chosen — never sent by itself.
@@ -921,28 +999,60 @@ const naming = (key, who) => t(key).split('{who}').flatMap((piece, i) => (i ? [h
  */
 export function PoolBoard({ sessions, offline, news = 0 }) {
   const [items, setItems] = useState(null);
-  const [text, setText] = useState('');
-  const [snippet, setSnippet] = useState(false);
-  const [error, setError] = useState('');
+  // What the human is writing is kept while the briefing is away, and read as the board is drawn (keepPool).
+  const [, redraw] = useState(0);
+  useLayoutEffect(() => {
+    const draw = () => redraw((n) => n + 1);
+    drawPool = draw;
+    return () => {
+      if (drawPool === draw) drawPool = null;
+      // A refusal said on this board was read here: it stays as long as the briefing does (another language draws the
+      // board anew). One that comes while the human is away is kept for their return.
+      if (currentRoute().view !== 'home') drafts.delete('pool.refused');
+    };
+  }, []);
+  const text = drafts.get('pool.text') ?? '';
+  const setText = (next) => keepPool('pool.text', next);
+  const snippet = drafts.get('pool.snippet') === true;
+  const setSnippet = (next) => keepPool('pool.snippet', next);
+  // A write of this board's on its way, and what refused the last one: kept as the words are, so that the human who looked
+  // at a session meanwhile does not send the same words twice, and is told.
+  // (The draft's id while it is one's edit that is being saved, and true for any other.)
+  const busy = !!drafts.get('pool.busy');
+  const setBusy = (next) => keepPool('pool.busy', next);
+  const refused = drafts.get('pool.refused') ?? null;
+  const setRefused = (next) => keepPool('pool.refused', next);
+  const [failed, setError] = useState('');       // the pool could not be read, or words not copied
+  // (A write that got no answer is said before a pool that could not be read: it holds what to look at before another press.)
+  const why = refused ? poolRefusal(refused) : '';
+  const error = refused?.status === 0 ? why : failed || why;
   const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
   const [to, setTo] = useState({});              // draft id → session id
   const [when, setWhen] = useState({});          // draft id → delivery time
   // The draft being edited: {id, text, rev: the revision the human started from, from: its words then, origin and snippet:
-  // the draft's own, stale: a change made elsewhere refused the save, copied: its words were copied after it was gone}.
-  const [editing, setEditing] = useState(null);
+  // the draft's own, stale: a change made elsewhere refused the save, unsure: what its save was last refused with, once one
+  // got no answer and may have gone in, copied: its words were copied after it was gone}.
+  const editing = drafts.get('pool.editing') ?? null;
+  const setEditing = (next) => keepPool('pool.editing', next);
   const startEdit = (p) => setEditing({ id: p.id, text: p.text, rev: p.rev, from: p.text, origin: p.origin, snippet: p.snippet === true });
-  const typed = useRef('');
-  typed.current = text;
-  const load = () => api.pool().then((r) => setItems(poolOf(r)), (e) => { setItems((x) => x ?? []); setError(explain(e)); });
+  // An edit whose save may have gone in did so when the draft, changed since the edit started, holds the words in the field:
+  // it closes, and what the save was refused with goes.
+  const wentIn = (list) => {
+    const e = drafts.get('pool.editing');
+    if (!e?.unsure || !list.some((p) => p.id === e.id && p.rev > e.rev && p.text === e.text)) return;
+    setRefused((x) => (x === e.unsure ? null : x));
+    setEditing(null);
+  };
+  const load = () => api.pool().then((r) => { setItems(poolOf(r)); wentIn(poolOf(r)); }, (e) => { setItems((x) => x ?? []); setError(explain(e)); });
   useEffect(() => { if (!isSnapshot) load(); }, [news]);
   if (isSnapshot) return null;
+  const begin = (what = true) => { setBusy(what); setRefused(null); setError(''); setNote(''); };
   const run = async (work, said = '') => {
-    setBusy(true); setError(''); setNote('');
-    try { await work(); if (said) setNote(said); return true; } catch (e) { setError(explain(e)); return false; } finally { setBusy(false); load(); }
+    begin();
+    try { await work(); if (said) setNote(said); return true; } catch (e) { setRefused(e); return false; } finally { setBusy(false); load(); }
   };
   // Typed on while it was being added: the new words stay in the field, and so does the snippet box.
-  const add = async () => { const sent = text; if (await run(() => api.poolAdd(sent, { snippet })) && typed.current === sent) { setText(''); setSnippet(false); } };
+  const add = async () => { const sent = text; if (await run(() => api.poolAdd(sent, { snippet })) && (drafts.get('pool.text') ?? '') === sent) { setText(''); setSnippet(false); } };
   // A draft being edited is not given to a session: the desk would send its stored words, not the ones in the field.
   const assign = (p) => {
     const sid = poolChoice(to[p.id], folders).session;
@@ -951,13 +1061,19 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
     run(() => api.poolAssign(p.id, sid, when[p.id] ?? 'now', p.rev), naming('nt.pool.sent', sessionName(s)));
   };
   // A change is saved at the revision the human started from: one made elsewhere meanwhile refuses it (`stale`), the
-  // words stay in the field, and the changed draft is shown beside them — keep mine (at its revision) or take it.
+  // words stay in the field, and the changed draft is shown beside them — keep mine (at its revision) or take it. The
+  // answer closes the edit it was sent from, not another draft's opened since; one typed on since goes on from what was
+  // saved. Given up while its save is out, the draft is not opened again until the answer: its words on the board are the
+  // ones from before the save.
   const saveEdit = async (rev) => {
     const e = editing;
-    setBusy(true); setError(''); setNote('');
-    try { await api.poolEdit(e.id, { text: e.text, rev }); setEditing(null); } catch (err) {
-      setError(explain(err));
-      if (err.code === 'stale') setEditing((x) => (x && x.id === e.id ? { ...x, stale: true } : x));
+    begin(e.id);
+    try {
+      const now = await api.poolEdit(e.id, { text: e.text, rev });
+      setEditing((x) => (x === e ? null : x && x.id === e.id && x.rev === e.rev && Number.isInteger(now?.rev) ? { ...x, rev: now.rev, from: e.text, stale: false } : x));
+    } catch (err) {
+      setRefused(err);
+      setEditing((x) => (x && x.id === e.id ? { ...x, stale: x.stale || err.code === 'stale', unsure: err.status === 0 || x.unsure ? err : null } : x));
     } finally { setBusy(false); load(); }
   };
   // Snippet or not. On the draft being edited, the human's own toggle does not make their save stale: when it was made at
@@ -980,7 +1096,7 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   };
   const copyGone = async () => {
     const e = editing;
-    setError('');
+    setError(''); setRefused(null);
     try { await navigator.clipboard.writeText(e.text); setEditing((x) => (x === e ? { ...x, copied: true } : x)); } catch { setError(t('nt.copy.failed')); }
   };
   // A new session in a folder of the fleet's, through a deep link with the draft filled in (D89, design-truth §8.4): offered
@@ -1045,7 +1161,7 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
         </select>
         ${folderOf(p) !== null && editing?.id !== p.id ? launchFor(p, folderOf(p))
           : html`<button class="btn is-small pool-assign" disabled=${busy || offline || !poolChoice(to[p.id], folders).session || editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onClick=${() => assign(p)}>${t('pool.assign')}</button>`}
-        ${editing?.id !== p.id && html`<button class="linkish" data-act="edit" disabled=${busy || offline} onClick=${() => startEdit(p)}>${t('act.edit')}</button>`}
+        ${editing?.id !== p.id && html`<button class="linkish" data-act="edit" disabled=${offline || drafts.get('pool.busy') === p.id} title=${drafts.get('pool.busy') === p.id ? t('nt.memo.saving') : undefined} onClick=${() => startEdit(p)}>${t('act.edit')}</button>`}
         <button class="linkish" data-act="snippet" disabled=${busy || offline} onClick=${() => toggle(p)}>${p.snippet ? `− ${t('nt.pool.snippetMark')}` : `+ ${t('nt.pool.snippetMark')}`}</button>
         <button class="linkish" data-act="drop" disabled=${busy || offline || editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onClick=${() => run(() => api.poolDrop(p.id, p.rev))}>${t('nt.pool.drop')}</button>
       </span></li>`)}</ul>`}

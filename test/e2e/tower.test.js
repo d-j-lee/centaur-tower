@@ -176,6 +176,45 @@ test('a snapshot opens from disk with no server, no network and no script blocke
   await context.close();
 });
 
+test('a snapshot leaves the scroll place of a reload to the browser, which the tower\'s page takes from it', async () => {
+  const file = path.join(tmpDir('centaur-snap-'), 'snapshot.html');
+  fs.writeFileSync(file, renderSnapshot(await buildSnapshot(app.index)));
+  const { page, context, problems, seen } = await open(pathToFileURL(file).href, { viewport: { width: 1280, height: 600 } });
+  await waitOrTell(page, '.strip', seen);
+  assert.equal(await page.evaluate(() => history.scrollRestoration), 'auto');
+  assert.deepEqual(problems, []);
+  await context.close();
+  const live = await open(app.url);
+  await waitOrTell(live.page, '.strip', live.seen);
+  assert.equal(await live.page.evaluate(() => history.scrollRestoration), 'manual');
+  assert.deepEqual(live.problems, []);
+  await live.context.close();
+});
+
+test('another search starts at the top of its results, by an address typed in and by Back', async () => {
+  const { page, context, problems, seen } = await open(app.url, { viewport: { width: 1280, height: 420 } });
+  await waitOrTell(page, '.strip', seen);
+  const shown = (q) => page.waitForFunction((v) => document.querySelector('.results .result') && document.querySelector('.pane-h').textContent.includes(v), q);
+  const down = () => page.evaluate(() => { window.scrollTo(0, 300); return Math.round(scrollY); });
+  // The new search is drawn first and the page goes up right after it.
+  const atTop = (what) => page.waitForFunction(() => scrollY === 0, null, { timeout: 5000 }).catch(() => assert.fail(`${what}: the page stayed down`));
+  await page.evaluate(() => { location.hash = '#/search/test'; });
+  await shown('test');
+  assert.ok(await down() > 100, 'the page is longer than the window');
+  // The heading says the new words a moment before their results come: the page is scrolled over those, not the old ones.
+  const answered = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/search' && new URL(r.url()).searchParams.get('q') === 'npm');
+  await page.evaluate(() => { location.hash = '#/search/npm'; });
+  await (await answered).finished();
+  await shown('npm');
+  await atTop('the next search');
+  assert.ok(await down() > 100, 'the page is longer than the window');
+  await page.goBack();
+  await shown('test');
+  await atTop('the one before it, by Back');
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
 test('a snapshot fragment works inside a host page that does not pass the address hash along', async () => {
   const file = path.join(tmpDir('centaur-snap-'), 'host.html');
   const fragment = renderSnapshot(await buildSnapshot(app.index), undefined, { fragment: true });

@@ -46,6 +46,11 @@ test('no control character from a transcript reaches the terminal as itself', ()
   assert.equal(safe('a\tb\r\nc'), 'a b⟨U+000D⟩⟨U+000A⟩c');
 });
 
+test('a turn the human opened with an image alone says its prompt had no text, not that it is work continued from an earlier conversation', () => {
+  for (const prompt of ['', null]) assert.match(draw({ kind: 'turn', ts: 0, turn: 3, human: true, prompt }), /▍나 {2}\(글 없는 프롬프트\)/);
+  assert.match(draw({ kind: 'turn', ts: 0, turn: 0, human: false, prompt: null, continued: true }), /▍이전 대화에서 이어진 작업/);
+});
+
 test('lines are cut by terminal cells, so Korean text does not wrap', () => {
   assert.equal(cells('한글ab'), 6);
   assert.equal(fit('한글한글', 5), '한글…');

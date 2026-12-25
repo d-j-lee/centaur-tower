@@ -12,6 +12,7 @@ import { writeIntake } from '../../src/store/intake.js';
 import { intakeOf } from '../../src/core/intake.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { bodyOf, launchBrowser, passOn } from './browser.js';
+import { clockTo, holdClock, passUntil, withClock } from './clock.js';
 
 const MIN = 60_000;
 /** The id of the n-th demo session (see src/demo/scenarios.js). */
@@ -147,29 +148,7 @@ const setShown = (page, shown) => page.evaluate((state) => {
   return performance.now();
 }, shown ? 'visible' : 'hidden');
 
-// ── the page's clock in the test's hands ─────────────────────────────────────────────────────────
-// Allow and Deny go by the page's clock: performance.now() and a timer (web/js/approvals.js). Playwright
-// can replace both in the page. The tests of a card's first moment have it do so and hold the clock:
-// time passes there only when the test says so, and by as much as it says.
-
-/** For open()'s `prepare`: the page gets a clock that can be held. Until it is held it runs as any clock does. */
-const withClock = (page) => page.clock.install();
-/** Stops the page's clock, a little ahead of where it was. From here on it moves only when the test moves it. */
-const holdClock = async (page) => page.clock.pauseAt(await page.evaluate(() => Date.now()) + 10_000);
-/**
- * Lets the page's time pass, `step` ms at a time, until `check` gives something there, and returns that.
- * (News from the tower reaches the screen through the page's timers: with the clock held, nothing new would be drawn.)
- */
-async function passUntil(page, what, check, arg, step = 50) {
-  const end = Date.now() + 15_000;
-  for (;;) {
-    const got = await page.evaluate(check, arg);
-    if (got !== null) return got;
-    if (Date.now() > end) assert.fail(`timed out waiting until ${what}`);
-    await page.clock.runFor(step);
-    await new Promise((r) => setTimeout(r, 10));
-  }
-}
+// ── a card's first moment, by the page's clock (clock.js) ────────────────────────────────────────
 /** Lets time pass until the card of this request is on screen, and returns when it was drawn, by the page's clock. */
 const cardDrawn = (page, id) => passUntil(page, 'the card is on screen', (i) => { const b = window.__band; return i in b.on && !(i in b.off) ? b.on[i] : null; }, id);
 /**
@@ -184,8 +163,6 @@ const wholeOnCard = (page, id) => passUntil(page, 'the whole command is on the c
 }, id, 1);
 /** Lets time pass until the card of this request is gone, and returns when it went. */
 const cardGone = (page, id) => passUntil(page, 'the card is gone', (i) => window.__band.off[i] ?? null, id);
-/** Moves the page's clock to exactly `ms` after `mark`, a time on that clock. */
-const clockTo = async (page, mark, ms) => page.clock.runFor(mark + ms - await page.evaluate(() => performance.now()));
 
 // ── H1: a decision control never acts on a click or a key the human aimed at something else ─────
 

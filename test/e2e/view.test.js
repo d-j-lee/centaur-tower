@@ -286,6 +286,27 @@ test('the head stays one line and the view button is the ◑ alone at every widt
   assert.deepEqual(wrong, []);
 });
 
+test('the view\'s popover is inside the window, under its button and by the head, at every width a phone or a narrow window has, in Korean and English', async (t) => {
+  const app = await start(t);
+  const wrong = [];
+  for (const locale of ['ko-KR', 'en-US']) {
+    const { page, seen } = await open(t, app, { width: 320, height: 844, locale });
+    await page.click('.top .view-btn');
+    await page.waitForSelector('.view-menu');
+    for (const width of [320, 360, 390, 430, 480, 560, 561, 640, 768, 980]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.waitForFunction((w) => innerWidth === w, width);
+      const at = await page.evaluate(() => {
+        const [m, b, head] = ['.view-menu', '.view-btn', '.top'].map((s) => document.querySelector(s).getBoundingClientRect());
+        return { left: Math.round(m.left), right: Math.round(m.right), top: Math.round(m.top), under: Math.round(b.bottom), head: Math.round(head.bottom), W: document.documentElement.clientWidth };
+      });
+      if (at.left < 0 || at.right > at.W || at.top < at.under || at.top > at.head + 10) wrong.push(`${locale} ${width}: ${JSON.stringify(at)}`);
+    }
+    assert.deepEqual(seen.problems, []);
+  }
+  assert.deepEqual(wrong, []);
+});
+
 test('the key sheet (?) reads the screen first, then the keys, and says where the view is changed; it explains a strip\'s face only where faces are drawn', async (t) => {
   const app = await start(t);
   for (const faces of [null, '0']) {

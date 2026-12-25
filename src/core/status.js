@@ -156,6 +156,9 @@ export function inferStatus(s, ctx) {
   const quota = stop && !processGone && q && QUOTA_KINDS.has(q.kind) && finite(q.ts) && q.ts >= (stop.t ?? lastActivity) ? q : null;
   const auto = !!stop && ctx.autoContinue === true && !processGone && s.headless !== true && s.entrypoint !== 'remote'
     && finite(stop.resetsAt) && stop.resetsAt - (stop.t ?? lastActivity) <= AUTO_WAIT_MS && quota?.kind !== 'disabled';
+  // No turn at all: no record, or only ones that open none (a slash command of Claude Code's own, a compaction, the
+  // harness's). A transcript that starts midway holds the turn it starts in.
+  const unasked = !s.lastTs || s.last.kind === null;
   // The open tail of a turn Claude Code's Interrupt hook reported interrupted after the transcript's last record (D86).
   const tailOpen = tailOpenOf(s);
   const cut = reportedCut(s, ctx);
@@ -223,7 +226,7 @@ export function inferStatus(s, ctx) {
     if (reg.status === 'busy') return delegating ? { ...out('working', 'busy', seen), delegating: true } : out('working', 'busy', seen);
     if (reg.status === 'idle') {
       if (ctx.backgroundRunning > 0) return out('working', 'background', 'inferred');
-      return s.lastTs ? afterTurn(seen) : out('idle', 'empty', seen);
+      return unasked ? out('idle', 'empty', seen) : afterTurn(seen);
     }
   }
   if (!processGone && elicit) {
@@ -249,7 +252,7 @@ export function inferStatus(s, ctx) {
     if (s.pending.size > 0 && age < TIMING.blockedMs) return out('needs_you', 'maybe_blocked', 'inferred');
     return out('idle', 'abandoned', 'inferred');
   }
-  if (!s.lastTs) return out('idle', 'empty', basis);
+  if (unasked) return out('idle', 'empty', basis);
   if (!processGone && ctx.backgroundRunning > 0) return out('working', 'background', 'inferred');
   const reviewed = (ctx.seenTs ?? 0) >= s.lastTs;
   if (processGone && reviewed) return out('idle', 'reviewed', 'observed');

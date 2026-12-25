@@ -133,14 +133,15 @@ async function rig({ model, cols, rows = 30, names = NAMES, policy = null, seed 
 
 /**
  * No row of the screen being shown reaches the last column, by the terminal's own measure — except a line printed at a
- * wider window that the terminal rewrapped (its next row continues it): that is the terminal's reflow, not a row drawn.
+ * wider window that the terminal rewrapped (its next row continues it, or it is such a line's last piece): that is the
+ * terminal's reflow, not a row drawn.
  */
 function lastColumn(term) {
   const b = term.buffer.active;
   const out = [];
   for (let y = 0; y < term.rows; y += 1) {
     const line = b.getLine(b.viewportY + y);
-    if (b.getLine(b.viewportY + y + 1)?.isWrapped) continue;
+    if (b.getLine(b.viewportY + y + 1)?.isWrapped || line?.isWrapped) continue;
     if (line && (line.getCell(term.cols - 1)?.getChars() ?? '') !== '') out.push(`row ${y} fills the last column: ${line.translateToString(true)}`);
   }
   return out;

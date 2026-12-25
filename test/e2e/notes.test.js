@@ -7,9 +7,13 @@
 // draft, what the session wrote in its story — are drawn with their marks wherever they show. Run with `npm run e2e`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { tmpDir } from '../helpers.js';
 import { runTower } from '../../src/cli/tower.js';
 import { FakeSession, writeTree } from '../../src/demo/fabricate.js';
+import { ko as KO, en as EN } from '../../web/js/strings/desk.js';
+import { ko as NOTES } from '../../web/js/strings/notes.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { bodyOf, launchBrowser, passOn } from './browser.js';
 
@@ -48,6 +52,12 @@ async function open(t, app, { width = 1440, height = 900, hash = '', ignore = nu
 
 const hook = (app, body) => fetch(`${app.base}/hook/context`, { method: 'POST', headers: { 'x-centaur-hook': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
 const api = (app, method, path, body) => fetch(`${app.base}${path}`, { method, headers: { 'x-centaur-token': app.token, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }).then((r) => r.json());
+
+/**
+ * The words on the clipboard. The page writes them with \n; on Windows the clipboard gives them back with \r\n (the
+ * windows-latest runner did): the same words, in that system's line ends.
+ */
+const copied = async (page) => (await page.evaluate(() => navigator.clipboard.readText())).replaceAll('\r\n', '\n');
 
 async function composer(page, id) {
   await page.evaluate((h) => { location.hash = h; }, `#/s/${id}`);
@@ -243,7 +253,7 @@ test('an item moves between delivery times, is edited in the one field, copied (
 
   await page.click(`${li} button[data-act="copy"]`);
   await page.waitForSelector(`${li}[data-status="copied"]`);
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '로그 수준을 warn으로 낮춰줘');
+  assert.equal(await copied(page), '로그 수준을 warn으로 낮춰줘');
 
   await page.click(`${li} button[data-act="cancel"]`);
   await page.waitForFunction(() => !document.querySelector('.compose li[data-status="copied"]'));
@@ -269,17 +279,33 @@ test('a turn-end item held because the turn ended on a question says so, and can
   assert.deepEqual(seen.problems, []);
 });
 
-test('after a restart, what waited comes back as drafts read from disk, and only a click queues one again', async (t) => {
+test('after a restart, what waited comes back as drafts read from disk, and only a click queues one again; the briefing says what waits and which sessions it is of, until it is put back', async (t) => {
   const root = tmpDir('centaur-claude-');
   const home = tmpDir('centaur-home-');
   const s = working(5, '/work/restart');
-  const first = await tower(t, [s], { root, home, keep: true });
+  // The policy puts pins into sessions: only then does a pin wait to go in.
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ northStar: { onCompact: true } }));
+  const pinned = working(6, '/work/pinned');
+  const first = await tower(t, [s, pinned], { root, home, keep: true });
+  await api(first.app, 'PUT', `/api/sessions/${pinned.id}/northstar`, { text: '결제만 고친다' });
   await api(first.app, 'POST', `/api/sessions/${s.id}/directives`, { text: '첫 번째: 지금', when: 'now' });
   await api(first.app, 'POST', `/api/sessions/${s.id}/directives`, { text: '두 번째: 턴 끝', when: 'turnEnd' });
   await first.app.stop();
 
-  const { app } = await tower(t, [s], { root, home });
+  const { app } = await tower(t, [s, pinned], { root, home });
   const { page, seen } = await open(t, app);
+  const out = () => page.evaluate(() => [...document.querySelectorAll('.brief-out p')].map((p) => [p.textContent.replace(/\s+/g, ' ').trim(), [...p.querySelectorAll('a')].map((a) => a.getAttribute('href'))]));
+  await page.waitForSelector('.brief-out');
+  assert.deepEqual(await out(), [
+    ['재시작 뒤로 지시 2개가 세션에 가지 않고 기다립니다. 다시 넣을 세션: restart', [`#/s/${s.id}`]],
+    ['재시작 뒤로, 고정한 북극성 1개가 세션에 들어가지 않고 기다립니다. 확인할 세션: pinned', [`#/s/${pinned.id}`]],
+  ]);
+  // Nothing waits in the queue, and the briefing is not calm for that: no words of an empty page, no face at rest.
+  const calm = () => page.evaluate(() => [document.querySelector('.brief .brief-sub')?.textContent ?? null, !!document.querySelector('.brief .tool-face')]);
+  assert.equal(await page.locator('.brief .queue-item').count(), 0);
+  assert.deepEqual(await calm(), [null, false]);
+  await page.locator('.brief-out a').first().click();
+  await page.waitForSelector('.deck h1');
   await composer(page, s.id);
   await page.waitForFunction(() => document.querySelectorAll('.compose li[data-status="draft"]').length === 2);
   const text = await page.locator('.compose').innerText();
@@ -292,6 +318,145 @@ test('after a restart, what waited comes back as drafts read from disk, and only
   await page.click(`.compose li[data-item="${second.id}"] button[data-act="requeue"]`);
   await page.waitForSelector(`.compose li[data-item="${second.id}"][data-status="pending"]`);
   assert.deepEqual(app.desk.listDirectives(s.id).map((d) => [d.when, d.status]), [['now', 'draft'], ['turnEnd', 'pending']]);
+
+  // Put back, cancelled or confirmed, each leaves the briefing's line, and the line goes with the last of them.
+  await page.evaluate(() => { location.hash = '#/'; });
+  await page.waitForFunction(() => /지시 1개가/.test(document.querySelector('.brief-out')?.textContent ?? ''));
+  const left = app.desk.listDirectives(s.id).find((d) => d.when === 'now');
+  await api(app, 'DELETE', `/api/sessions/${s.id}/directives/${left.id}?rev=${left.rev}`);
+  await page.waitForFunction(() => document.querySelectorAll('.brief-out p').length === 1 && /북극성 1개/.test(document.querySelector('.brief-out').textContent));
+  await api(app, 'POST', `/api/sessions/${pinned.id}/northstar/confirm`, { confirmed: true });
+  await page.waitForFunction(() => !document.querySelector('.brief-out'));
+  await page.waitForSelector('.brief .tool-face');
+  assert.deepEqual(await calm(), ['주의가 필요한 일이 생기면 여기에 올라옵니다.', true], 'with the last of them gone, it is calm');
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the tower started anew locks the page: under the way to a new link stands what was typed and not sent, each text with its kind and its session\'s name and a button that copies it; nothing else of the board, and nothing stored', { timeout: 60_000 }, async (t) => {
+  const [a, b, c] = [working(1, '/work/typed'), working(2, '/work/kept'), working(3, '/work/quiet')];
+  const home = tmpDir('centaur-home-');
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ pilot: { enabled: true } }));
+  const { app, root } = await tower(t, [a, b, c], { home, keep: true });
+  let stopped = false;
+  t.after(() => (stopped ? null : app.stop()));
+  const { page, context, seen } = await open(t, app, { ignore: /ERR_|status of 40[14]/ });
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: app.base });
+  const at = (id) => page.evaluate((h) => { location.hash = h; }, `#/s/${id}`);
+  // On the briefing: a direction in its editor and a draft for the pool.
+  await page.click('.ap-dir-line');
+  await page.click('.ap-dir-scope[data-scope="all"] .ap-dir-act');
+  await page.fill('.ap-dir-edit textarea', '이번 주는 결제만.');
+  await page.fill('.pool-board .pool-field', '풀에 넣으려던 글');
+  // On a session: a memo that is saved, so it is the tower's.
+  await at(b.id);
+  await page.waitForSelector('.deck h1');
+  await page.keyboard.press('m');
+  await page.waitForSelector('.card-notes .memo-field');
+  await page.fill('.card-notes .memo-field', '이미 저장된 메모');
+  await page.waitForSelector('.memo-state[data-state="saved"]');
+  // On another: a directive, a north star being written, and, once the tower is gone, a memo that cannot be saved.
+  await composer(page, a.id);
+  await page.fill('.compose textarea', '보내지 않은 지시\n둘째 줄');
+  await page.click('.north .linkish:has-text("고치기")');
+  await page.fill('.north textarea', '쓰던 북극성');
+  if (!await page.locator('.card-notes .memo-field').count()) await page.keyboard.press('m');
+  await page.waitForSelector('.card-notes .memo-field');
+  await app.stop();
+  stopped = true;
+  await page.waitForSelector('.banner.is-offline');
+  assert.match(await page.locator('.banner.is-offline').innerText(), /새 링크가 필요합니다/);
+  await page.fill('.card-notes .memo-field', '저장하지 못한 메모');
+  await page.waitForSelector('.memo-state[data-state="failed"]');
+
+  const again = await runTower({ root: [root], home, port: Number(new URL(app.base).port), quiet: true });
+  t.after(() => again.stop());
+  await page.waitForSelector('.locked', { timeout: 30_000 });
+  const shown = await page.locator('.locked .unsent-one').evaluateAll((els) => els.map((el) => {
+    const f = el.querySelector('textarea');
+    return [el.querySelector('.memo-label').innerText, f.value, f.readOnly, f.getAttribute('aria-label')];
+  }));
+  const want = [['방향 · 전체', '이번 주는 결제만.'], ['프롬프트 풀', '풀에 넣으려던 글'], ['지시 · typed', '보내지 않은 지시\n둘째 줄'], ['북극성 · typed', '쓰던 북극성'], ['메모 · typed', '저장하지 못한 메모']];
+  assert.deepEqual([...shown].sort(), want.map(([label, text]) => [label, text, true, label]).sort());
+  const directive = page.locator('.locked .unsent-one', { hasText: '지시 · typed' });
+  await directive.getByRole('button', { name: '복사 지시 · typed' }).click();
+  await directive.locator('[role="status"]').waitFor();
+  assert.equal(await copied(page), '보내지 않은 지시\n둘째 줄');
+  // Nothing else of the board: no other session's name, not the memo that was saved, no strip.
+  const all = await page.locator('body').evaluate((el) => el.innerText + [...el.querySelectorAll('textarea')].map((f) => f.value).join('\n'));
+  for (const other of ['quiet', 'kept', '이미 저장된 메모', '결제 모듈']) assert.ok(!all.includes(other), `${other} on the locked page: ${all}`);
+  assert.equal(await page.locator('.strip').count(), 0);
+  // Kept in the page's memory alone.
+  const stored = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]));
+  for (const [, text] of want) assert.ok(!stored.includes(text.split('\n')[0]), stored);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the locked page and what was being changed: an item\'s words as they were changed, with what the field held before, and a memo\'s whose memo was deleted elsewhere; none opened and left as it was', { timeout: 60_000 }, async (t) => {
+  const [edits, opened, taken, gone, back] = [[1, 'edits'], [2, 'opened'], [3, 'taken'], [4, 'gone'], [5, 'back']].map(([n, name]) => working(n, `/work/${name}`));
+  const { app } = await tower(t, [edits, opened, taken, gone, back]);
+  const [one, two] = [edits, opened].map((s) => app.desk.queueDirective(s.id, `${s.cwd}에 보낼 지시`, { when: 'hold' }));
+  const memo = Object.fromEntries([opened, taken, gone, back].map((s) => [s.id, app.desk.memo(s.id, `${s.cwd}의 메모`, { by: 'test' })]));
+  const p = app.desk.poolAdd('풀의 초안', { origin: 'typed', snippet: false, by: 'test' });
+  const { page, seen } = await open(t, app, { ignore: /status of 40[149]/ });
+  const now = (s) => app.desk.memos(s.id).find((m) => m.id === memo[s.id].id);
+  const field = '.card-notes .memo-field';
+  /** The memo card of a session, its memo in the field as "고치기" puts it there. */
+  const editMemo = async (s) => {
+    await composer(page, s.id);
+    if (!await page.locator(field).count()) await page.keyboard.press('m');
+    await page.click(`.memo-list li[data-memo="${memo[s.id].id}"] button[data-act="edit"]`);
+    await page.waitForFunction((words) => document.querySelector('.card-notes .memo-field').value === words, memo[s.id].text);
+  };
+  await page.click(`.pool-board li[data-pool="${p.id}"] button[data-act="edit"]`);
+  await page.fill('.pool-board .pool-edit', '풀의 초안을 고치던 글');
+  await composer(page, edits.id);
+  await page.fill('.compose textarea', '고치기 전에 치던 지시');
+  await page.click(`.compose li[data-item="${one.id}"] button[data-act="edit"]`);
+  await page.fill('.compose textarea', '고치던 지시');
+  // Opened and left as they were: a directive, a memo.
+  await editMemo(opened);
+  await page.click(`.compose li[data-item="${two.id}"] button[data-act="edit"]`);
+  // Changed elsewhere while it was typed in, and taken as it was changed.
+  await editMemo(taken);
+  app.desk.editMemo(taken.id, memo[taken.id].id, { text: '다른 곳에서 고친 메모', rev: now(taken).rev });
+  await page.fill(field, '밀려날 글');
+  await page.click('.card-notes button[data-act="theirs"]');
+  // Deleted elsewhere: the field had gone on to a new memo, and the card offers the words; or it had not, and holds what
+  // the memo said when it was there.
+  await editMemo(gone);
+  app.desk.dropMemo(gone.id, memo[gone.id].id, { rev: now(gone).rev });
+  await page.fill(field, '지워진 메모에 치던 글');
+  await page.click('.memo-new');
+  await page.waitForSelector('.card-notes .memo-left');
+  await editMemo(back);
+  app.desk.dropMemo(back.id, memo[back.id].id, { rev: now(back).rev });
+  await page.fill(field, '잠깐 고친 글');
+  await page.waitForSelector('.memo-state[data-state="gone"]');
+  await page.fill(field, memo[back.id].text);
+  await api(app, 'POST', '/api/rotate', {});
+  await page.waitForSelector('.locked', { timeout: 15_000 });
+  const shown = await page.locator('.locked .unsent-one').evaluateAll((els) => els.map((el) => [el.querySelector('.memo-label').innerText, el.querySelector('textarea').value]));
+  assert.deepEqual(shown.sort(), [['프롬프트 풀', '풀의 초안을 고치던 글'], ['지시 · edits', '고치던 지시'], ['지시 · edits', '고치기 전에 치던 지시'],
+    ['메모 · gone', '지워진 메모에 치던 글'], ['메모 · back', '/work/back의 메모']].sort());
+  assert.deepEqual(seen.problems, []);
+});
+
+test('the locked page of a tab that typed nothing, or let go of what it typed, shows no such field', { timeout: 60_000 }, async (t) => {
+  const s = working(1, '/work/none');
+  const { app } = await tower(t, [s]);
+  const { page, seen } = await open(t, app, { ignore: /status of 401/ });
+  await composer(page, s.id);
+  await page.fill('.compose textarea', '지운 글');
+  await page.fill('.compose textarea', '');
+  // A north star's editor given up, and one opened and left as it was.
+  await page.click('.north .linkish:has-text("고치기")');
+  await page.fill('.north textarea', '그만둔 북극성');
+  await page.click('.north .btn:has-text("취소")');
+  await page.click('.north .linkish:has-text("고치기")');
+  await page.waitForSelector('.north textarea');
+  await api(app, 'POST', '/api/rotate', {});
+  await page.waitForSelector('.locked', { timeout: 15_000 });
+  assert.equal(await page.locator('.unsent, .locked textarea').count(), 0, await page.locator('.locked').innerText());
   assert.deepEqual(seen.problems, []);
 });
 
@@ -374,6 +539,362 @@ test('a pool draft edited on the briefing while another tab changed it: the save
 
 const RLO = '‮';
 const PDF = '‬';
+
+test('what is typed on the pool\'s board — a new draft with its snippet box, and a draft being edited — is there after a look at a session, the timeline and the other language; saved, it is gone, also when the save comes back after such a look', async (t) => {
+  const s = working(8, '/work/pool-kept');
+  const { app } = await tower(t, [s]);
+  const p = app.desk.poolAdd('원래 초안', { origin: 'typed', snippet: false, by: 'test' });
+  const { page, seen } = await open(t, app);
+  const row = `.pool-board li[data-pool="${p.id}"]`;
+  const held = () => page.evaluate(() => ({ text: document.querySelector('.pool-field').value, snippet: document.querySelector('.pool-snippet').checked, edit: document.querySelector('.pool-edit')?.value ?? null }));
+  await page.click(`${row} button[data-act="edit"]`);
+  await page.fill('.pool-board .pool-edit', '고치던 초안');
+  await page.fill('.pool-board .pool-field', '새로 쓰던 초안');
+  await page.check('.pool-board .pool-snippet');
+  const want = { text: '새로 쓰던 초안', snippet: true, edit: '고치던 초안' };
+  const away = {
+    'a session': async () => { await page.evaluate((h) => { location.hash = h; }, `#/s/${s.id}`); await page.waitForSelector('.deck h1'); await page.evaluate(() => { location.hash = '#/'; }); },
+    'the timeline': async () => { await page.evaluate(() => { location.hash = '#/timeline'; }); await page.waitForFunction(() => !document.querySelector('.brief')); await page.evaluate(() => { location.hash = '#/'; }); },
+    'the other language': async () => { const h = await page.locator('.brief h1').innerText(); await page.click('.top button[lang]'); await page.waitForFunction((was) => document.querySelector('.brief h1')?.innerText !== was, h); await page.click('.top button[lang]'); await page.waitForFunction((was) => document.querySelector('.brief h1')?.innerText === was, h); },
+  };
+  for (const [where, look] of Object.entries(away)) {
+    await look();
+    await page.waitForSelector(row);
+    assert.deepEqual(await held(), want, `after ${where}`);
+  }
+  // Saved: the field is the board's again. The answer to the new draft's save is held until the human has been away.
+  await page.click(`${row} button[data-act="save"]`);
+  await page.waitForFunction(() => !document.querySelector('.pool-edit'));
+  let release;
+  const out = new Promise((resolve) => { release = resolve; });
+  await page.route('**/api/pool', async (route) => { if (route.request().method() !== 'POST') return route.fallback(); const r = await route.fetch(); await out; return route.fulfill({ response: r }); });
+  await page.click('.pool-board .pool-add');
+  await away['a session']();
+  await page.waitForFunction(() => document.querySelectorAll('.pool-board li[data-pool]').length === 2);
+  release();
+  await page.waitForFunction(() => document.querySelector('.pool-field').value === '');
+  await away['a session']();
+  await page.waitForSelector(row);
+  assert.deepEqual(await held(), { text: '', snippet: false, edit: null });
+  assert.deepEqual(app.desk.pool().map((x) => [x.text, x.snippet]).sort(), [['고치던 초안', false], ['새로 쓰던 초안', true]]);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a pool draft\'s save that comes back late closes that edit alone: the words of another draft opened meanwhile, or typed on in the same one, stay in their field', async (t) => {
+  const s = working(8, '/work/pool-late');
+  const { app } = await tower(t, [s]);
+  const [first, second] = ['첫째 초안', '둘째 초안'].map((text) => app.desk.poolAdd(text, { origin: 'typed', snippet: false, by: 'test' }));
+  const { page, seen } = await open(t, app);
+  const row = (p) => `.pool-board li[data-pool="${p.id}"]`;
+  let release;
+  let out;
+  const hold = () => { out = new Promise((resolve) => { release = resolve; }); };
+  await page.route('**/api/pool/*', async (route) => { if (route.request().method() !== 'PATCH') return route.fallback(); const r = await route.fetch(); await out; return route.fulfill({ response: r }); });
+  /** Lets the answer go and waits until the board has read the pool after it. */
+  const answered = async () => { const read = page.waitForResponse((r) => r.url().endsWith('/api/pool') && r.request().method() === 'GET'); release(); await read; await page.waitForTimeout(100); };
+  hold();
+  await page.click(`${row(first)} button[data-act="edit"]`);
+  await page.fill('.pool-edit', '첫째를 고친 글');
+  await page.click(`${row(first)} button[data-act="save"]`);
+  // While it is out the human looks at a session, comes back, and goes on to the other draft.
+  await page.evaluate((h) => { location.hash = h; }, `#/s/${s.id}`);
+  await page.waitForSelector('.deck h1');
+  await page.evaluate(() => { location.hash = '#/'; });
+  await page.click(`${row(first)} button[data-act="stop"]`);
+  await page.click(`${row(second)} button[data-act="edit"]`);
+  await page.fill('.pool-edit', '둘째를 고치던 글');
+  await answered();
+  assert.deepEqual(await page.locator('.pool-edit').evaluateAll((els) => els.map((el) => el.value)), ['둘째를 고치던 글']);
+  hold();
+  await page.click(`${row(second)} button[data-act="save"]`);
+  await page.fill('.pool-edit', '둘째를 고치던 글에 이어 쓴 글');
+  await answered();
+  assert.deepEqual(await page.locator('.pool-edit').evaluateAll((els) => els.map((el) => el.value)), ['둘째를 고치던 글에 이어 쓴 글']);
+  assert.deepEqual(app.desk.pool().map((x) => x.text).sort(), ['둘째를 고치던 글', '첫째를 고친 글']);
+  // The words typed on are the same edit: it goes on from what was saved, and its next save is no conflict with it.
+  hold();
+  await page.click(`${row(second)} button[data-act="save"]`);
+  await answered();
+  assert.equal(await page.locator('.pool-edit').count(), 0, 'saved');
+  assert.deepEqual(app.desk.pool().map((x) => x.text).sort(), ['둘째를 고치던 글에 이어 쓴 글', '첫째를 고친 글']);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a pool draft typed on while its save was out, and changed by another tab after that save, is still refused as changed elsewhere', async (t) => {
+  const { app } = await tower(t, [working(8, '/work/pool-late-other')]);
+  const draft = app.desk.poolAdd('처음 글', { origin: 'typed', snippet: false, by: 'test' });
+  const { page, seen } = await open(t, app);
+  const row = `.pool-board li[data-pool="${draft.id}"]`;
+  let release;
+  const out = new Promise((resolve) => { release = resolve; });
+  await page.route('**/api/pool/*', async (route) => { if (route.request().method() !== 'PATCH') return route.fallback(); const r = await route.fetch(); await out; return route.fulfill({ response: r }); });
+  await page.click(`${row} button[data-act="edit"]`);
+  await page.fill('.pool-edit', '고친 글');
+  const saved = page.waitForRequest((r) => r.method() === 'PATCH');
+  await page.click(`${row} button[data-act="save"]`);
+  await saved;
+  await page.waitForFunction(() => document.querySelector('.pool-edit'));
+  await page.fill('.pool-edit', '고친 글에 이어 쓴 글');
+  for (let i = 0; app.desk.pool()[0].text !== '고친 글' && i < 100; i += 1) await page.waitForTimeout(20);
+  app.desk.poolEdit(draft.id, { text: '다른 탭의 글', rev: app.desk.pool()[0].rev, by: 'test' });
+  release();
+  await page.waitForFunction((sel) => document.querySelector(`${sel} button[data-act="save"]`)?.disabled === false, row);
+  await page.click(`${row} button[data-act="save"]`);
+  await page.waitForFunction((words) => document.querySelector('.pool-board').textContent.includes(words), '다른 탭의 글');
+  assert.equal(await page.inputValue('.pool-edit'), '고친 글에 이어 쓴 글');
+  assert.deepEqual(app.desk.pool().map((x) => x.text), ['다른 탭의 글']);
+  assert.deepEqual(seen.problems.filter((x) => !/409/.test(x)), []);
+});
+
+test('a pool draft whose save is out is not opened for editing again until the answer, on return to the board too, and then opens on the saved words; the other drafts open meanwhile', async (t) => {
+  const s = working(8, '/work/pool-reopened');
+  const { app } = await tower(t, [s]);
+  const [draft, other] = ['처음 글', '다른 초안'].map((text) => app.desk.poolAdd(text, { origin: 'typed', snippet: false, by: 'test' }));
+  const { page, seen } = await open(t, app);
+  const button = (p, act) => page.locator(`.pool-board li[data-pool="${p.id}"] button[data-act="${act}"]`);
+  const door = await holdOne(page, '**/api/pool/*', (r) => r.method() === 'PATCH');
+  await button(draft, 'edit').click();
+  await page.fill('.pool-edit', '고친 글');
+  await button(draft, 'save').click();
+  await door.arrived;
+  await button(draft, 'stop').click();
+  assert.equal(await button(draft, 'edit').isDisabled(), true, 'its words there are the ones from before the save');
+  assert.equal(await button(draft, 'edit').getAttribute('title'), NOTES['nt.memo.saving']);
+  assert.equal(await button(other, 'edit').isDisabled(), false);
+  for (const act of ['snippet', 'drop']) assert.equal(await button(other, act).isDisabled(), true, `one write at a time: ${act} waits`);
+  await page.evaluate((h) => { location.hash = h; }, `#/s/${s.id}`);
+  await page.waitForSelector('.deck h1');
+  await page.evaluate(() => { location.hash = '#/'; });
+  await button(draft, 'edit').waitFor();
+  assert.equal(await button(draft, 'edit').isDisabled(), true, 'on return too');
+  door.release();
+  await page.waitForFunction((id) => { const li = document.querySelector(`.pool-board li[data-pool="${id}"]`); return li?.textContent.includes('고친 글') && !li.querySelector('button[data-act="edit"]').disabled; }, draft.id);
+  await button(draft, 'edit').click();
+  assert.equal(await page.inputValue('.pool-edit'), '고친 글');
+  await page.fill('.pool-edit', '다시 고친 글');
+  await button(draft, 'save').click();
+  await page.waitForSelector('.pool-edit', { state: 'detached' });
+  assert.deepEqual(app.desk.pool().map((x) => x.text).sort(), ['다른 초안', '다시 고친 글']);
+  assert.deepEqual(seen.problems, []);
+});
+
+test('a pool draft kept as the human\'s own over a change made elsewhere, and typed on while that was out, goes on from it: its own words are not called changed elsewhere', async (t) => {
+  const { app } = await tower(t, [working(8, '/work/pool-mine')]);
+  const draft = app.desk.poolAdd('처음 글', { origin: 'typed', snippet: false, by: 'test' });
+  const { page, seen } = await open(t, app);
+  const row = `.pool-board li[data-pool="${draft.id}"]`;
+  await page.click(`${row} button[data-act="edit"]`);
+  await page.fill('.pool-edit', '내 글');
+  app.desk.poolEdit(draft.id, { text: '다른 탭의 글', rev: app.desk.pool()[0].rev, by: 'test' });
+  await page.click(`${row} button[data-act="save"]`);
+  await page.waitForSelector(`${row} button[data-act="mine"]`);
+  const door = await holdOne(page, '**/api/pool/*', (r) => r.method() === 'PATCH');
+  await page.click(`${row} button[data-act="mine"]`);
+  await door.arrived;
+  await page.fill('.pool-edit', '내 글에 이어 쓴 글');
+  door.release();
+  await page.waitForSelector(`${row} button[data-act="save"]:not([disabled])`);
+  assert.deepEqual(app.desk.pool().map((x) => x.text), ['내 글']);
+  await page.click(`${row} button[data-act="save"]`);
+  await page.waitForSelector('.pool-edit', { state: 'detached' });
+  assert.deepEqual(app.desk.pool().map((x) => x.text), ['내 글에 이어 쓴 글']);
+  assert.deepEqual(seen.problems.filter((x) => !/409/.test(x)), []);
+});
+
+test('leaving the briefing while a pool draft is being added and coming back: Add stays off until the answer, one press adds one draft, and a refusal that came meanwhile is said beside the words, once, in the page\'s language', async (t) => {
+  const s = working(8, '/work/pool-leave');
+  const { app } = await tower(t, [s]);
+  const { page, seen } = await open(t, app);
+  const away = async () => { await page.evaluate((h) => { location.hash = h; }, `#/s/${s.id}`); await page.waitForSelector('.deck h1'); };
+  const back = async () => { await page.evaluate(() => { location.hash = '#/'; }); await page.waitForSelector('.pool-board .pool-field'); };
+  const add = page.locator('.pool-board .pool-add');
+  const door = await holdOne(page, '**/api/pool', (r) => r.method() === 'POST');
+  await page.fill('.pool-board .pool-field', '한 번만 넣을 초안');
+  await add.click();
+  await door.arrived;
+  await away();
+  await back();
+  assert.equal(await page.inputValue('.pool-board .pool-field'), '한 번만 넣을 초안');
+  assert.equal(await add.isDisabled(), true, 'Add is off while the draft is on its way');
+  door.release();
+  await page.waitForFunction(() => document.querySelector('.pool-field').value === '');
+  assert.deepEqual(app.desk.pool().map((x) => x.text), ['한 번만 넣을 초안']);
+  // Refused while the human was away.
+  let refuse;
+  const out = new Promise((resolve) => { refuse = resolve; });
+  let full = true;
+  // (The next write, not the next request: the board may read the pool once more after the draft above.)
+  await page.route('**/api/pool', async (route) => {
+    if (route.request().method() !== 'POST' || !full) return route.fallback();
+    full = false;
+    await out;
+    return route.fulfill({ status: 429, contentType: 'application/json', body: JSON.stringify({ error: 'the pool is full', code: 'pool_limit' }) });
+  });
+  await page.fill('.pool-board .pool-field', '거절될 초안');
+  await add.click();
+  await away();
+  const answered = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/api/pool'));
+  refuse();
+  assert.equal((await answered).status(), 429);
+  await back();
+  assert.equal(await page.locator('.pool-board .form-error').innerText(), KO['err.code.pool_limit']);
+  await page.click('.top button[lang]');
+  await page.waitForFunction((want) => document.querySelector('.pool-board .form-error')?.innerText === want, EN['err.code.pool_limit']);
+  // Said once: the human who read it and left is not told again beside words not sent since.
+  await away();
+  await back();
+  assert.equal(await page.locator('.pool-board .form-error').count(), 0, 'a refusal already read is not said on the next return');
+  assert.equal(await page.inputValue('.pool-board .pool-field'), '거절될 초안');
+  assert.equal(await add.isDisabled(), false, 'the words can be added again');
+  await add.click();
+  await page.waitForFunction(() => document.querySelector('.pool-field').value === '' && !document.querySelector('.pool-board .form-error'));
+  assert.deepEqual(app.desk.pool().map((x) => x.text).sort(), ['거절될 초안', '한 번만 넣을 초안']);
+  assert.deepEqual(seen.problems.filter((p) => !/status of 429/.test(p)), []);
+});
+
+/**
+ * The page's limit on the pool's writes (30 s) made a moment long while `short`, and the next write by `method` left without
+ * an answer, whether it `reaches` the tower or not (`silence`).
+ */
+async function silentPool(page) {
+  await page.evaluate(() => { const real = AbortSignal.timeout; AbortSignal.timeout = (ms) => real.call(AbortSignal, ms === 30_000 && window.__short ? 400 : ms); });
+  const short = (on) => page.evaluate((v) => { window.__short = v; }, on);
+  const silence = async (method, reaches) => {
+    let done = false;
+    await short(true);
+    await page.route('**/api/pool{,/**}', async (route) => {
+      if (done || route.request().method() !== method) return route.fallback();
+      done = true;
+      if (reaches) await route.fetch();
+    });
+  };
+  return { short, silence };
+}
+
+test('a write of the pool that gets no answer: the page says it may have gone in and where to look, keeps the words and can be used again; a draft that did go in is in the list below them', async (t) => {
+  const s = working(8, '/work/pool-silent');
+  const { app } = await tower(t, [s]);
+  const snippet = app.desk.poolAdd('여러 번 쓰는 초안', { origin: 'typed', snippet: true, by: 'test' });
+  const { page, seen } = await open(t, app);
+  const { short, silence } = await silentPool(page);
+  const said = page.locator('.pool-board .form-error');
+  const add = page.locator('.pool-board .pool-add');
+  const texts = () => app.desk.pool().map((x) => x.text).filter((x) => x !== snippet.text);
+  // It reached the tower: the draft is in the list, and the words are still in the field.
+  await silence('POST', true);
+  await page.fill('.pool-board .pool-field', '들어간 초안');
+  await add.click();
+  await said.waitFor();
+  assert.equal(await said.innerText(), NOTES['nt.pool.unanswered']);
+  await page.locator('.pool-board li[data-pool]', { hasText: '들어간 초안' }).waitFor();
+  assert.equal(await page.inputValue('.pool-board .pool-field'), '들어간 초안');
+  assert.equal(await add.isDisabled(), false);
+  assert.deepEqual(texts(), ['들어간 초안']);
+  // It did not: nothing in the list, and one more press adds it once.
+  await silence('POST', false);
+  await page.fill('.pool-board .pool-field', '들어가지 않은 초안');
+  await add.click();
+  await page.waitForFunction(() => document.querySelector('.pool-add').disabled);
+  await page.waitForFunction(() => !document.querySelector('.pool-add').disabled && !!document.querySelector('.pool-board .form-error'));
+  assert.equal(await said.innerText(), NOTES['nt.pool.unanswered']);
+  assert.deepEqual(texts(), ['들어간 초안']);
+  await short(false);
+  await add.click();
+  await page.waitForFunction(() => document.querySelector('.pool-field').value === '' && !document.querySelector('.pool-board .form-error'));
+  assert.deepEqual(texts().sort(), ['들어가지 않은 초안', '들어간 초안']);
+  // Beside a session, a snippet given to it: the snippet stays in the pool, so the words name the session too. They are
+  // said also when the pool cannot be read after it.
+  await page.setViewportSize({ width: 1680, height: 950 });
+  await page.evaluate((h) => { location.hash = h; }, `#/s/${s.id}`);
+  await page.waitForSelector('.deck h1');
+  await page.locator('.card-notes .pool-open').click();
+  await page.locator(`.pool-card li[data-pool="${snippet.id}"]`).waitFor();
+  await silence('POST', true);
+  await page.route('**/api/pool', (route) => route.abort());
+  await page.locator(`.pool-card li[data-pool="${snippet.id}"] button[data-when="hold"]`).click();
+  await page.waitForFunction((want) => document.querySelector('.pool-card .form-error')?.innerText === want, NOTES['nt.pool.unanswered']);
+  await page.waitForTimeout(300);                         // the read after it has failed
+  assert.equal(await page.locator('.pool-card .form-error').innerText(), NOTES['nt.pool.unanswered']);
+  assert.deepEqual(app.desk.listDirectives(s.id).map((x) => x.text), [snippet.text], 'it did reach the session');
+  assert.deepEqual(seen.problems.filter((p) => !/ERR_FAILED \(\/api\/pool\)/.test(p)), []);
+});
+
+test('an edit of a pool draft whose save gets no answer: it closes once the pool holds the words in the field, as one that was answered does; while the pool does not hold them, or cannot be read, the field stays and the page says where to look', async (t) => {
+  const { app } = await tower(t, [working(8, '/work/pool-silent-edit')]);
+  const p = app.desk.poolAdd('원래 초안', { origin: 'typed', snippet: false, by: 'test' });
+  const { page, seen } = await open(t, app, { ignore: /status of 409/ });
+  const { short, silence } = await silentPool(page);
+  const row = page.locator(`.pool-board li[data-pool="${p.id}"]`);
+  const field = row.locator('.pool-edit');
+  const save = row.locator('button[data-act="save"]');
+  const said = page.locator('.pool-board .form-error');
+  const edit = async (text) => { await row.locator('button[data-act="edit"]').click(); await field.fill(text); };
+  const kept = () => app.desk.pool().map((x) => [x.text, x.rev]);
+  /** The save has given up, and the pool read after it has come or failed: the page says where to look, and the field has `text`. */
+  const unsure = async (text) => {
+    await page.waitForFunction((want) => document.querySelector('.pool-board .form-error')?.innerText === want, NOTES['nt.pool.unanswered']);
+    await page.waitForTimeout(300);
+    assert.equal(await said.innerText(), NOTES['nt.pool.unanswered']);
+    assert.equal(await field.inputValue(), text);
+  };
+  const closed = async (text) => {
+    await field.waitFor({ state: 'detached' });
+    await row.filter({ hasText: text }).waitFor();
+    assert.equal(await said.count(), 0, 'nothing is left to look at');
+  };
+  // It reached the tower: the edit is done.
+  await edit('들어간 글');
+  await silence('PATCH', true);
+  await save.click();
+  await closed('들어간 글');
+  assert.deepEqual(kept(), [['들어간 글', 2]]);
+  // It did not: the words stay, and one more press saves them.
+  await edit('들어가지 않은 글');
+  await silence('PATCH', false);
+  await save.click();
+  await unsure('들어가지 않은 글');
+  assert.deepEqual(kept(), [['들어간 글', 2]]);
+  await short(false);
+  await save.click();
+  await closed('들어가지 않은 글');
+  assert.deepEqual(kept(), [['들어가지 않은 글', 3]]);
+  // It did, and words were typed on meanwhile: those are not in yet.
+  await edit('먼저 보낸 글');
+  await silence('PATCH', true);
+  await save.click();
+  await field.fill('먼저 보낸 글에 이어 쓴 글');
+  await unsure('먼저 보낸 글에 이어 쓴 글');
+  await row.locator('button[data-act="stop"]').click();
+  // It did, and the pool cannot be read after it: what the page knows is said, not that. Pressed again, the save is refused
+  // as changed — by the first press —, and the pool read with that refusal says so.
+  let unread = true;
+  await page.route('**/api/pool', (route) => (unread ? route.abort() : route.fallback()));
+  await edit('풀을 읽지 못한 글');
+  await silence('PATCH', true);
+  await save.click();
+  await unsure('풀을 읽지 못한 글');
+  unread = false;
+  await short(false);
+  await save.click();
+  await closed('풀을 읽지 못한 글');
+  assert.deepEqual(kept(), [['풀을 읽지 못한 글', 5]]);
+  assert.deepEqual(seen.problems.filter((x) => !/ERR_FAILED \(\/api\/pool\)/.test(x)), []);
+});
+
+test('a memo put into the pool that gets no answer: the page says it may have gone in and where to look', async (t) => {
+  const s = working(8, '/work/memo-silent');
+  const { app } = await tower(t, [s]);
+  assert.equal((await fetch(`${app.base}/api/sessions/${s.id}/memos`, { method: 'POST', headers: { 'x-centaur-token': app.token, 'content-type': 'application/json' }, body: JSON.stringify({ text: '풀에 넣을 메모' }) })).status, 201);
+  const { page, seen } = await open(t, app, { width: 1680, height: 950, hash: `#/s/${s.id}` });
+  const put = page.locator('.card-notes .memo-list button[data-act="pool"]');
+  await put.waitFor();
+  const { silence } = await silentPool(page);
+  await silence('POST', true);
+  await put.click();
+  await page.waitForFunction((want) => [...document.querySelectorAll('.card-notes .form-error')].some((el) => el.innerText === want), NOTES['nt.pool.unanswered']);
+  assert.deepEqual(app.desk.pool().map((x) => [x.text, x.origin]), [['풀에 넣을 메모', 'memo']]);
+  assert.deepEqual(seen.problems, []);
+});
 
 test('words that may reorder on screen are drawn with their marks in the pool, the queue and the memos; a field seeded with them says so', async (t) => {
   const s = working(9, '/work/marks');
@@ -1091,9 +1612,7 @@ test('a pool draft deleted elsewhere while it is edited: the words stay on the p
   assert.equal(await page.locator(`.pool-board li[data-pool="${q.id}"] .pool-edit`).count(), 0, 'the other draft is not being edited');
   await page.click('.pool-board .pool-gone button[data-act="copy"]');
   await page.waitForFunction(() => /복사했습니다/.test(document.querySelector('.pool-board .pool-gone')?.innerText ?? ''));
-  // The page writes the words with \n. On Windows the clipboard gives them back with \r\n (the windows-latest runner
-  // did): the same words, in that system's line ends.
-  assert.equal((await page.evaluate(() => navigator.clipboard.readText())).replaceAll('\r\n', '\n'), words);
+  assert.equal(await copied(page), words);
   await page.click('.pool-board .pool-gone button[data-act="readd"]');
   await page.waitForFunction(() => !document.querySelector('.pool-board .pool-gone'));
   const back = app.desk.pool().find((x) => x.text === words);

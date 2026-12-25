@@ -1,6 +1,7 @@
 // End-to-end: the approval band as it shrinks. From 1280 px a request whose whole command fits one line is one row
-// of at most 72 px; the overview carries only the head of each command and the card asks for the whole; Allow waits
-// until the whole command is on the card and has been there 0.8 s (D19), and says how much was shown; more than five
+// of at most 72 px; in a laptop window the first card's buttons are on screen without scrolling, whatever it asks, and
+// nowhere without the command they decide on; the overview carries only the head of each command and the card asks for
+// the whole; Allow waits until the whole command is on the card and has been there 0.8 s (D19), and says how much was shown; more than five
 // requests are five cards and a row each; a request given back to the open session's terminal leaves a trace, and one the
 // gate stepped aside from because nobody watched leaves one that names it as not decided at the tower; a
 // decision that came too late says what had become of the request; Allow says what it does as the hook filed the
@@ -19,6 +20,7 @@ import { tmpDir } from '../helpers.js';
 import { t as word, setLang } from '../../web/js/i18n.js';
 import { watchPage, waitOrTell } from './page-watch.js';
 import { bodyOf, launchBrowser, passOn } from './browser.js';
+import { clockTo, holdClock, passUntil, runClock, withClock } from './clock.js';
 
 /** The id of the n-th demo session (see src/demo/scenarios.js). */
 const DEMO = (n) => `${String(n).repeat(8).slice(0, 8)}-de00-4000-8000-${String(n).padStart(12, '0')}`;
@@ -137,6 +139,179 @@ test('from 1280 px a request whose whole command fits one line is one row of at 
   assert.equal(await page.locator('.approval.is-compact').count(), 0, 'two lines are the card');
 });
 
+test('one row becomes the card and the row again as the window crosses 1280 px, with the reason being typed and the focus where they were, and the request leaves the band from either', async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1440, height: 900 } });
+  const asks = {
+    'a rule with its reason': PUSH,
+    'a part of the command, a reason of the hook\'s': { ...PUSH, command: 'npm test && git push --force origin main', segment: 'git push --force origin main', rule: 'own-rule', why: 'asks first' },
+    'no reason': { ...PUSH, command: 'rm -rf build', rule: 'rm-rf', why: '' },
+    'a session the page does not know': { ...PUSH, sessionId: '99999999-de00-4000-8000-000000000009' },
+  };
+  for (const [what, request] of Object.entries(asks)) for (const crossings of [[], [1100], [1100, 1440], [1100, 1440, 1100]]) {
+    const a = ask(app, request);
+    await page.locator(`.approval.is-compact[data-approval="${a.id}"]`).waitFor();
+    await ready(page, a);
+    const note = page.locator(`.approval[data-approval="${a.id}"] .approval-note`);
+    await note.fill('not today');
+    for (const width of crossings) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.locator(width < 1280 ? '.approval:not(.is-compact) h2' : '.approval.is-compact .approval-line').waitFor();
+      assert.deepEqual([await note.inputValue(), await note.evaluate((el) => el === document.activeElement)], ['not today', true], `${what}, at ${width}`);
+    }
+    withdraw(app, a);
+    await page.waitForFunction(() => !document.querySelector('.approval'), undefined, { timeout: 4000 }).catch(() => assert.fail(`the request stays on the band — ${what}, ${crossings}: ${problems}`));
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
+  assert.deepEqual(problems, []);
+});
+
+// ── the first card in a low window ──────────────────────────────────────────────────────────────
+
+const LONG = `npm run release -- --tag next \\\n${Array.from({ length: 29 }, (_, i) => `  --include packages/p${i}`).join(' \\\n')}\ngit push --force-with-lease origin main`;
+
+/** What is on screen of a card: its decision buttons, the lines of what it asks, and what its labels say of its boxes. */
+const seenOf = (page, id) => page.evaluate(({ aid, sign }) => {
+  const card = document.querySelector(`.approval[data-approval="${aid}"]`);
+  // What cuts a box of the card off: the window, and every box around it that scrolls.
+  const frame = (el) => {
+    let [top, bottom] = [0, window.innerHeight];
+    for (let up = el.parentElement; up && up !== document.body; up = up.parentElement) {
+      if (getComputedStyle(up).overflowY === 'visible') continue;
+      const r = up.getBoundingClientRect();
+      [top, bottom] = [Math.max(top, r.top), Math.min(bottom, r.bottom)];
+    }
+    return [top, bottom];
+  };
+  const whole = (el) => { const [top, bottom] = frame(el); const r = el.getBoundingClientRect(); return r.height > 0 && r.top >= top - 0.5 && r.bottom <= bottom + 0.5; };
+  const cut = (el) => el.scrollHeight > el.clientHeight + 1;
+  const box = card.querySelector('.cmd, .plan, .ans-questions');
+  const part = card.querySelector('.approval-segment');
+  const s = getComputedStyle(box);
+  const line = parseFloat(s.lineHeight) || 1.5 * parseFloat(s.fontSize);
+  const at = box.getBoundingClientRect();
+  const [top, bottom] = frame(box);
+  const inside = [Math.max(top, at.top + parseFloat(s.paddingTop) + parseFloat(s.borderTopWidth)), Math.min(bottom, at.bottom - parseFloat(s.paddingBottom) - parseFloat(s.borderBottomWidth))];
+  const words = document.createRange();
+  words.selectNodeContents(box);
+  const ask = card.querySelector('.approval-ask');
+  return {
+    buttons: [...card.querySelectorAll('.approval-act .btn')].map((b) => ({ word: b.textContent, whole: whole(b) })),
+    under: whole(card.querySelector('.approval-restrict')),
+    lines: Math.round(((inside[1] - inside[0]) / line) * 100) / 100,
+    of: Math.round(words.getBoundingClientRect().height / line),
+    scrolled: document.querySelector('.dock-body').scrollTop + window.scrollY,
+    hidden: ask.scrollHeight - ask.clientHeight,
+    over: card.querySelector('.approval-act').getBoundingClientRect().top - at.bottom,
+    box: Math.round(at.height),
+    cut: [cut(box), !!part && cut(part)],
+    said: [card.querySelector('.approval-labeltext').textContent.includes(sign), !!part && card.querySelector('.approval-label').textContent.includes(sign)],
+  };
+}, { aid: id, sign: word('approval.scroll') });
+/** The same once the labels say what their boxes show: they look after the drawing, a frame later, and are given a second. */
+async function settledOf(page, id) {
+  let at = await seenOf(page, id);
+  for (let i = 0; i < 40 && String(at.said) !== String(at.cut); i += 1) { await page.waitForTimeout(25); at = await seenOf(page, id); }
+  return at;
+}
+/** Tells the page of a request filed at the desk and waits until its card holds the whole of it. */
+async function drawnWhole(app, page, a) {
+  app.tower.broadcast('approval', { id: a.id, sessionId: a.sessionId });
+  app.tower.broadcast('change', { ids: [a.sessionId] });
+  await page.locator('.dock-head').waitFor();
+  if (await page.locator('.dock-head').getAttribute('aria-expanded') !== 'true') await page.locator('.dock-head').click();
+  await page.waitForFunction((id) => { const c = document.querySelector(`.approval[data-approval="${id}"]`); return !!c && !c.querySelector('.approval-wait'); }, a.id);
+}
+
+test('in a laptop window the first card\'s decision buttons are whole on screen without scrolling, for every kind of card, a short and a long request alike, with at least three lines of what is asked in its box; a card below it stands as it is; on a phone too', { timeout: 180_000 }, async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 633 } });
+  const push = 'git push --force-with-lease origin main';
+  const commit = `git add -A && git commit -m "$(cat <<'EOF'\nFix the login redirect loop\n\n- keep the return address in the session\n- drop the second redirect\n- add a test for the expired cookie\nEOF\n)" && ${push}`;
+  assert.equal(LONG.split('\n').length, 31);
+  const questions = (n) => Array.from({ length: n }, (_, i) => ({ question: `Question ${i}: what is to be done about it?`, header: `H${i}`, multiSelect: i % 2 === 1,
+    options: Array.from({ length: 4 }, (_x, j) => ({ label: `Option ${j}`, description: `what option ${j} does` })) }));
+  let call = 0;
+  const answer = (o) => app.desk.requestAnswer({ sessionId: DEMO(4), cwd: '/work/infra', toolUseId: `toolu_low${call += 1}`, ...o });
+  const asks = {
+    'gate, a commit and a push': () => ask(app, { ...PUSH, command: commit, segment: push }),
+    'gate, 31 lines': () => ask(app, { ...PUSH, command: LONG, segment: push }),
+    'gate, most of it matched': () => ask(app, { ...PUSH, command: LONG, segment: LONG.slice(LONG.indexOf('\n') + 1) }),
+    'question, one': () => answer({ kind: 'question', tool: 'AskUserQuestion', input: { questions: questions(1) } }),
+    'question, four': () => answer({ kind: 'question', tool: 'AskUserQuestion', input: { questions: questions(4) } }),
+    'plan, 31 lines': () => answer({ kind: 'plan', tool: 'ExitPlanMode', input: { plan: Array.from({ length: 31 }, (_, i) => `${i + 1}. step`).join('\n'), planFilePath: '/home/u/.claude/plans/x.md' }, priorMode: 'acceptEdits' }),
+    'permission, a commit and a push': () => answer({ kind: 'permission', tool: 'Bash', input: { command: commit } }),
+    'permission, 31 lines': () => answer({ kind: 'permission', tool: 'Bash', input: { command: LONG } }),
+  };
+  setLang('ko');
+  for (const [width, height] of [[1366, 633], [1280, 601], [1280, 720], [1536, 737], [1024, 700], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    for (const [what, file] of Object.entries(asks)) {
+      const a = file();
+      await drawnWhole(app, page, a);
+      const at = await settledOf(page, a.id);
+      const says = `${width}×${height}, ${what}: ${JSON.stringify(at)}`;
+      assert.ok(at.buttons.length >= 2 && at.buttons.every((b) => b.whole), says);
+      assert.ok(at.lines >= 3, says);
+      assert.equal(at.scrolled, 0, says);
+      assert.ok(at.over >= 0, `nothing runs over the buttons — ${says}`);
+      assert.deepEqual(at.said, at.cut, `a box that shows a part says so, and only then — ${says}`);
+      if (what.startsWith('gate') && height >= 700 && width > 980) assert.ok(at.under, `where the window has the height, what Allow does is on screen under it — ${says}`);
+      withdraw(app, a);
+      await page.waitForFunction(() => !document.querySelector('.approval'));
+    }
+  }
+  // The card under the first has its boxes at their full height, and is reached by scrolling the band.
+  await page.setViewportSize({ width: 1366, height: 633 });
+  const [first, second] = [asks['gate, 31 lines'](), asks['permission, 31 lines']()];
+  await drawnWhole(app, page, first);
+  await drawnWhole(app, page, second);
+  const [above, below] = [await seenOf(page, first.id), await seenOf(page, second.id)];
+  assert.ok(above.buttons.every((b) => b.whole) && above.lines >= 3, JSON.stringify(above));
+  assert.ok(below.box > above.box, `the second card's box is not made lower: ${JSON.stringify({ above, below })}`);
+  assert.deepEqual(problems, []);
+});
+
+test('where three lines of the command and the buttons have no room together — a lower window, a reason of many lines, a phone — the buttons are below the command, never on screen without it, and the band scrolls to them', { timeout: 120_000 }, async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1024, height: 481 } });
+  const push = 'git push --force origin main';
+  const three = { ...PUSH, command: `${push}\nnpm run deploy -- --all --yes\nrm -rf ./build ./data`, segment: push };
+  const asks = {
+    'three lines': three,
+    '31 lines': { ...PUSH, command: LONG, segment: 'git push --force-with-lease origin main' },
+    'one line of many rows': { ...PUSH, command: `git add ${Array.from({ length: 60 }, (_, i) => `packages/part-${i}`).join(' ')} && ${push}`, segment: push },
+    'a reason of many lines': { ...three, rule: 'own-rule', why: 'This repository is shared by four teams, so a forced push needs a word in the channel first. '.repeat(6).trim() },
+  };
+  setLang('ko');
+  const apart = [];                                 // the pairs whose buttons are not in view at first
+  for (const [width, height] of [[1024, 481], [1093, 505], [1280, 601], [1366, 633], [768, 480], [360, 640], [390, 844], [640, 360]]) {
+    await page.setViewportSize({ width, height });
+    for (const [what, request] of Object.entries(asks)) {
+      const a = ask(app, request);
+      await drawnWhole(app, page, a);
+      const at = await settledOf(page, a.id);
+      const says = `${width}×${height}, ${what}: ${JSON.stringify(at)}`;
+      if (at.buttons.some((b) => b.whole)) assert.ok(at.lines >= Math.min(3, at.of) - 0.05, `a button is on screen, and the command is not — ${says}`);
+      else apart.push(`${width}×${height}, ${what}`);
+      assert.ok(at.hidden <= 1, `nothing above the buttons is hidden but in a box that says so — ${says}`);
+      assert.deepEqual(at.said, at.cut, `a box that shows a part says so, and only then — ${says}`);
+      assert.ok(at.over >= 0, `nothing runs over the buttons — ${says}`);
+      // Scrolled to the buttons, the band stays there while the page draws its cards again.
+      await page.locator('.dock-body').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+      const down = await page.locator('.dock-body').evaluate((el) => el.scrollTop);
+      app.tower.broadcast('change', { ids: [a.sessionId] });
+      await page.waitForTimeout(60);
+      assert.equal(await page.locator('.dock-body').evaluate((el) => el.scrollTop), down, says);
+      assert.ok((await seenOf(page, a.id)).buttons.every((b) => b.whole), `the band scrolls to the buttons — ${says}`);
+      withdraw(app, a);
+      await page.waitForFunction(() => !document.querySelector('.approval'));
+    }
+  }
+  for (const where of ['1024×481, three lines', '1280×601, a reason of many lines', '360×640, a reason of many lines']) assert.ok(apart.includes(where), `${where}: ${apart}`);
+  assert.deepEqual(problems, []);
+});
+
 // ── the whole command, then 0.8 s ───────────────────────────────────────────────────────────────
 
 test('Allow waits until the whole command has come and has been on the card 0.8 s; a press before that decides nothing; the decision says how much was shown', async (t) => {
@@ -240,6 +415,460 @@ test('in the one-line row too: a request that lands under a resting pointer is n
   assert.equal((await sent(page)).length, 1);
   assert.equal(app.desk.approvals.get(a.id).decision, 'allow');
   assert.deepEqual(problems, []);
+});
+
+// ── a press decides only the card the human meant ───────────────────────────────────────────────
+
+/** `n` lines that end in a force push, `who` in every one of them. */
+const linesOf = (who, n) => [...Array.from({ length: n - 1 }, (_, k) => `echo ${who} ${k}`), `git push --force origin ${who}`].join('\n');
+/** What Claude Code asks the tower to answer, with `n` lines to read: a permission check, a plan, a question. */
+const ASKED = {
+  permission: (who, n) => ({ tool: 'Bash', input: { command: linesOf(who, n) } }),
+  plan: (who, n) => ({ tool: 'ExitPlanMode', input: { plan: linesOf(who, n), planFilePath: `/work/infra/${who}.md` } }),
+  question: (who, n) => ({ tool: 'AskUserQuestion', input: { questions: [{ question: `${who}?`, header: who, multiSelect: false, options: Array.from({ length: n }, (_, k) => ({ label: `${who} ${k}`, description: '' })) }] } }),
+};
+let calls = 0;
+/** A request of `kind` with `n` lines to read, of its own session: the gate's, or one of ASKED. */
+function askAs(app, kind, who, n) {
+  const sessionId = DEMO(1 + 'ABCDE'.indexOf(who));
+  if (kind === 'gate') return ask(app, { ...PUSH, sessionId, command: linesOf(who, n), segment: `git push --force origin ${who}` });
+  const a = app.desk.requestAnswer({ kind, ...ASKED[kind](who, n), cwd: '/work/infra', toolUseId: `toolu_${who}${calls += 1}`, sessionId });
+  app.tower.broadcast('change', { ids: [sessionId] });
+  return a;
+}
+const allowOf = (page, a) => page.locator(`.approval[data-approval="${a.id}"] .btn.is-primary`);
+const wholeOf = (page, a) => page.waitForFunction((id) => { const c = document.querySelector(`.approval[data-approval="${id}"]`); return !!c && !c.querySelector('.approval-wait'); }, a.id);
+const left = (page, a) => page.waitForFunction((id) => !document.querySelector(`.approval[data-approval="${id}"]`), a.id);
+/** `left` with the page's clock held (clock.js): lets it pass, a little at a time, until the card is gone. */
+const gone = (page, a) => passUntil(page, 'the card is gone', (id) => (document.querySelector(`.approval[data-approval="${id}"]`) ? null : true), a.id, 10);
+/** What was sent, by the names the test gave its requests. */
+const sentFor = async (page, asked) => (await sent(page)).map((x) => `${Object.keys(asked).find((k) => x.url.endsWith(asked[k].id))} ${x.body.decision}`);
+const press = async (page, { x, y }) => { await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.up(); };
+/** The band scrolled to its end with the wheel, and every card there ready. */
+async function toTheEnd(page, asked) {
+  await page.locator('.dock-body').hover();
+  await page.mouse.wheel(0, 5000);
+  await page.waitForFunction(() => { const b = document.querySelector('.dock-body'); return b.scrollTop + b.clientHeight >= b.scrollHeight - 2; });
+  for (const a of Object.values(asked)) await ready(page, a);
+}
+
+test('two clicks on the last card\'s Allow decide that card alone: its leaving scrolls the band back, and the other card\'s Allow, now under the pointer, takes no press for 0.8 s', async (t) => {
+  const app = await start(t);
+  for (const [kind, gap] of [['gate', 120], ['permission', 250], ['gate', 450]]) {
+    const { page, context, problems } = await open(t, app.url, { viewport: { width: 1366, height: 633 }, prepare: withClock });
+    const asked = { A: askAs(app, kind, 'A', 8) };
+    await ready(page, asked.A);
+    asked.B = askAs(app, kind, 'B', 8);
+    await ready(page, asked.B);
+    await toTheEnd(page, asked);
+    const spot = centre(await allowOf(page, asked.B).boundingBox());
+    await holdClock(page);
+    const first = await page.evaluate(() => performance.now());
+    await press(page, spot);
+    await gone(page, asked.B);
+    if (await page.evaluate((from) => performance.now() - from, first) < gap) await clockTo(page, first, gap);
+    await press(page, spot);
+    await runClock(page);
+    await page.waitForTimeout(500);
+    assert.deepEqual(await sentFor(page, asked), ['B allow'], `${kind}, ${gap} ms apart`);
+    assert.equal(app.desk.approvals.get(asked.A.id).decision, null, `${kind}, ${gap} ms apart: A still waits`);
+    withdraw(app, asked.A);
+    assert.deepEqual(problems, []);
+    await context.close();
+  }
+});
+
+test('a card whose buttons came under the hand because another left takes no press for 0.8 s, and then does', async (t) => {
+  const app = await start(t);
+  for (const [kind, viewport] of [['gate', { width: 1366, height: 633 }], ['permission', { width: 1280, height: 720 }], ['permission', { width: 1920, height: 945 }]]) {
+    const { page, context, problems } = await open(t, app.url, { viewport, prepare: withClock });
+    const asked = { A: askAs(app, kind, 'A', 8) };
+    await ready(page, asked.A);
+    asked.B = askAs(app, kind, 'B', 8);
+    await ready(page, asked.B);
+    await toTheEnd(page, asked);
+    const what = `${kind} at ${viewport.width}×${viewport.height}`;
+    await holdClock(page);
+    withdraw(app, asked.B);
+    await gone(page, asked.B);
+    const spot = centre(await allowOf(page, asked.A).boundingBox());
+    await press(page, spot);
+    await runClock(page);
+    await page.waitForTimeout(300);
+    assert.deepEqual(await sentFor(page, asked), [], `${what}: a press at once decides nothing`);
+    await ready(page, asked.A);
+    assert.deepEqual(centre(await allowOf(page, asked.A).boundingBox()), spot, `${what}: the button has been there since`);
+    const answered = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith(asked.A.id));
+    await press(page, spot);
+    assert.equal((await answered).status(), 200);
+    assert.deepEqual(await sentFor(page, asked), ['A allow'], what);
+    await left(page, asked.A);
+    assert.deepEqual(problems, []);
+    await context.close();
+  }
+});
+
+test('a press that decided one card closes the others for 0.8 s, though none of them moves', async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1920, height: 1080 }, prepare: withClock });
+  const asked = { A: askAs(app, 'permission', 'A', 1) };
+  await ready(page, asked.A);
+  asked.B = askAs(app, 'permission', 'B', 1);
+  await ready(page, asked.B);
+  const [a, b] = [centre(await allowOf(page, asked.A).boundingBox()), centre(await allowOf(page, asked.B).boundingBox())];
+  await holdClock(page);
+  await press(page, b);
+  await press(page, a);
+  await runClock(page);
+  await left(page, asked.B);
+  assert.deepEqual(await sentFor(page, asked), ['B allow']);
+  assert.deepEqual([centre(await allowOf(page, asked.A).boundingBox()), await page.evaluate(() => [document.querySelector('.dock-body').scrollTop, scrollY])], [a, [0, 0]], 'A stands where it stood');
+  await ready(page, asked.A);
+  await press(page, a);
+  await left(page, asked.A);
+  assert.deepEqual(await sentFor(page, asked), ['B allow', 'A allow']);
+  assert.deepEqual(problems, []);
+});
+
+test('the band moved on the screen by the page — which got shorter under its scroll place, or went to a strip that was opened or to a field a key put the cursor in, or back to the view before, or lost or got a banner — takes no press for 0.8 s', async (t) => {
+  const app = await start(t);
+  const at = Date.now() - 1000;
+  let lost = false;
+  const moves = {
+    'a request less': { viewport: { width: 1920, height: 945 }, go: (page, asked) => withdraw(app, asked.B) },
+    'another session': { viewport: { width: 1366, height: 633 }, go: (page) => page.locator('.strip').nth(1).click() },
+    'a banner put away': { viewport: { width: 1366, height: 633 }, top: true, go: (page) => page.locator('.banner.is-skipped .linkish').click() },
+    'a key that brings the open session\'s strip into sight': { viewport: { width: 1366, height: 633 }, top: true, open: 'last', go: (page) => page.keyboard.press('j') },
+    'the key to the search, at the page\'s top': { viewport: { width: 1366, height: 633 }, go: (page) => page.keyboard.press('/') },
+    // The page goes to the top of the view that comes back, and the browser may put it at the place it kept for that view first.
+    'the browser\'s Back': { viewport: { width: 1366, height: 633 }, open: 'last', go: (page) => page.evaluate(() => history.back()) },
+    'the key to the composer, below in the page': { viewport: { width: 1366, height: 633 }, top: true, open: 'last', go: (page) => page.keyboard.press('n') },
+    'a key that brings another turn\'s row into sight': { viewport: { width: 1366, height: 633 }, top: true, open: 'last', go: (page) => page.keyboard.press('[') },
+    'the banner of a tower that hooks cannot find': { viewport: { width: 1366, height: 633 }, top: true, go: () => { lost = true; app.tower.broadcast('pilot', { ids: [] }); } },
+    // Nothing of the band is drawn for it: the browser alone tells of the page's new scroll place, in its next frame.
+    'a page shorter by something else': { viewport: { width: 1366, height: 633 }, go: (page) => page.evaluate(async () => {
+      const told = new Promise((done) => { document.addEventListener('scroll', done, { once: true }); });
+      Object.assign(document.querySelector('.layout').style, { maxHeight: '200px', overflow: 'hidden' });
+      await told;
+    }) },
+  };
+  for (const [what, { viewport, top = false, open: which = null, go }] of Object.entries(moves)) {
+    const { page, context, problems } = await open(t, app.url, {
+      viewport,
+      prepare: async (p) => {
+        await withClock(p);
+        await p.route('**/api/health**', async (route) => {
+          const response = await passOn(route);
+          const body = response && await bodyOf(response, route);
+          if (body) await route.fulfill({ response, json: { ...body, hooks: { ...(body.hooks ?? {}), unanswered: { at, cause: 'approval' } }, state: { ...body.state, ...(lost ? { found: false, foundError: 'tower.json: ENOSPC' } : {}) } } });
+        });
+      },
+    });
+    lost = false;
+    await page.locator('.banner.is-skipped').waitFor();
+    if (what === 'a request less') await page.evaluate(() => { location.hash = '#/jobs'; });
+    if (which === 'last') {
+      await page.evaluate(() => { location.hash = [...document.querySelectorAll('.rack-pane a.strip')].at(-1).getAttribute('href'); });
+      await page.locator('.strip.is-selected').waitFor();
+    }
+    const asked = { A: askAs(app, 'permission', 'A', 1) };
+    await ready(page, asked.A);
+    if (what === 'a request less') { asked.B = askAs(app, 'permission', 'B', 1); await ready(page, asked.B); }
+    await page.mouse.move(viewport.width - 40, viewport.height - 40);
+    await page.mouse.wheel(0, top ? -5000 : 5000);
+    await page.waitForFunction((up) => (up ? scrollY === 0 : scrollY > 0 && document.querySelector('.dock').getBoundingClientRect().top === 0), top);
+    for (const a of Object.values(asked)) await ready(page, a);
+    const before = centre(await allowOf(page, asked.A).boundingBox());
+    await holdClock(page);
+    await go(page, asked);
+    await passUntil(page, 'the band has moved', (y) => { const r = document.querySelector('.approval .btn.is-primary').getBoundingClientRect(); return Math.abs(r.top + r.height / 2 - y) > 20 ? true : null; }, before.y, 10);
+    await press(page, centre(await allowOf(page, asked.A).boundingBox()));
+    await runClock(page);
+    await page.waitForTimeout(300);
+    assert.deepEqual(await sentFor(page, asked), [], `${what}: a press at once decides nothing`);
+    await ready(page, asked.A);
+    await press(page, centre(await allowOf(page, asked.A).boundingBox()));
+    await left(page, asked.A);
+    assert.deepEqual(await sentFor(page, asked), ['A allow'], what);
+    assert.deepEqual(problems, []);
+    await context.close();
+  }
+});
+
+test('a request that leaves above the card being read leaves that card and its buttons where they are, whatever the kind and however it left', async (t) => {
+  const app = await start(t);
+  const decide = (a) => fetch(`${app.base}/api/approvals/${a.id}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-centaur-token': app.token }, body: JSON.stringify({ decision: 'deny', note: '', shownLength: a.command?.length }) });
+  const leaves = {
+    'decided on another page': async (a) => { assert.equal((await decide(a)).status, 200); },
+    'its wait ran out': (a) => withdraw(app, a, 'timeout'),
+    'its session ended': (a) => withdraw(app, a, 'ended'),
+  };
+  const cases = [
+    ['gate', 3, 'decided on another page', { width: 1366, height: 633 }], ['gate', 15, 'its session ended', { width: 1280, height: 720 }],
+    ['permission', 3, 'its wait ran out', { width: 1366, height: 633 }], ['permission', 15, 'decided on another page', { width: 1920, height: 945 }],
+    ['plan', 6, 'its session ended', { width: 1280, height: 720 }], ['question', 3, 'its wait ran out', { width: 1366, height: 633 }],
+    ['gate', 8, 'decided on another page', { width: 1920, height: 945 }, 'A\'s end in sight'], ['permission', 8, 'its session ended', { width: 1920, height: 945 }, 'A\'s end in sight'],
+  ];
+  const jumped = [];
+  for (const [kind, n, how, viewport, ending = null] of cases) {
+    const { page, context, problems } = await open(t, app.url, { viewport });
+    const asked = {};
+    for (const who of ['A', 'B', 'C', 'D']) { asked[who] = askAs(app, kind, who, n); await wholeOf(page, asked[who]); }
+    // B read to its end: the wheel brings its buttons to the lower edge of the band, or A's last 4 px to the upper one.
+    const row = page.locator(`.approval[data-approval="${asked.B.id}"] .approval-act`);
+    const band = await page.locator('.dock-body').boundingBox();
+    await page.mouse.move(band.x + 5, band.y + band.height / 2);              // beside the boxes that scroll by themselves
+    const over = await page.locator(`.approval[data-approval="${asked.A.id}"]`).boundingBox();
+    await page.mouse.wheel(0, ending ? over.y + over.height - 4 - band.y : (await row.boundingBox()).y + 50 - (band.y + band.height));
+    await page.waitForTimeout(1000);
+    const spot = await row.boundingBox();
+    assert.ok(spot.y > band.y && spot.y + spot.height < band.y + band.height, 'B\'s buttons are in sight');
+    await leaves[how](asked.A);
+    await left(page, asked.A);
+    await page.waitForTimeout(300);
+    const now = await row.boundingBox();
+    // Where they were, or, in a card too short for that, as low as the band brings them: scrolled to its top.
+    const lowest = now.y + await page.locator('.dock-body').evaluate((el) => el.scrollTop);
+    if (Math.abs(now.y - Math.min(spot.y, lowest)) > 5) jumped.push(`${kind}, ${how}, ${viewport.width}×${viewport.height}${ending ? `, ${ending}` : ''}: ${Math.round(spot.y)} → ${Math.round(now.y)}`);
+    for (const a of Object.values(asked)) withdraw(app, a);
+    assert.deepEqual(problems, []);
+    await context.close();
+  }
+  assert.deepEqual(jumped, [], 'where B\'s buttons went from under the hand');
+});
+
+test('scrolling the band or the page by hand closes nothing, while the band is drawn again too: the card scrolled to takes the press at once', async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 633 } });
+  const asked = {};
+  for (const who of ['A', 'B', 'C']) { asked[who] = askAs(app, who === 'B' ? 'gate' : 'permission', who, 8); await ready(page, asked[who]); }
+  await page.evaluate(() => {
+    window.__closed = 0;
+    const look = () => { if (document.querySelector('.approval-act .btn[aria-disabled="true"]')) window.__closed += 1; requestAnimationFrame(look); };
+    requestAnimationFrame(look);
+    setInterval(() => window.dispatchEvent(new Event('resize')), 7);          // draws the band (relaid)
+  });
+  const rolled = async (x, y, dy) => {
+    await page.mouse.move(x, y);
+    for (let i = 0; i < 24; i += 1) { await page.mouse.wheel(0, i < 12 ? dy : -dy); await page.waitForTimeout(30); }
+  };
+  const band = centre(await page.locator('.dock-body').boundingBox());
+  await rolled(band.x, band.y, 90);
+  await rolled(1300, 600, 20);
+  assert.equal(await page.evaluate(() => window.__closed), 0, 'no frame with a closed button');
+  await page.mouse.move(band.x, band.y);
+  await page.mouse.wheel(0, 5000);
+  await page.waitForFunction(() => { const b = document.querySelector('.dock-body'); return b.scrollTop + b.clientHeight >= b.scrollHeight - 2; });
+  await press(page, centre(await allowOf(page, asked.C).boundingBox()));
+  await left(page, asked.C);
+  assert.deepEqual(await sentFor(page, asked), ['C allow']);
+  assert.deepEqual(problems, []);
+});
+
+test('the Tab key scrolls the band to the button it reaches, and that button takes the Enter at once', async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 633 } });
+  const asked = {};
+  for (const who of ['A', 'B', 'C']) { asked[who] = askAs(app, who === 'B' ? 'gate' : 'permission', who, 8); await ready(page, asked[who]); }
+  await page.evaluate(() => {
+    window.__shut = [];
+    document.addEventListener('focusin', (e) => requestAnimationFrame(() => requestAnimationFrame(() => { if (e.target.matches('.approval-act .btn[aria-disabled="true"]')) window.__shut.push(e.target.textContent.trim()); })));
+    document.querySelector('.dock-head').focus({ preventScroll: true });
+  });
+  for (let i = 0; i < 30 && !await allowOf(page, asked.C).evaluate((el) => el === document.activeElement); i += 1) { await page.keyboard.press('Tab'); await page.waitForTimeout(50); }
+  assert.ok(await page.locator('.dock-body').evaluate((el) => el.scrollTop) > 100, 'the band went with the focus');
+  assert.deepEqual(await page.evaluate(() => window.__shut), [], 'no button was closed as the focus reached it');
+  await page.keyboard.press('Enter');
+  await left(page, asked.C);
+  assert.deepEqual(await sentFor(page, asked), ['C allow']);
+  assert.deepEqual(problems, []);
+});
+
+/** What can lie over the band, each as a person opens it, and every way it goes: of its own accord, or by a key. */
+const CLOSE = (box) => (page) => page.locator(`${box} .modal-head .btn`).click();
+const ESC = (page) => page.keyboard.press('Escape');
+const BEHIND = (page) => page.mouse.click(4, page.viewportSize().height - 4);
+const menu = async (page) => { await page.click('.top .ap-chip'); await page.waitForSelector('.ap-menu'); };
+const COVERS = {
+  'the connections': { open: (page) => page.click('.top-clients'), box: '.clients', ways: { 'its own button': CLOSE('.clients'), 'the page behind it': BEHIND, Escape: ESC } },
+  'the key sheet': { open: (page) => page.keyboard.press('?'), box: '.key-sheet', ways: { 'its own button': CLOSE('.key-sheet'), 'the page behind it': BEHIND, Escape: ESC, 'its key': (page) => page.keyboard.press('?') } },
+  'the info sheet': { open: (page) => page.keyboard.press('i'), box: '.info-sheet', ways: { 'its own button': CLOSE('.info-sheet'), Escape: ESC } },
+  'the raw records': { open: (page) => page.locator('.flow .linkish', { hasText: word('act.raw') }).first().click(), box: '.drawer', ways: { 'its own button': (page) => page.locator('.drawer-head .btn').click(), 'the page behind it': BEHIND, Escape: ESC } },
+  'the account sheet': { open: async (page) => { await menu(page); await page.locator('.ap-menu .ap-declare').first().click(); }, box: '.ap-sheet', ways: { 'its own button': CLOSE('.ap-sheet'), Escape: ESC } },
+  'the autopilot\'s popover': { open: menu, box: '.ap-menu', ways: { 'the chip': (page) => page.click('.top .ap-chip'), Escape: ESC, 'its own button': (page) => page.click('.ap-menu .ap-off') } },
+  'the view\'s popover': { open: (page) => page.click('.top .view-btn'), box: '.view-menu', ways: { 'the button': (page) => page.click('.top .view-btn'), Escape: ESC } },
+};
+/** Turns pilot.enabled on, so that the head has the autopilot's chip. */
+async function pilotOn(app) {
+  fs.writeFileSync(app.state.configFile(), JSON.stringify({ pilot: { enabled: true } }));
+  assert.equal((await fetch(`${app.base}/api/policy/ack`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-centaur-token': app.token }, body: '{}' })).status, 200);
+}
+
+test('what lay over the band went — a sheet, the raw records, a popover of the head, however it was closed — and its buttons take no press for 0.8 s, and then do', { timeout: 180_000 }, async (t) => {
+  const app = await start(t);
+  await pilotOn(app);
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 768 }, prepare: withClock });
+  await page.waitForSelector('.top .ap-chip');
+  await deck(page, DEMO(3));
+  const wrong = [];
+  for (const [what, { open: opened, box, ways }] of Object.entries(COVERS)) for (const [way, go] of Object.entries(ways)) {
+    const asked = { A: askAs(app, 'permission', 'A', 1) };
+    await ready(page, asked.A);
+    await opened(page);
+    await page.waitForSelector(box);
+    await holdClock(page);                                                    // and what its opening moved has settled
+    await go(page);
+    await page.waitForSelector(box, { state: 'detached' });
+    await press(page, centre(await allowOf(page, asked.A).boundingBox()));
+    await runClock(page);
+    await page.waitForTimeout(150);
+    if ((await sentFor(page, asked)).length) wrong.push(`${what}, closed by ${way}`);
+    else {
+      await ready(page, asked.A);
+      await press(page, centre(await allowOf(page, asked.A).boundingBox()));
+    }
+    await left(page, asked.A);
+    assert.deepEqual(await sentFor(page, asked), ['A allow'], `${what}, closed by ${way}: one press after 0.8 s decides`);
+    await page.evaluate(() => { window.__sent = []; });
+  }
+  assert.deepEqual(wrong, [], 'where a press at once decided');
+  assert.deepEqual(problems, []);
+});
+
+// The browser draws an open select list itself, over the page and past the band's edge, and a page in this browser cannot
+// press in it: the choice is made as the list makes it, and the press comes right after.
+test('an option chosen in a select list, which can lie over the band — the buttons take no press for 0.8 s, and then do', async (t) => {
+  const app = await start(t);
+  app.desk.poolAdd('test drafts', { origin: 'typed', snippet: false, by: 'test' });
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 768 }, prepare: withClock });
+  await page.waitForSelector('.pool-to');
+  const asked = { A: askAs(app, 'permission', 'A', 1) };
+  await ready(page, asked.A);
+  await holdClock(page);
+  await page.selectOption('.pool-to', { index: 1 });
+  await press(page, centre(await allowOf(page, asked.A).boundingBox()));
+  await runClock(page);
+  await page.waitForTimeout(300);
+  assert.deepEqual(await sentFor(page, asked), [], 'a press at once decides nothing');
+  await ready(page, asked.A);
+  await press(page, centre(await allowOf(page, asked.A).boundingBox()));
+  await left(page, asked.A);
+  assert.deepEqual(await sentFor(page, asked), ['A allow']);
+  assert.deepEqual(problems, []);
+});
+
+test('two Enters on a sheet\'s Close decide nothing: the focus goes back to the Allow it was opened from, and that takes no Enter for 0.8 s', async (t) => {
+  const app = await start(t);
+  const { page, problems } = await open(t, app.url, { viewport: { width: 1366, height: 768 }, prepare: withClock });
+  const asked = { A: askAs(app, 'permission', 'A', 1) };
+  await ready(page, asked.A);
+  await allowOf(page, asked.A).focus();
+  await page.keyboard.press('?');
+  await page.waitForSelector('.key-sheet');
+  await holdClock(page);
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.key-sheet', { state: 'detached' });
+  assert.ok(await allowOf(page, asked.A).evaluate((el) => el === document.activeElement), 'the focus is back on Allow');
+  await page.keyboard.press('Enter');
+  await runClock(page);
+  await page.waitForTimeout(300);
+  assert.deepEqual(await sentFor(page, asked), [], 'the second Enter decides nothing');
+  await ready(page, asked.A);
+  await page.keyboard.press('Enter');
+  await left(page, asked.A);
+  assert.deepEqual(await sentFor(page, asked), ['A allow']);
+  assert.deepEqual(problems, []);
+});
+
+test('a press on an Allow in sight beside an open popover of the head decides at once: it closes the popover too, and is not taken for a press that was meant for it — with the focus in the popover and the page scrolled as well', async (t) => {
+  const app = await start(t);
+  await pilotOn(app);
+  for (const [what, width] of [['the autopilot\'s popover', 1366], ['the view\'s popover', 1024]]) for (const scrolled of [false, true]) {
+    const { page, context, problems } = await open(t, app.url, { viewport: { width, height: 768 } });
+    await page.waitForSelector('.top .ap-chip');
+    const asked = { A: askAs(app, 'permission', 'A', 1) };
+    await ready(page, asked.A);
+    await COVERS[what].open(page);
+    await page.waitForSelector(COVERS[what].box);
+    if (scrolled) {
+      await page.locator(`${COVERS[what].box} :is(button, input)`).first().focus();
+      await page.mouse.move(width / 2, 740);
+      await page.mouse.wheel(0, 400);
+      await page.waitForFunction(() => window.scrollY === 400);
+      await ready(page, asked.A);
+    }
+    const spot = centre(await allowOf(page, asked.A).boundingBox());
+    assert.ok(await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.approval .btn.is-primary'), spot), `${what}: Allow is in sight`);
+    await press(page, spot);
+    await left(page, asked.A);
+    assert.deepEqual(await sentFor(page, asked), ['A allow'], what);
+    assert.equal(await page.locator(COVERS[what].box).count(), 0, `${what} is closed`);
+    if (scrolled) assert.notEqual(await page.evaluate(() => window.scrollY), 0, `${what} going does not take the page to its top`);
+    assert.deepEqual(problems, []);
+    await context.close();
+  }
+});
+
+test('a press beside an open popover of the head — on nothing that can be pressed, on the page\'s name, or on the words of the card, after a press on its Allow that was let go elsewhere too — closes it, and the Allow it lay over takes no press for 0.8 s, and then does', async (t) => {
+  const app = await start(t);
+  await pilotOn(app);
+  for (const [what, opener] of [['the autopilot\'s popover', '.top .ap-chip'], ['the view\'s popover', '.top .view-btn']]) for (const on of ['nothing', 'the page\'s name', 'the card\'s words', 'the card\'s words, a press on Allow let go elsewhere before']) {
+    const { box } = COVERS[what];
+    const { page, context, problems } = await open(t, app.url, { viewport: { width: 390, height: 740 }, prepare: withClock });
+    await page.waitForSelector('.top .ap-chip');
+    const asked = { A: askAs(app, 'gate', 'A', 4) };
+    await page.waitForSelector('.dock-head');
+    if (await page.locator('.approval').count() === 0) await page.click('.dock-head');
+    await ready(page, asked.A);
+    if (on.endsWith('before')) {
+      const spot = centre(await allowOf(page, asked.A).boundingBox());
+      await page.mouse.move(spot.x, spot.y);
+      await page.mouse.down();
+      await page.mouse.move(200, 20);
+      await page.mouse.up();
+    }
+    await page.click(opener);
+    await page.waitForSelector(box);
+    await holdClock(page);
+    // A place where the popover lies over Allow, and one beside it: at the same height and no button, the page's name, a
+    // link to where the page already is, or words of the card that are in sight.
+    const spots = await page.evaluate(({ sel, id, name, words }) => {
+      const m = document.querySelector(sel).getBoundingClientRect();
+      const r = document.querySelector(`.approval[data-approval="${id}"] .btn.is-primary`).getBoundingClientRect();
+      const [left, top, right, bottom] = [Math.max(m.left, r.left), Math.max(m.top, r.top), Math.min(m.right, r.right), Math.min(m.bottom, r.bottom)];
+      if (right - left < 8 || bottom - top < 6) return null;
+      const over = { x: (left + right) / 2, y: (top + bottom) / 2 };
+      const at = document.querySelector('.top .brand').getBoundingClientRect();
+      if (words) {
+        const card = document.querySelector(`.approval[data-approval="${id}"]`);
+        for (const line of card.querySelectorAll('h2, p, pre, .approval-label')) {
+          const q = line.getBoundingClientRect();
+          for (let x = q.left + 3; x < q.right; x += 5) for (let y = q.top + 3; y < q.bottom; y += 5) {
+            const el = document.elementFromPoint(x, y);
+            if (el && card.contains(el) && !el.closest('button, a, input')) return { over, beside: { x, y } };
+          }
+        }
+        return null;
+      }
+      const beside = name ? [{ x: at.left + 6, y: (at.top + at.bottom) / 2 }].find(({ x, y }) => document.elementFromPoint(x, y)?.closest('a.brand')) : [2, innerWidth - 3].flatMap((x) => [m.top + 4, over.y, m.bottom + 12].map((y) => ({ x, y })))
+        .find(({ x, y }) => { const el = document.elementFromPoint(x, y); return el && !el.closest(`${sel}, button, a, input, select, textarea`); });
+      return beside ? { over, beside } : null;
+    }, { sel: box, id: asked.A.id, name: on === 'the page\'s name', words: on.startsWith('the card') });
+    assert.ok(spots, `${what} lies over Allow, and there is a place beside it`);
+    await press(page, spots.beside);
+    await page.waitForSelector(box, { state: 'detached' });
+    await press(page, spots.over);
+    await runClock(page);
+    await page.waitForTimeout(300);
+    assert.deepEqual(await sentFor(page, asked), [], `${what}, a press on ${on}: the second press decides nothing`);
+    await ready(page, asked.A);
+    await press(page, spots.over);
+    await left(page, asked.A);
+    assert.deepEqual(await sentFor(page, asked), ['A allow'], what);
+    assert.deepEqual(problems, []);
+    await context.close();
+  }
 });
 
 // ── what the overview carries ───────────────────────────────────────────────────────────────────

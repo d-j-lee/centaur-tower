@@ -127,8 +127,10 @@ export function stateWords(state, basis) {
   return basis === 'inferred' ? `${word} ${t('wd.inferred')}` : word;
 }
 
+/** The signals of a session at work that gets nowhere, each with its count: calls that fail, or are refused, in a row. */
+export const LOOP_SIGNALS = ['error_loop', 'blocked_loop'];
 /** The signals a line tells: the ones that need the human, and the alarms (src/core/feed.js TOLD_SIGNALS says the same). */
-const TOLD = new Set([...NEEDS_YOU, 'error_loop', 'context_high', 'check_failed']);
+const TOLD = new Set([...NEEDS_YOU, ...LOOP_SIGNALS, 'context_high', 'check_failed']);
 
 /**
  * The one signal every line about a session tells, or null: a turn that failed, whose usage limit lifted with no prompt
@@ -152,7 +154,7 @@ export function toldSignal({ state, reason, until, auto, signal } = {}) {
 }
 
 /**
- * A signal's name with what it carries, as every surface names it (a line, a strip, the briefing): its count ("같은 실패
+ * A signal's name with what it carries, as every surface names it (a line, a strip, the briefing): its count ("연속 실패
  * 3회"); for a stop by a usage limit, the time it lifts when that is known ("사용 한도로 멈춤 · 14:20에 풀림"), placed by
  * `now` (clockAt) — and where Claude Code continues by itself then (`auto`, D87), that it does, an estimate: not for a
  * limit more than a day away, which its documents say it does not wait for (as web/js/delivery.js says the same session).
@@ -171,7 +173,7 @@ export function signalWords(sig, now) {
 }
 
 /**
- * "같은 실패 3회", "질문": a signal's name (signalWords). `level` picks the colour: 3 blocked on the human … 0 for
+ * "연속 실패 3회", "질문": a signal's name (signalWords). `level` picks the colour: 3 blocked on the human … 0 for
  * information. `until` and `now`: when a stop by a usage limit lifts, and the time to place it by; `auto`: Claude Code
  * continues by itself then.
  */
@@ -181,7 +183,7 @@ export function signalLabel(code, n, level, { until = null, now, auto = false } 
 }
 
 /**
- * The told signal's name, or '' when its words count something (같은 실패 {n}회) and the count is not known: a line says
+ * The told signal's name, or '' when its words count something (연속 실패 {n}회) and the count is not known: a line says
  * the signal with its number or not at all. The context signal's number is the context in use; a stop by a usage limit
  * says when it lifts, placed by `now`.
  */
@@ -441,8 +443,8 @@ export function glanceLine(entry, now, { width = 80, cells = roughCells } = {}) 
 /**
  * A fleet entry's short tag in the fleet line: how long it has waited for the human; for a finished turn the alarm every
  * line tells of it (toldSignal: "오류로 턴이 끝남", "검사 실패 · 변경 없음"), else failing checks in the evidence's word,
- * else "보고" while its report is unread; a warning ⚠ on a working one. A working session's `since` is only its last
- * record, so it gets no age.
+ * else "보고" while its report is unread ("중단됨" where the human cut the turn); a warning ⚠ on a working one. A working
+ * session's `since` is only its last record, so it gets no age.
  */
 function fleetTag(e, now) {
   if (e.state === 'your_turn') {
@@ -450,9 +452,9 @@ function fleetTag(e, now) {
     const words = told && !NEEDS_YOU.has(told.code) ? toldWords(told, e.context?.pct, now) : '';
     if (words) return [[toldStyle(told, e.context?.pct), ` ${words}`]];
     if (e.evidence === 'failing') return [['', ' '], ...evidenceLabel('failing')];
-    return e.unread ? [[STATE_STYLE.your_turn, ` ${t('wd.report')}`]] : [];
+    return e.unread ? [[STATE_STYLE.your_turn, ` ${t(e.reason === 'interrupted' ? 'turn.state.interrupted' : 'wd.report')}`]] : [];
   }
-  if (e.signal && e.signal.level >= 2 && !NEEDS_YOU.has(e.signal.code)) return [['red', ` ⚠${e.signal.code === 'error_loop' && e.signal.n ? e.signal.n : ''}`]];
+  if (e.signal && e.signal.level >= 2 && !NEEDS_YOU.has(e.signal.code)) return [['red', ` ⚠${LOOP_SIGNALS.includes(e.signal.code) && e.signal.n ? e.signal.n : ''}`]];
   if (e.state === 'needs_you' && typeof e.since === 'number') return [['dim', ` ${ago(now - e.since)}`]];
   return [];
 }
@@ -538,7 +540,7 @@ export function fleetPlan(fleet, opts = {}) {
 
 // The cockpit asks for the same plan two or three times a second and on every key (row B, the names it draws, a
 // redraw): the last plan is given again for as long as everything it is drawn from is the same, for the same counter
-// (`cells`). Its key is what the line draws — each badge's facts as drawn, the state and unread report that decide what
+// (`cells`). Its key is what the line draws — each badge's facts as drawn, the state and unread turn that decide what
 // folds and what hides, the approvals and queue the counts draw, the fleet's counts, the language, the width — so a
 // change in anything drawn makes a new plan.
 let lastPlan = null;
@@ -589,7 +591,7 @@ function planFleet(fleet, { now = 0, width = 80, cells = roughCells, keepActive 
   const active = all.filter((e) => e.state !== 'idle');
   const idle = all.length - active.length;
   // The sessions that may go into "외 n", the least urgent first: those at work or at rest with nothing to read, then the
-  // unread reports (◆ 보고), which wait for the human's reading. One that waits for the human (needs_you) is never
+  // unread turns (◆: a report, or a turn that was cut), which wait for the human's reading. One that waits for the human (needs_you) is never
   // hidden: the counts come before that.
   const report = (e) => e.state === 'your_turn' && e.unread === true;
   const rest = active.filter((e) => e.state !== 'needs_you' && !report(e));
@@ -610,7 +612,7 @@ function planFleet(fleet, { now = 0, width = 80, cells = roughCells, keepActive 
   };
   // Names at 14 cells, then 10; then the idle sessions folded into a count; then the least urgent sessions into "외 n",
   // one at a time; only then names of 8 and of 6 cells, each again from every session to as many hidden as may be.
-  // An unread report goes into "외 n" only once no name, however short, leaves room for it. With `foldIdle` the resting
+  // An unread turn goes into "외 n" only once no name, however short, leaves room for it. With `foldIdle` the resting
   // sessions are folded from the first. `keepActive` folds them before the names of the sessions at work narrow.
   const tries = foldIdle ? [[14, true, 0]] : keepActive ? [[14, false, 0], [14, true, 0], [10, false, 0]] : [[14, false, 0], [10, false, 0]];
   if (keepActive) {
@@ -729,6 +731,15 @@ export function wakeLabel(turn) {
   if (wake === 'peer') return status === 'handback' ? t('turn.wake.peer.handback') : t('turn.wake.peer');
   return status === 'completed' ? t('turn.wake.task_done') : status === 'failed' ? t('turn.wake.task_done.failed') : t('turn.wake.task_done.update');
 }
+
+/**
+ * What stands for the words of a turn that has none to show and does not say what woke it: the human's own prompt held no
+ * text (an image alone); with no prompt of theirs, the work goes on from an earlier conversation.
+ * @param {{human?:boolean}} turn
+ */
+export const wordlessLabel = (turn) => t(turn?.human === true ? 'turn.noText' : 'turn.continued');
+/** A ledger entry's own words (src/core/flow.js decisionsOf); a prompt that held none says so. '' for any other without words. */
+export const entryText = (x) => x?.text || (x?.kind === 'prompt' ? wordlessLabel({ human: true }) : '');
 
 /**
  * What happened since the human last looked (src/core/flow.js sinceOf, one row's; or fleetSince, the fleet's, which says in
@@ -977,6 +988,17 @@ export function compactionWords(compaction) {
  */
 export function hookErrorsWords(grew) {
   return grew === true ? [['yellow', t('hook.grew')], sep(), ['bold', 'centaur doctor']] : null;
+}
+
+/**
+ * That hooks cannot find this tower — its tower.json could not be written (health.state.found, src/cli/tower.js) —, what
+ * that means and what to look at, in groups: the page, the cockpit's stream and `centaur glance` say it alike. Null while
+ * they find it, and where nothing says whether they do (a snapshot, a cockpit that only reads beside no fresh glance).
+ * @param {{found?:boolean}|null|undefined} state @returns {[string,string][]|null}
+ */
+export function unfoundWords(state) {
+  if (state?.found !== false) return null;
+  return [['bold red', t('state.notFound')], sep(), ['', t('state.notFound.gate')], sep(), ['', t('state.notFound.left')], sep(), ['', t('state.notFound.look')]];
 }
 
 /** The bases of a job's status that are observations (src/core/jobs.js observedBasis, P4), and a subagent's transcript. */

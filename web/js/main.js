@@ -9,7 +9,7 @@ import { api, boardOutdated, isSnapshot, mergeLite, mergeOverview, snapshotMeta,
 import { Pieces, Rack, ReadGuide, nextUnseen, urgentOf } from './rack.js';
 import { STATE_GLYPH, accountLines, bandHead } from './words.js';
 import { Briefing } from './briefing.js';
-import { ApprovalDock, SkippedBanner, gaveBackOf } from './approvals.js';
+import { ApprovalDock, SkippedBanner, UnfoundBanner, gaveBackOf, lookAtBand } from './approvals.js';
 import { AgentDeck, Deck } from './deck.js';
 import { TimelineView } from './timeline.js';
 import { ArchiveView, SearchResults } from './panes.js';
@@ -17,7 +17,7 @@ import { RawDrawer } from './drawer.js';
 import { currentRoute, navigate, onRoute, sessionHash } from './route.js';
 import { keyOf } from './keys.js';
 import { Rail } from './pending.js';
-import { answerPolicyIs, launchIs } from './notes.js';
+import { UnsentTexts, answerPolicyIs, launchIs } from './notes.js';
 import { FleetJobs } from './jobs.js';
 import { ClientsSheet, alarmWords, heardAlarm, alarmsShown } from './clients.js';
 import { useModal } from './modal.js';
@@ -25,7 +25,7 @@ import { freshNeeds, notify, notifyState, presenceOf } from './notify.js';
 import { showFavicon } from './favicon.js';
 import { FACES_KEY, ViewMenu, facesOnFrom, keepSameComputer, sameComputerKept } from './view.js';
 import { systemOf } from './deeplink.js';
-import { CHIP_WORD_PX, DeclareSheet, PilotChip, RestartBanner, inheritOf, journalBanners, journalBreak, offRefusal, refilled } from './pilot.js';
+import { CHIP_WORD_PX, DeclareSheet, PilotChip, RestartBanner, inheritOf, journalBanners, journalBreak, offRefusal, refilled, scopeWords } from './pilot.js';
 
 const STATES = ['needs_you', 'working', 'your_turn', 'idle'];
 const KEPT_DECKS = 8;
@@ -332,18 +332,23 @@ function App() {
     if (currentRoute().hash !== routeRef.current.hash) setRoute(currentRoute());
     return unsubscribe;
   }, []);
+  // Another view or session of the tower's page starts at its top (the next effect), so the browser keeps no scroll place
+  // for Back and Forward: it would put the page there first, and that reads as the human's own scrolling (approvals.js
+  // lookAtBand). A snapshot has nothing to press, and there the browser may bring a reload back to where it was read.
+  useEffect(() => { if (!isSnapshot) history.scrollRestoration = 'manual'; }, []);
   useEffect(() => {
     loadDetail();
-    // The document is what scrolls: another view or another session starts at its top. (The raw-record
+    // The document is what scrolls: another view, session or search starts at its top. (The raw-record
     // drawer and live updates are not part of the route, so neither moves the page.) The rack scrolls by
     // itself: the strip of the session now open is brought into sight there — after the page has gone to
     // its top, which would undo it where the end of the rack is below the window.
     if (routed.current) {
       window.scrollTo(0, 0);
       document.querySelector('.strip.is-selected')?.scrollIntoView?.({ block: 'nearest' });
+      lookAtBand();                          // the band came down with the page, under a hand that may press again (D19)
     }
     routed.current = true;
-  }, [route.view, route.id, route.agentId]);
+  }, [route.view, route.id, route.agentId, route.q]);
 
   // The width class follows the window; the rail takes the human's choice for the new width.
   useEffect(() => {
@@ -413,6 +418,8 @@ function App() {
       // The autopilot's accounts changed (a level, an off, a declaration, a direction, a person's line): the health says
       // how, and the directions are read again where it says the autopilot is on. No row of the board shows it.
       if (ev.type === 'pilot') { loadPilot(); return; }
+      // Hooks lost the tower, or find it again: the health says it with why, and the banner follows it. No row shows it.
+      if (ev.type === 'found') { loadAside(); return; }
       // The stream's heartbeat: now and then, everything again (what no news names, such as the health, changes too).
       if (ev.type === 'tick') {
         ticks += 1;
@@ -552,6 +559,7 @@ function App() {
         if (next !== routeRef.current.id && e.target.closest?.('.rack-pane a.strip')) strips[to].focus({ preventScroll: true });
         navigate(sessionHash(next));
         strips[to].scrollIntoView?.({ block: 'nearest' });
+        lookAtBand();
       } else if (routeRef.current.view === 'session' && deckKeys.current && k.length === 1 && deckKeys.current(k)) e.preventDefault();
     };
     window.addEventListener('keydown', onKey);
@@ -663,7 +671,9 @@ function App() {
     // Also when a board is on screen: its token no longer works (the tower restarted, or the token was rotated), and its
     // controls would do nothing.
     // The tower's own face first where faces are on (D96), at rest: the page says what to do, the face says nothing more.
-    return html`<div class="empty locked" style="margin:12vh auto">${ToolFace && html`<${ToolFace} state="idle" cls="is-locked" />`}<h2>Centaur Tower</h2>${claimNote}${lockedKeys({ restarted: !!overview, claim }).map((k) => html`<p key=${k}>${t(k)}</p>`)}</div>`;
+    // Under it, what the person typed here and did not send, and nothing else of the board: a new link starts the page over.
+    return html`<div class="empty locked" style="margin:12vh auto">${ToolFace && html`<${ToolFace} state="idle" cls="is-locked" />`}<h2>Centaur Tower</h2>${claimNote}${lockedKeys({ restarted: !!overview, claim }).map((k) => html`<p key=${k}>${t(k)}</p>`)}
+      <${UnsentTexts} sessions=${sessions} scopeOf=${(part, scope) => scopeWords(directions, part, scope)} /></div>`;
   }
   if (error && !overview) {
     return html`<div class="empty" style="margin:12vh auto"><h2>Centaur Tower</h2>${claimNote}<p>${t('err.load', { m: explain(error) })}</p></div>`;
@@ -722,12 +732,13 @@ function App() {
         <button class="ghost" onClick=${() => setSheet('keys')} title=${t('pg.help.h')} aria-label=${t('pg.help.h')}>?</button>
         <${ViewMenu} faces=${facesOn} onFaces=${switchFaces} snapshot=${isSnapshot} local=${health?.launch && typeof health.launch === 'object' && health.launch.off !== true ? sameComputer : null} onLocal=${switchSameComputer} />
         <button class="ghost" onClick=${toggleLang} lang=${lang === 'ko' ? 'en' : 'ko'} translate=${false}>${t('nav.lang')}</button>
-        <span class=${cx('live', offline && 'is-off')} title=${isSnapshot ? '' : t('watch.tip')}><i></i>${isSnapshot ? t('live.snapshot') : link === 'down' ? t('live.off') : unanswered ? t('live.unanswered') : link === 'live' ? t('live.on') : t('live.connecting')}</span>
+        <span class=${cx('live', offline && 'is-off')} title=${isSnapshot ? '' : t(health?.state?.found === false ? 'state.notFound' : 'watch.tip')}><i></i>${isSnapshot ? t('live.snapshot') : link === 'down' ? t('live.off') : unanswered ? t('live.unanswered') : link === 'live' ? t('live.on') : t('live.connecting')}</span>
       </div>
     </header>
     <div class="shell">
       ${isSnapshot && html`<div class="banner">${t('snapshot.banner', { at: clock(snapshotMeta.generatedAt, true) })}</div>`}
       ${offline && html`<div class="banner is-offline" role="status">${t('offline.banner', { at: clock(updatedAt, true) })}</div>`}
+      <${UnfoundBanner} state=${health?.state} />
       ${health?.hooks?.unanswered && html`<${SkippedBanner} unanswered=${health.hooks.unanswered} />`}
       ${pilotOn && !restartShut && directions && html`<${RestartBanner} partitions=${directions.partitions}
         onReview=${(id) => { setOpenDirection(id); navigate('#/'); }} onClose=${() => setRestartShut(true)} />`}

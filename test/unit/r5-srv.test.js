@@ -322,7 +322,7 @@ test('S4: a decision the journal could not take is written on a later heartbeat,
 
   fs.rmdirSync(journal);                                   // there is room again; nobody decides anything
   await waitFor(async () => (await health()).writable);
-  assert.deepEqual(await health(), { writable: true, lastError: null });
+  assert.deepEqual(await health(), { writable: true, lastError: null, found: true, foundError: null });
   assert.deepEqual(decisions(app.state), [[a.id, 'deny']], 'the decision is in the journal after all');
 });
 

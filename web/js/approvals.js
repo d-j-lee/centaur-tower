@@ -28,6 +28,7 @@ import { api, isSnapshot } from './api.js';
 import { sessionHash } from './route.js';
 import { gaveBackWhy, gaveBackHead } from './pending.js';
 import { nameText } from './rack.js';
+import { unfoundWords } from './words.js';
 
 // Up to this many requests are shown as cards right away where there is room; more than that, or a
 // small window, starts as one bar that opens on request.
@@ -43,8 +44,9 @@ const CARDS_SHOWN = 5;
 const NOTE_MAX = 500;      // what the tower keeps of a note
 const PLAN_NOTE_MAX = 4000; // what the tower keeps of a plan's feedback (design-answer §5.1)
 const OTHER_MAX = 2000;     // what a question's own answer may hold (src/core/answer.js MAX_OTHER)
-// Allow and Deny do nothing for this long after their card comes on screen or moves: a press that
-// was aimed at whatever was there a moment ago must not become a decision.
+// Allow and Deny do nothing for this long after their card comes on screen or moves there by anything but the human's own
+// scrolling, after what lay over the band was closed, or after a press decided another card: a press that was aimed at
+// whatever was there a moment ago must not become a decision.
 const SETTLE_MS = 800;
 // A request the gate gave back to the terminal stays in the band of its session this long (ARCHITECTURE, the approvals area).
 const GIVEN_BACK_MS = 10 * 60_000;
@@ -254,9 +256,21 @@ export function skippedWords(unanswered) {
 export function SkippedBanner({ unanswered }) {
   const said = skippedWords(unanswered);
   const [closed, setClosed] = useState(null);
+  useLayoutEffect(() => { lookAtBand(); }, [closed]);          // put away, it draws nothing but itself: the band moves up
   if (!said || closed === said.at) return null;
   return html`<div class="banner is-skipped" role="status">${t(said.key, said.vars)}
     <button class="linkish" onClick=${() => setClosed(said.at)}>${t('act.close')}</button></div>`;
+}
+
+/**
+ * The page's alarm while hooks cannot find this tower (health.state.found), under the header in every view: what that
+ * means, and why tower.json was not written. It stands until the tower says it is found, so it has no Close.
+ * @param {{state:object|null|undefined}} props the health's state
+ */
+export function UnfoundBanner({ state }) {
+  const said = unfoundWords(state);
+  if (!said) return null;
+  return html`<div class="banner is-alarm is-unfound" role="alert">${said.map((p) => p[1]).join('')}${state.foundError && html` <span class="mono" translate=${false}>${state.foundError}</span>`}</div>`;
 }
 
 /**
@@ -435,6 +449,46 @@ function controlsAt(card) {
 }
 const moved = (a, b) => a.length !== b.length || a.some((v, i) => Math.abs(v - b[i]) > 1);
 
+/**
+ * What starts every card's moment again at once (useSettle's hold, by the card), beside each card's look at its own place:
+ * a press that decided one of them (useCard) closes the others, and the cards moved on the screen together (lookAtBand).
+ */
+const holds = new Map();
+const holdCards = (but = null) => { for (const [card, hold] of holds) if (card !== but) hold(); };
+
+/** What every useSettle on the page does as something that lay over it goes: the cards' and the other confirmations'. */
+const settles = new Set();
+/**
+ * What lay over the page is being closed — a sheet or the raw records (modal.js), a popover of the page's head (pilot.js,
+ * view.js), a select list an option was chosen in (ApprovalDock) —: every button that keeps useSettle's moment, a card's or
+ * another confirmation's, waits it again, for any of them may be what is uncovered, or what the focus goes back to.
+ * @param {Element|null} [pressed] what the press that closes it is on: where that is such a button itself, in sight beside
+ *   what lay over the page, the press was meant for it, and it (with its card) does not wait
+ */
+export function holdConfirms(pressed = null) { for (const uncovered of settles) uncovered(pressed); }
+
+/** Where the band's cards stood on the screen when last looked at: their box and the scroll places that move it; null while none is drawn. */
+let stood = null;
+/**
+ * The cards moved on the screen together, each where it was in the band (controlsAt sees no change), and the human did not
+ * scroll them: a card left and the band or the page, shorter now, went back to its new end; the browser held its scroll
+ * place by something else; the page scrolled itself for a strip pressed, for j or k (main.js), for a turn chosen (flow.js),
+ * for the restart banner (pilot.js), or to a field it put the cursor in; a banner above was put away. Then every card waits
+ * its moment again: another card's Allow may have come under a hand that is still pressing.
+ * The human's own scrolling is not that. The browser tells of it (`scrolled`) before anything is drawn in its place, so a
+ * place that changed untold is not theirs; one told of is, unless what is scrolled got too short for the place it was at.
+ * Looked at after every drawing of the band, at every scroll of the band or the page, and as the focus moves below or above it.
+ * @param {boolean} [scrolled]
+ */
+export function lookAtBand(scrolled = false) {
+  const was = stood;
+  const body = document.querySelector('.dock-body');
+  const page = document.documentElement;
+  stood = body && { body, at: [body.getBoundingClientRect().top, body.scrollTop], places: [body.scrollTop, window.scrollY], ends: [body.scrollHeight - body.clientHeight, page.scrollHeight - page.clientHeight] };
+  if (!stood || was?.body !== body || !moved(was.at, stood.at)) return;
+  if (!scrolled || stood.ends.some((end, i) => end < was.ends[i] && was.places[i] > end + 1)) holdCards();
+}
+
 /** How long a card waits before it asks again for a command it could not have: 1 s, twice as long each time, up to 30 s. */
 const RETRY_MS = 1000;
 const RETRY_MAX_MS = 30_000;
@@ -493,13 +547,13 @@ function Clock({ deadline, requestedAt, kind = 'gate', headless = false }) {
 
 /**
  * The moment a card's decision buttons wait (D19, D41), the one rule every card of the band keeps: after every drawing,
- * where its buttons are is looked at (controlsAt) — new here, or not where they were, they wait SETTLE_MS; the whole record
- * arriving starts the moment again (hold(), the card's to call); a card drawn or moved while the page was hidden waits from
- * when it is shown. A press counts from where it begins: one that began before the buttons were ready decides nothing,
- * however late it is let go, and a key held down from elsewhere never began here. Not ready is said with aria-disabled,
- * never the disabled attribute, which would drop the keyboard's focus. Only decisions take guard(): choosing an option is
- * not a decision and waits for nothing. The page's other confirmations keep the same rule (web/js/pilot.js DirectionHold),
- * each saying where its buttons are (`at`).
+ * where its buttons are is looked at (controlsAt) — new here, or not where they were, they wait SETTLE_MS; what lay over
+ * the page going (holdConfirms) and the whole record arriving (hold(), the card's to call) start the moment again; a card
+ * drawn or moved while the page was hidden waits from when it is shown. A press counts from where it begins: one that
+ * began before the buttons were ready decides nothing, however late it is let go, and a key held down from elsewhere never
+ * began here. Not ready is said with aria-disabled, never the disabled attribute, which would drop the keyboard's
+ * focus. Only decisions take guard(): choosing an option is not a decision and waits for nothing. The page's other
+ * confirmations keep the same rule (web/js/pilot.js DirectionHold), each saying where its buttons are (`at`).
  * @param {{current:Element|null}} card the card's element
  * @param {{at?:(card:Element) => number[]|null}} [o] where the buttons are, as numbers that change when they move; none
  *   while there are none. The band's cards by default (controlsAt)
@@ -511,7 +565,8 @@ export function useSettle(card, { at: placeOf = controlsAt } = {}) {
   const place = useRef(null);                    // where the buttons were when last looked at
   const readyAt = useRef(Infinity);
   const unseen = useRef(false);                  // drawn or moved while the page was in the background: not on screen yet
-  const pressAt = useRef(null);                  // when the press now going on began, if one is
+  const pressAt = useRef(null);                  // when the press now going on began, if one is,
+  const pressOn = useRef(null);                  // and the button it began on
   const timer = useRef(null);
   const forget = useRef(null);
   const hold = () => {
@@ -527,6 +582,10 @@ export function useSettle(card, { at: placeOf = controlsAt } = {}) {
     };
     timer.current = setTimeout(settle, SETTLE_MS);
   };
+  // The press that closed what lay over the page began on one of these buttons: it is theirs (onPress heard it first). One
+  // let go elsewhere is still remembered, so the button is asked for, not whether there was a press.
+  const uncovered = (pressed) => { if (!(pressed && pressOn.current?.contains(pressed))) hold(); };
+  useLayoutEffect(() => { settles.add(uncovered); return () => { settles.delete(uncovered); }; }, []);
   // After every drawing — the band draws its cards again whenever it was laid out anew — look where the buttons are.
   useLayoutEffect(() => {
     const at = card.current ? placeOf(card.current) : null;
@@ -544,15 +603,16 @@ export function useSettle(card, { at: placeOf = controlsAt } = {}) {
   const onPress = (e) => {
     if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
     clearTimeout(forget.current);
-    if (!e.repeat) pressAt.current = performance.now();
+    if (!e.repeat) { pressAt.current = performance.now(); pressOn.current = e.currentTarget; }
     else if (pressAt.current === null) pressAt.current = -Infinity;
     if (e.type === 'keydown' && pressAt.current < readyAt.current) e.preventDefault();
   };
   // The click a release brings may come a little after it (a tap on a touch screen): the press is remembered until then.
-  const onRelease = () => { clearTimeout(forget.current); forget.current = setTimeout(() => { pressAt.current = null; }, 1000); };
+  const onRelease = () => { clearTimeout(forget.current); forget.current = setTimeout(() => { pressAt.current = null; pressOn.current = null; }, 1000); };
   const take = () => {
     const began = pressAt.current;
     pressAt.current = null;
+    pressOn.current = null;
     return !(performance.now() < readyAt.current || (began !== null && began < readyAt.current));
   };
   const guard = (can) => ({ 'aria-disabled': ready && can ? undefined : 'true', onPointerDown: onPress, onKeyDown: onPress, onPointerUp: onRelease, onPointerCancel: onRelease, onKeyUp: onRelease });
@@ -570,6 +630,7 @@ function useCard(a, kind, { settled, onDecide, onSettled, onDismiss }) {
   const got = useWhole(a, kind);
   const card = useRef(null);
   const settle = useSettle(card);
+  useLayoutEffect(() => { holds.set(card, settle.hold); return () => { holds.delete(card); }; }, []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [done, setDone] = useState(() => kept.decided.has(a.id));
@@ -582,6 +643,7 @@ function useCard(a, kind, { settled, onDecide, onSettled, onDismiss }) {
   /** Sends `decision` when the press may decide and `can` holds; `shown` is how much of the record was on the card. */
   const send = async (decision, can, shown, note = '', extra = undefined) => {
     if (!settle.take() || !can || kept.decided.has(a.id) || kept.sending.has(a.id)) return;
+    holdCards(card);
     setBusy(true); setError('');
     // Being decided from this card from the moment it is sent: a board read served before the decision's answer, which no
     // longer lists the request, must not yet say it left without the human's decision (V3C-4, NF2) — the band keeps the
@@ -621,8 +683,51 @@ const Gone = ({ kind, settled, headless = false, onDismiss, id }) => {
   return html`<div class="approval-gone" role="alert"><p>${t(goneHead(settled?.how), { s: settled?.waited ?? '' })}${more ? ` ${more}` : ''}</p><button class="btn is-small" onClick=${() => onDismiss(id)}>${t('act.close')}</button></div>`;
 };
 
+/** How many of its lines a command's or a plan's box keeps in view, however little height the window leaves its card. */
+const LINES_SEEN = 3;
+/**
+ * What a card asks, above its buttons. The band's first card holds it to the height the band has over them
+ * (.approval-ask in styles.css), and its boxes give the height up: the command or the plan down to three of the lines it
+ * is drawn in, or to all it has. Where that is not enough — a low window, a reason of many lines — this part is as tall as
+ * that takes, and the buttons are reached by scrolling the band past it: no button is on screen while a line above it is
+ * hidden and nothing says so. Looked at after every drawing, before it is painted (the band draws its cards again when
+ * the window or a card changes size), from what does not depend on what was set the last time.
+ */
+function AskPart({ children }) {
+  const part = useRef(null);
+  useLayoutEffect(() => {
+    const el = part.current;
+    const px = (box, what) => parseFloat(getComputedStyle(box)[what]) || 0;
+    const height = (box) => box.getBoundingClientRect().height;
+    const text = el.querySelector(':scope > :is(.cmd, .plan)');
+    if (text) {
+      const words = document.createRange();
+      words.selectNodeContents(text);
+      const lines = Math.max(1, Math.round(height(words) / (1.5 * px(text, 'fontSize'))));
+      text.style.minHeight = `calc(${1.5 * Math.min(lines, LINES_SEEN)}em + 14px)`;
+    }
+    const all = el.lastElementChild.getBoundingClientRect().bottom - el.getBoundingClientRect().top + el.scrollTop + px(el, 'paddingBottom');
+    const least = [...el.children].reduce((sum, box) => sum - (px(box, 'minHeight') ? height(box) - px(box, 'minHeight') : 0), all);
+    el.style.minHeight = least > parseFloat(getComputedStyle(el).maxHeight) ? `${least}px` : '';
+  });
+  return html`<div class="approval-ask" ref=${part}>${children}</div>`;
+}
+
+/**
+ * A box of a card that may hold more than it shows, and whether it does: looked at after every drawing, for its height is
+ * what the window leaves it (.approval-ask) and the band draws its cards again when that changes. Its label then says so.
+ * @returns {[{current:Element|null}, boolean]}
+ */
+function useScrolls() {
+  const box = useRef(null);
+  const [scrolls, setScrolls] = useState(false);
+  useEffect(() => { const el = box.current; setScrolls(!!el && el.scrollHeight > el.clientHeight + 1); });
+  return [box, scrolls];
+}
+const scrollNote = (scrolls) => (scrolls ? ` — ${t('approval.scroll')}` : '');
+
 /** A card's head: its title, the session it asks for, the clock to the deadline (its title by the kind, F2). */
-const CardHead = ({ title, a, session, kind = 'gate', headless = false, clock = true }) => html`<h2>${title}${session && html` <a class="approval-who" href=${sessionHash(a.sessionId)} translate=${false}>${who(session)}</a>`}${clock && html`<${Clock} deadline=${a.deadline} requestedAt=${a.requestedAt} kind=${kind} headless=${headless} />`}</h2>`;
+const CardHead = ({ title, a, session, kind = 'gate', headless = false, clock = true }) => html`<h2>${title}${session && html` <a class="approval-who" href=${sessionHash(a.sessionId)} translate=${false}>${marked(who(session))}</a>`}${clock && html`<${Clock} deadline=${a.deadline} requestedAt=${a.requestedAt} kind=${kind} headless=${headless} />`}</h2>`;
 
 /**
  * What a card of a kind answered from the tower says while its whole record is on its way, or could not be had (then it is
@@ -661,9 +766,9 @@ const handbackWords = (headless) => (headless ? { label: 'ans.handback.headless'
  */
 function GateCard({ a, session, now, offline, compact = false, approveGrants = false, settled, onDecide, onSettled, onDismiss, onWide }) {
   const [note, setNoteText] = useState(() => kept.notes.get(a.id) ?? '');
-  const [scrolls, setScrolls] = useState(false);
   const { got, whole, gone, card, guard, busy, error, send } = useCard(a, 'gate', { settled, onDecide, onSettled, onDismiss });
-  const box = useRef(null);
+  const [box, scrolls] = useScrolls();
+  const [partBox, partScrolls] = useScrolls();
   // Left the list while drawn: closed to a decision while the band asks the tower whether the wait ran out. The card stays
   // where it is meanwhile (D19): after the wait it says so there; any other way it went, it goes.
   const asking = settled?.how === 'timeout' && !settled.outcome;
@@ -671,7 +776,6 @@ function GateCard({ a, session, now, offline, compact = false, approveGrants = f
   // What is on the card: the whole command once it came; until then the head (the whole of a short one).
   const command = whole ? whole.command : a.command ?? a.head ?? '';
   const complete = !!whole || (isSnapshot && headIsWhole(a));
-  useEffect(() => { const el = box.current; if (el) setScrolls(el.scrollHeight > el.clientHeight + 1); }, [command, compact]);
   const setNote = (text) => { kept.notes.set(a.id, text); setNoteText(text); };
   // A compact row whose command runs past its end is not one line on screen: it becomes the card.
   useLayoutEffect(() => {
@@ -708,8 +812,8 @@ function GateCard({ a, session, now, offline, compact = false, approveGrants = f
       </div>`;
   if (compact) {
     return html`<div class="sheet approval is-compact st-needs_you" data-approval=${a.id} data-kind="gate" ref=${card}>
-      <div class="approval-line">
-        <p class="approval-meta">${session && html`<a class="approval-who" href=${sessionHash(a.sessionId)} translate=${false}>${who(session)}</a> · `}${reason}${reason && ' · '}${meta}</p>
+      <div class="approval-line" key="line">
+        <p class="approval-meta">${session && html`<a class="approval-who" href=${sessionHash(a.sessionId)} translate=${false}>${marked(who(session))}</a> · `}${reason}${reason && ' · '}${meta}</p>
         <div class="approval-cmdline">
           <code class="cmd" ref=${box} tabindex="0" aria-label=${t('approval.full', { n: count(command.length) })} translate=${false}>${shownCommand}</code>
           ${!settled && html`<${NorthLine} star=${whole?.northStar} short=${true} />`}
@@ -721,19 +825,23 @@ function GateCard({ a, session, now, offline, compact = false, approveGrants = f
       ${waiting && !got?.failed && html`<span class="sr" role="status">${t('pg.ap.loading')}</span>`}
     </div>`;
   }
+  // The row's line and the card's part above the buttons are two things, each with its key: without one Preact makes the
+  // one of the other, and throws on a card with no reason (its paragraph falls on the row's). The buttons' row is kept.
   return html`<div class="sheet approval st-needs_you" data-approval=${a.id} data-kind="gate" ref=${card}>
+    <${AskPart} key="ask">
     <${CardHead} title=${t('approval.h')} a=${a} session=${session} kind="gate" headless=${session?.headless === true} clock=${!waited} />
     ${builtIn ? html`<p class="approval-why">${builtIn}</p>` : a.why && html`<p class="approval-why" translate=${false}>${a.why}</p>`}
     <p class="approval-meta">${meta}</p>
-    ${part && html`<div class="approval-label">${t('approval.part')}</div><code class="approval-segment" translate=${false}>${legible(part)}</code>`}
+    ${part && html`<div class="approval-label">${t('approval.part')}${scrollNote(partScrolls)}</div><code class="approval-segment" ref=${partBox} translate=${false}>${legible(part)}</code>`}
     <div class="approval-label approval-labelline">
-      <span class="approval-labeltext" id=${label}>${t('approval.full', { n: count(Number.isInteger(a.length) ? a.length : command.length) })}${scrolls ? ` — ${t('approval.scroll')}` : ''}</span>
+      <span class="approval-labeltext" id=${label}>${t('approval.full', { n: count(Number.isInteger(a.length) ? a.length : command.length) })}${scrollNote(scrolls)}</span>
       ${!settled && html`<${NorthLine} star=${whole?.northStar} />`}
     </div>
     <pre class="cmd" ref=${box} tabindex="0" role="group" aria-labelledby=${label} translate=${false}>${shownCommand}${!complete && command.length < (a.length ?? 0) ? '…' : ''}</pre>
     ${waiting && html`<p>${waiting}</p>`}
+    </${AskPart}>
     ${controls}
-    ${!settled && !isSnapshot && html`${offline && html`<p class="form-error">${t('offline.held')}</p>`}
+    ${(!settled || asking) && !isSnapshot && html`${offline && html`<p class="form-error">${t('offline.held')}</p>`}
       ${error && html`<p class="form-error" role="alert">${error}</p>`}
       <p class="approval-restrict">${allowSays}${asksAgain}</p>`}
   </div>`;
@@ -755,6 +863,7 @@ const CardNotes = ({ offline, error, says }) => html`${offline && html`<p class=
 function QuestionCard({ a, session, now, offline, settled, onDecide, onSettled, onDismiss }) {
   const { got, whole, gone, card, guard, busy, error, send } = useCard(a, 'question', { settled, onDecide, onSettled, onDismiss });
   const [choices, setChoicesState] = useState(() => kept.picks.get(a.id) ?? []);
+  const [box, scrolls] = useScrolls();
   const setChoice = (i, c) => { const next = [...choices]; next[i] = c; kept.picks.set(a.id, next); setChoicesState(next); };
   const questions = whole?.questions ?? [];
   const length = Number.isInteger(whole?.length) ? whole.length : Number.isInteger(a.length) ? a.length : 0;
@@ -791,13 +900,14 @@ function QuestionCard({ a, session, now, offline, settled, onDecide, onSettled, 
           onClick=${() => send('handback', !!whole || got?.failed === 'error', whole ? length : Math.min(head.length, length))}>${t(back.label)}</button>
       </div>`;
   return html`<div class="sheet approval is-question st-needs_you" data-approval=${a.id} data-kind="question" ref=${card}>
+    <${AskPart}>
     <${CardHead} title=${t('ans.q.h')} a=${a} session=${session} kind="question" headless=${headless} />
     <p class="approval-meta">${metaOf(a, whole, now, { tool: false })}</p>
     <div class="approval-label approval-labelline">
-      <span class="approval-labeltext" id=${label}>${t('ans.q.full', { n: whole ? questions.length : a.questions ?? '…', chars: count(length) })}</span>
+      <span class="approval-labeltext" id=${label}>${t('ans.q.full', { n: whole ? questions.length : a.questions ?? '…', chars: count(length) })}${scrollNote(scrolls)}</span>
       ${!settled && html`<${NorthLine} star=${whole?.northStar} />`}
     </div>
-    ${whole ? html`<div class="ans-questions" role="group" aria-labelledby=${label}>${questions.map((q, i) => {
+    ${whole ? html`<div class="ans-questions" ref=${box} role="group" aria-labelledby=${label}>${questions.map((q, i) => {
       const c = choiceOf(i);
       const multi = q.multiSelect === true;
       const type = multi ? 'checkbox' : 'radio';
@@ -814,6 +924,7 @@ function QuestionCard({ a, session, now, offline, settled, onDecide, onSettled, 
       </fieldset>`;
     })}</div>` : html`<p class="ans-preview" translate=${false}>${marked(head)}${head.length < length ? '…' : ''}</p>`}
     ${!whole && !gone && html`<${Waiting} got=${got} kind="question" back=${back.label} />`}
+    </${AskPart}>
     ${controls}
     ${!settled && !isSnapshot && html`<${CardNotes} offline=${offline} error=${error} says=${[queued && t(queued.key, { n: queued.n }), t(questionDoes(headless)), !headless && t('ans.held')]} />`}
   </div>`;
@@ -828,6 +939,7 @@ function QuestionCard({ a, session, now, offline, settled, onDecide, onSettled, 
  */
 function PlanCard({ a, session, now, offline, settled, onDecide, onSettled, onDismiss }) {
   const { got, whole, gone, card, guard, busy, error, send } = useCard(a, 'plan', { settled, onDecide, onSettled, onDismiss });
+  const [box, scrolls] = useScrolls();
   const [note, setNoteText] = useState(() => kept.notes.get(a.id) ?? '');
   const setNote = (text) => { kept.notes.set(a.id, text); setNoteText(text); };
   const text = whole ? whole.text : a.head ?? '';
@@ -852,14 +964,16 @@ function PlanCard({ a, session, now, offline, settled, onDecide, onSettled, onDi
   const field = !isSnapshot && (!settled || note) && html`<textarea class="ans-note" maxlength=${PLAN_NOTE_MAX} placeholder=${t('ans.plan.notePh')} aria-label=${t('ans.plan.notePh')}
     readOnly=${!!settled} value=${note} onInput=${(e) => setNote(e.target.value)}></textarea>`;
   return html`<div class="sheet approval is-plan st-needs_you" data-approval=${a.id} data-kind="plan" ref=${card}>
+    <${AskPart}>
     <${CardHead} title=${t('ans.plan.h')} a=${a} session=${session} kind="plan" headless=${headless} />
     <p class="approval-meta">${metaOf(a, whole, now, { tool: false })}${file ? html` · ${t('ans.plan.file')} <span class="mono" translate=${false}>${legible(file)}</span>` : ''}</p>
     <div class="approval-label approval-labelline">
-      <span class="approval-labeltext" id=${label}>${t('ans.plan.full', { n: count(length) })}</span>
+      <span class="approval-labeltext" id=${label}>${t('ans.plan.full', { n: count(length) })}${scrollNote(scrolls)}</span>
       ${!settled && html`<${NorthLine} star=${whole?.northStar} />`}
     </div>
-    <pre class="plan" tabindex="0" role="group" aria-labelledby=${label} translate=${false}>${marked(text)}${!whole && text.length < length ? '…' : ''}</pre>
+    <pre class="plan" ref=${box} tabindex="0" role="group" aria-labelledby=${label} translate=${false}>${marked(text)}${!whole && text.length < length ? '…' : ''}</pre>
     ${!whole && !gone && html`<${Waiting} got=${got} kind="plan" back=${back.label} />`}
+    </${AskPart}>
     ${controls}
     ${field}
     ${!settled && !isSnapshot && html`<${CardNotes} offline=${offline} error=${error} says=${[t('ans.plan.does'), whole && mode, !headless && t('ans.plan.held')]} />`}
@@ -875,6 +989,7 @@ function PlanCard({ a, session, now, offline, settled, onDecide, onSettled, onDi
  */
 function PermissionCard({ a, session, now, offline, settled, onDecide, onSettled, onDismiss }) {
   const { got, whole, gone, card, guard, busy, error, send } = useCard(a, 'permission', { settled, onDecide, onSettled, onDismiss });
+  const [box, scrolls] = useScrolls();
   const [note, setNoteText] = useState(() => kept.notes.get(a.id) ?? '');
   const [interrupt, setInterruptState] = useState(() => kept.interrupt.get(a.id) === true);
   const setNote = (text) => { kept.notes.set(a.id, text); setNoteText(text); };
@@ -898,15 +1013,17 @@ function PermissionCard({ a, session, now, offline, settled, onDecide, onSettled
       </div>`;
   const stop = !isSnapshot && (!settled || interrupt) && html`<label class="ans-interrupt"><input type="checkbox" checked=${interrupt} disabled=${busy || !!settled} onChange=${(e) => setInterrupt(e.target.checked)} /> ${t('ans.perm.interrupt')}</label>`;
   return html`<div class="sheet approval is-permission st-needs_you" data-approval=${a.id} data-kind="permission" ref=${card}>
+    <${AskPart}>
     <${CardHead} title=${t('ans.perm.h')} a=${a} session=${session} kind="permission" headless=${headless} />
     <p class="approval-meta">${metaOf(a, whole, now)}</p>
     ${again && html`<p class="approval-why ans-again">${t('ans.perm.again')}</p>`}
     <div class="approval-label approval-labelline">
-      <span class="approval-labeltext" id=${label}>${t('ans.perm.full', { n: count(length) })}</span>
+      <span class="approval-labeltext" id=${label}>${t('ans.perm.full', { n: count(length) })}${scrollNote(scrolls)}</span>
       ${!settled && html`<${NorthLine} star=${whole?.northStar} />`}
     </div>
-    <pre class="cmd" tabindex="0" role="group" aria-labelledby=${label} translate=${false}>${legible(text)}${!whole && text.length < length ? '…' : ''}</pre>
+    <pre class="cmd" ref=${box} tabindex="0" role="group" aria-labelledby=${label} translate=${false}>${legible(text)}${!whole && text.length < length ? '…' : ''}</pre>
     ${!whole && !gone && html`<${Waiting} got=${got} kind="permission" back=${back.label} />`}
+    </${AskPart}>
     ${goneLine}
     ${controls}
     ${stop}
@@ -924,7 +1041,7 @@ const ListRow = ({ a, session, now, onOpen }) => {
   const headless = session?.headless === true || a.headless === true;
   return html`<li class="approval-row" data-approval=${a.id}>
     <button class="linkish" onClick=${() => onOpen(a.id)}>
-      ${KIND_WORD[kind] && html`<span class="muted">${t(KIND_WORD[kind])}</span> `}${session && html`<b translate=${false}>${who(session)}</b> `}${said.command
+      ${KIND_WORD[kind] && html`<span class="muted">${t(KIND_WORD[kind])}</span> `}${session && html`<b translate=${false}>${marked(who(session))}</b> `}${said.command
         ? html`<code translate=${false}>${legible(said.text)}${headIsWhole(a) ? '' : '…'}</code>`
         : html`<span translate=${false}>${marked(said.text)}${headIsWhole(a) ? '' : '…'}</span>`}
       <span class="muted"> · ${ago(a.requestedAt, now)}</span></button><${Clock} deadline=${a.deadline} requestedAt=${a.requestedAt} kind=${kind} headless=${headless} /></li>`;
@@ -1091,6 +1208,20 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
     window.addEventListener('resize', relaid);
     return () => { watch?.disconnect(); window.removeEventListener('resize', relaid); root.style.removeProperty('--dock-h'); };
   }, [shown, open, listed, row]);
+  useLayoutEffect(() => { lookAtBand(); });
+  useEffect(() => {
+    const onScroll = (e) => { if (stood && (e.target === document || e.target === stood.body)) lookAtBand(true); };
+    // A field the page puts the cursor in (`/`, `n`) is scrolled to right after this event, before the microtask. A focus
+    // that goes to a button of the band (Tab) is the human going there: that scroll is theirs, and told of as such.
+    const onFocus = (e) => { if (!e.target.closest?.('.dock')) queueMicrotask(() => lookAtBand()); };
+    document.addEventListener('scroll', onScroll, { capture: true, passive: true });
+    document.addEventListener('focusin', onFocus);
+    // The browser draws an open select list over the page, upwards where there is no room below: choosing uncovers the band.
+    // A list closed without a choice says nothing to the page.
+    const onChoice = (e) => { if (e.target.tagName === 'SELECT') holdConfirms(); };
+    document.addEventListener('change', onChoice, true);
+    return () => { document.removeEventListener('scroll', onScroll, { capture: true }); document.removeEventListener('focusin', onFocus); document.removeEventListener('change', onChoice, true); };
+  }, []);
   // Why a request that left so did: the tower's record of it, asked once (its note, a stop's, headless — C5: one shape). A
   // gate request kept while asked stays only if its wait ran out (afterWait), saying for how long (waitedSec); any other
   // way it went — or no record to say — it goes, as it always did.
@@ -1216,7 +1347,7 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
       <b class="dock-count">${approvals.length}</b>
       <span class="dock-title">${t(words.title)}</span>
       ${!open && html`<span class="dock-first">
-        ${byId[first.sessionId] && html`<b translate=${false}>${who(byId[first.sessionId])}</b>${' '}`}
+        ${byId[first.sessionId] && html`<b translate=${false}>${marked(who(byId[first.sessionId]))}</b>${' '}`}
         ${firstKind === 'gate'
           ? html`${builtInReason(first) ? html`<span>${builtInReason(first)}</span>${' '}` : first.why && html`<span translate=${false}>${first.why}</span>${' '}`}`
           : firstSaid.label && html`<span translate=${firstKind === 'permission' ? false : undefined}>${firstSaid.label}</span>${' '}`}

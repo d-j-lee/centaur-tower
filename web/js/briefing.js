@@ -2,7 +2,7 @@
 // (Requests waiting at the gate are not listed here: they sit above the pane, on every route.)
 import { html, cx, useState } from './lib.js';
 import { t } from './i18n.js';
-import { ago, legible, marked } from './format.js';
+import { ago, legible, legibleText, marked } from './format.js';
 import { isSnapshot } from './api.js';
 import { Lanes, spanHours } from './timeline.js';
 import { Pieces, SessionName, isCommand, nameText } from './rack.js';
@@ -18,19 +18,21 @@ function headline(sessions) {
   const count = (state) => sessions.filter((s) => s.status.state === state).length;
   const needs = count('needs_you');
   if (needs) return t('brief.h.needs', { n: needs });
-  const reports = sessions.filter((s) => s.unread).length;
-  if (reports) return t('brief.h.turn', { n: reports });
+  // A turn that was cut, ended on an error or was stopped by a usage limit left no report.
+  const unread = sessions.filter((s) => s.unread);
+  if (unread.length) return t(unread.every((s) => s.status.reason === 'turn_done') ? 'brief.h.turn' : 'brief.h.look', { n: unread.length });
   const working = count('working');
   if (working) return t('brief.h.work', { n: working });
   return t('brief.h.calm');
 }
 
 /**
- * The tower's own face on the briefing (D96), or null: only where nothing waits for the human (`calm`: nothing in the queue
- * and no approval) and the board has sessions (an empty one draws the face in the rack), its expression taken from the
- * headline's own branch — the fleet at work, or at rest. A session waiting for the human or a report not yet reviewed is
- * what the headline says then: no face. Nor while the subtitle's place holds what happened since the human last looked
- * (`since`): that line drops whole groups where it lacks room (D80), and a face beside it would take some.
+ * The tower's own face on the briefing (D96), or null: only where nothing waits for the human (`calm`: nothing in the queue,
+ * no approval and nothing to put back, takenOutLines) and the board has sessions (an empty one draws the face in the
+ * rack), its expression taken from the headline's own branch — the fleet at work, or at rest. A session waiting for the
+ * human or a report not yet reviewed is what the headline says then: no face. Nor while the subtitle's place holds what
+ * happened since the human last looked (`since`): that line drops whole groups where it lacks room (D80), and a face
+ * beside it would take some.
  * @param {{sessions?:object[], calm?:boolean, since?:boolean}} o
  * @returns {'working'|'idle'|null}
  */
@@ -43,13 +45,16 @@ export function briefToolFace({ sessions = [], calm = false, since = false } = {
 /**
  * The briefing's subtitle: what happened across the fleet since the human last looked at each session (the overview's
  * fleetSince, in sinceWords' words and groups: what the cockpit opens with, D46, D65) when anything did; else the fixed
- * words that say how the page reads. Calm or not, what happened is what a human coming back asks first.
+ * words that say how the page reads. Calm or not, what happened is what a human coming back asks first. With no queue to
+ * read and something to put back all the same, neither of the fixed words is true: none is said.
  * @param {{fleetSince?:object|null}} overview @param {boolean} calm nothing waits for the human
- * @returns {{since:any[][]}|{key:string}}
+ * @param {boolean} [queued] something waits in the queue or at the gate
+ * @returns {{since:any[][]}|{key:string}|{}}
  */
-export function briefSub(overview, calm) {
+export function briefSub(overview, calm, queued = !calm) {
   const since = groupsOf(sinceWords(overview?.fleetSince ?? null));
-  return since.length ? { since } : { key: calm ? 'brief.sub.calm' : 'brief.sub' };
+  if (since.length) return { since };
+  return calm ? { key: 'brief.sub.calm' } : queued ? { key: 'brief.sub' } : {};
 }
 
 /**
@@ -69,7 +74,8 @@ function SinceLine({ groups }) {
 /**
  * The one line the briefing says before the human leaves, and only when it changes what they do (D80): 'headless' — a
  * headless session is at work or waits while the gate, with nobody watching, asks the terminal (`whenUnwatched: "ask"`),
- * which a headless session cannot answer, so its approvals end up denied —, else 'notify' — a session waits for the
+ * which a headless session cannot answer, so its approvals end up denied; not while hooks cannot find the tower, whose gate
+ * then asks nothing —, else 'notify' — a session waits for the
  * human while notifications are off and still to be decided in this browser: never asked for (permission "default", a
  * browser's first state), and the line not closed here (`closed`). Allowed and turned off, the human chose that here;
  * blocked, unsupported or not a secure context, the button could not turn them on: the connection sheet says those.
@@ -82,7 +88,7 @@ function SinceLine({ groups }) {
 export function awayWhy({ sessions = [], health = null, notice = { on: true, can: 'none' }, live = true } = {}) {
   const at = (s, states) => states.includes(s?.status?.state);
   const gate = health?.gate;
-  if (gate?.enabled === true && gate.whenUnwatched === 'ask' && sessions.some((s) => s?.headless === true && at(s, ['working', 'needs_you']))) return 'headless';
+  if (gate?.enabled === true && health.state?.found !== false && gate.whenUnwatched === 'ask' && sessions.some((s) => s?.headless === true && at(s, ['working', 'needs_you']))) return 'headless';
   if (live && notice?.can === 'default' && notice.on !== true && notice.closed !== true && sessions.some((s) => at(s, ['needs_you']))) return 'notify';
   return null;
 }
@@ -94,6 +100,26 @@ export function awayWhy({ sessions = [], health = null, notice = { on: true, can
 function AwayLine({ why, onNotify, onClose }) {
   if (why === 'headless') return html`<p class="brief-away" role="status">${t('brief.away.headless')}</p>`;
   return html`<p class="brief-away" role="status">${t('brief.away.notify')} <button class="linkish brief-away-on" onClick=${onNotify}>${t('nf.on')}</button><button class="linkish brief-away-close" onClick=${onClose}>${t('act.close')}</button></p>`;
+}
+
+/** How many sessions a line of takenOutLines names; the number of the rest follows them. */
+const OUT_NAMED = 3;
+/**
+ * What waits for the human since a restart of the tower, the last one or one before it (D6; the rows' `takenOut`): the
+ * directives, then the north stars, each counted over the board, with the first few sessions it is of (`key`: its words, of
+ * one session or of several). The restart changed what goes to those sessions, and only the human puts it back, so it is said until then.
+ * @param {object[]} sessions @returns {{key:string, n:number, named:object[], more:number}[]}
+ */
+export function takenOutLines(sessions) {
+  return [['brief.out.directives', 'brief.out.directives.one', (o) => o.directives], ['brief.out.north', 'brief.out.north.one', (o) => (o.northStar ? 1 : 0)]].flatMap(([key, one, count]) => {
+    const of = sessions.filter((s) => s.takenOut && count(s.takenOut) > 0);
+    return of.length ? [{ key: of.length === 1 ? one : key, n: of.reduce((n, s) => n + count(s.takenOut), 0), named: of.slice(0, OUT_NAMED), more: Math.max(0, of.length - OUT_NAMED) }] : [];
+  });
+}
+function TakenOut({ lines }) {
+  if (!lines.length) return null;
+  return html`<div class="notice brief-out" role="status">${lines.map((l) => html`<p key=${l.key}>${t(l.key, { n: l.n })} ${
+    l.named.map((s, i) => html`${i > 0 && ', '}<a key=${s.id} href=${sessionHash(s.id)} translate=${false}>${marked(nameText(s))}</a>`)}${l.more > 0 && ` ${t('brief.out.more', { n: l.more })}`}</p>`)}</div>`;
 }
 
 /** Things about the tower itself that change what the human can rely on. */
@@ -135,13 +161,15 @@ function Health({ health, sessions }) {
 
 /** One session of the queue: who, what it needs and for how long, and the way in. `member`: it stands under the folded row it is of. */
 function QueueItem({ s, a, now, member = false }) {
+  // What is to be looked at of a turn the human cut is the cut: no report arrived.
+  const tag = a.code === 'review' && s.status.reason === 'interrupted' ? t('reason.interrupted') : signalWords(a, now);
   return html`<div class=${`queue-item st-${s.status.state} lv-${a.level}${member ? ' is-member' : ''}`}>
       <i></i>
       <div class="queue-body">
         <div class="queue-who" translate=${false}><${SessionName} s=${s} /><span class="queue-title">${marked(s.title)}</span></div>
-        <div class="queue-what"><span class="tag">${signalWords(a, now)}</span><span translate=${false}>${isCommand(s, a) ? legible(a.text || '') : marked(a.text || '')}</span></div>
+        <div class="queue-what"><span class="tag">${tag}</span><span translate=${false}>${isCommand(s, a) ? legible(a.text || '') : marked(a.text || '')}</span></div>
       </div>
-      <div class="queue-act"><span class="queue-age">${ago(a.since, now)}</span><a class="btn" href=${sessionHash(s.id)}>${t('act.open')}</a></div>
+      <div class="queue-act"><span class="queue-age">${ago(a.since, now)}</span><a class="btn" href=${sessionHash(s.id)} aria-label=${`${t('act.open')} ${legibleText(nameText(s))}`}>${t('act.open')}</a></div>
     </div>`;
 }
 
@@ -177,9 +205,11 @@ function QueueFold({ row, accounts, now }) {
 export function Briefing({ overview, health, timeline, now, offline, onAckPolicy, news = null, assisted = null, ToolFace = null, directions = null, directionsLost = false, openDirection = null, onDirections, onDirectionOpened = null }) {
   const sessions = overview.sessions;
   const rows = queueRows(sessions);
-  const calm = !rows.length && !overview.approvals.length;
+  const queued = rows.length > 0 || overview.approvals.length > 0;
+  const takenOut = takenOutLines(sessions);
+  const calm = !queued && !takenOut.length;
   const span = spanHours(timeline);
-  const sub = briefSub(overview, calm);
+  const sub = briefSub(overview, calm, queued);
   // Read as the briefing is drawn (this browser's choice and what it allows); the button draws it again once they are on.
   // Closed, the line goes now even where storage is refused, and stays closed in this browser where it is kept.
   const [, turnedOn] = useState(0);
@@ -194,10 +224,11 @@ export function Briefing({ overview, health, timeline, now, offline, onAckPolicy
   const lost = health?.pilot?.enabled === true && directionsLost === true;
   const planFor = (id) => (overview.plan && typeof overview.plan === 'object' && Object.hasOwn(overview.plan, id) ? overview.plan[id] : null);
   const head = html`<h1>${headline(sessions)}</h1>
-    ${sub.since ? html`<${SinceLine} groups=${sub.since} />` : html`<p class="brief-sub">${t(sub.key)}</p>`}`;
+    ${sub.since ? html`<${SinceLine} groups=${sub.since} />` : sub.key && html`<p class="brief-sub">${t(sub.key)}</p>`}`;
   return html`<div class="brief">
     ${face ? html`<div class=${cx('brief-head', 'has-face')}><${ToolFace} state=${face} cls="is-brief" /><div>${head}</div></div>` : head}
     ${away && html`<${AwayLine} why=${away} onNotify=${notifyOn} onClose=${notifyClose} />`}
+    <${TakenOut} lines=${takenOut} />
     <${Notices} health=${health} sessions=${sessions} offline=${offline} onAckPolicy=${onAckPolicy} />
     ${rows.length > 0 && html`<div class="queue">
       ${rows.map((row) => (row.fold ? html`<${QueueFold} key=${row.key} row=${row} accounts=${overview.accounts} now=${now} />` : html`<${QueueItem} key=${row.key} s=${row.s} a=${row.a} now=${now} />`))}

@@ -157,6 +157,9 @@ test('a warning that stays is told once: a new record does not make it news agai
   assert.deepEqual(observe(mem, at([loop(3), ctx(3, 2, 93)])).map((b) => [b.code, b.level]), [['context_high', 2]]);
   assert.deepEqual(observe(mem, at([])), []);
   assert.deepEqual(observe(mem, at([loop(9)])).map((b) => b.code), ['error_loop'], 'gone and back is a new episode');
+  const blocked = (since) => ({ code: 'blocked_loop', level: 2, since, n: 3, text: 'git push' });
+  assert.deepEqual(observe(mem, at([blocked(10)])).map((b) => [b.code, b.level, b.n]), [['blocked_loop', 2, 3]], 'refused again and again is told as failing again and again is');
+  assert.deepEqual(observe(mem, at([blocked(11)])), []);
 });
 
 test('a failed or hidden check shows the line it was typed in: which part failed is not known', () => {

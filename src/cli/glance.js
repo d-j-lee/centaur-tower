@@ -22,12 +22,13 @@ const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (e)
  * bounded by glanceStopOf; D85): stops live only in the tower's memory, and `centaur watch` beside the session's terminal
  * reads them here. A session with none has no `stop`; a reader of an older glance finds none.
  * @param {{index:import('../store/index.js').Index, desk:import('../store/desk.js').Desk, state:State, now:number,
- *   prev?:object|null, writer?:{pid:number, kind:string}, tower?:object|null}} o
+ *   prev?:object|null, writer?:{pid:number, kind:string}, tower?:object|null, found?:boolean}} o
  *   prev: the last fleetOf() result, so badges stay with their sessions · tower: what to say of the tower (default: this
- *   desk's watching and the policy's gate)
+ *   desk's watching and the policy's gate) · found: whether hooks find this tower (src/cli/tower.js): while they do not,
+ *   its gate asks nothing whatever the policy says, and the file says so
  * @returns {{file:object, fleet:object}}
  */
-export function glanceFileOf({ index, desk, state, now, prev = null, writer = { pid: process.pid, kind: 'tower' }, tower }) {
+export function glanceFileOf({ index, desk, state, now, prev = null, writer = { pid: process.pid, kind: 'tower' }, tower, found = true }) {
   const { sessions, approvals } = index.overview();
   // The account's band (accountBand, D64), as the overview reads it: a usage-limit stop a session met, and the limits
   // from whichever session's status line reported last (a session's own numbers are in its row). The limits are `rate`.
@@ -40,7 +41,7 @@ export function glanceFileOf({ index, desk, state, now, prev = null, writer = { 
   try { gate = state.config().gate.enabled ? 'on' : 'off'; } catch { /* unreadable policy: the default is on, but nothing says so */ }
   const file = {
     schema: GLANCE_SCHEMA, at: now, writer,
-    tower: tower !== undefined ? tower : { watching: desk.watching(), gate },
+    tower: tower !== undefined ? tower : { watching: desk.watching(), ...(found ? { gate } : { gate: 'off', found: false }) },
     fleet: fleet.counts, rate: band.intake, account: { stopped: band.stopped }, ...(accounts.length ? { accounts } : {}),
     ...(Array.isArray(index.roots) ? { folders: index.roots.slice(0, FOLDERS_MAX).map((root) => path.resolve(root)) } : {}), sessions: fleet.entries,
   };
@@ -84,10 +85,12 @@ const inUrl = (host) => (String(host).includes(':') ? `[${host}]` : String(host)
 export async function runGlance(opts = {}, io = {}) {
   const env = io.env ?? process.env;
   const out = io.out ?? process.stdout;
+  // A reader that went away (`centaur glance | head -1`) has what it wanted; it is not an error. Windows can call it EOF.
+  out.on?.('error', (err) => { if (err?.code !== 'EPIPE' && err?.code !== 'EOF') throw err; });
   // What the command prints is measured from when it started; the session files are judged as they are read (builtFile).
   const clock = io.now ?? Date.now;
   const now = clock();
-  const [{ setLang, t }, { glanceLine, fleetLine, accountLines, ago }, { paint, cells, link }, { wrapGroups }] = await Promise.all([
+  const [{ setLang, t }, { glanceLine, fleetLine, accountLines, unfoundWords, ago }, { paint, cells, link }, { wrapGroups }] = await Promise.all([
     import('../../web/js/i18n.js'), import('../../web/js/words.js'), import('./term.js'), import('./groups.js'),
   ]);
   setLang(opts.lang ?? env.CENTAUR_LANG ?? 'ko');
@@ -142,6 +145,8 @@ export async function runGlance(opts = {}, io = {}) {
   if (since !== null) head.push(sep, ['dim', t('gl.changed', { time: clockTime(since) })]);
   lines.push(head);
   if (note) lines.push([['dim', note]]);
+  const unfound = read && !read.stale ? unfoundWords(file.tower) : null;
+  if (unfound) lines.push(...wrapGroups(unfound, cols));
   // The account's band (D44, D64): the glance speaks for the account, not for one session, so a stop is said as the
   // session that met it says it; then the limits with when they reset, or that their use is not known. With several
   // accounts, a line for each that anything is known of, by its name.

@@ -111,7 +111,7 @@ export const FIXTURES = [
   // A workflow run still going, with one subagent of its own still writing: one subagent and one job, never two subagents.
   { name: 'workflow', make: (s, now) => s.prompt('감사 돌려').workflow({ name: 'audit', agents: [{ label: 'find:core', phase: 'Find', build: (a) => a.tool('Grep', { pattern: 'x' }, { text: 'y' }), done: false }] })
     .say('기다립니다.').endAt(now - 3000).live('busy', alive(now, { startedAt: now - 20 * MIN })) },
-  // The same failure three times running at 93 % of an exact window: the loop is the signal, with its count, and the
+  // Three failures in a row at 93 % of an exact window: the loop is the signal, with its count, and the
   // context figure stands beside it in its level's colour.
   { name: 'loop-context', context: 186_000, intake: { window: 200_000, usedPct: 93 }, make: (s, now) => { s.prompt('CI 고쳐'); for (let i = 0; i < 3; i += 1) s.tool('Bash', { command: 'npm run lint' }, { error: 'Exit code 1' }); return s.say('다시 봅니다.').pending('Read', { file_path: `${s.cwd}/a.js` }).live('busy', alive(now)); } },
   // High context, the window reported exactly by Claude Code's status line, its percentage agreeing with the transcript.
@@ -148,7 +148,7 @@ export const FIXTURES = [
   // The session's own words full of labels in both languages — its request, its narration, the file it reads, the
   // question it asks: they are what it said, not a surface saying a fact (factsOf masks them out of a line).
   { name: 'words', make: (s, now) => s.prompt(`검증됨인지 봐, 작업 2 · ${LABEL_WORDS.request}`).say(`에이전트 3개가 작업 중이라 실패 중 · ${LABEL_WORDS.narration}`)
-    .pending('Read', { file_path: `${s.cwd}/같은 실패 4회 Same failure ×4.md` }).live('busy', alive(now)) },
+    .pending('Read', { file_path: `${s.cwd}/연속 실패 4회 4 failures in a row.md` }).live('busy', alive(now)) },
   { name: 'words-asked', make: (s, now) => s.prompt('봐줘').pending('AskUserQuestion', { questions: [{ question: `실패 중인 검사를 고칠까요? 에이전트 3 · 작업 2 · ${LABEL_WORDS.narration}` }] }).live('waiting', alive(now, { waitingFor: 'question' })) },
   // Left to work on after the human's last prompt (the facts beside the state, BESIDE): a file changed and a check that
   // came to pass, a push and a pull request, turns that woke on their own (a task's notice, another session's message, a
@@ -193,6 +193,21 @@ export const FIXTURES = [
     name: 'woke-handback',
     make: (s, now) => s.prompt('검토 맡겨').agent({ type: 'general-purpose', description: 'review', background: true, build: (a) => a.end('이상 없음') }).end('맡겼습니다.')
       .wake('peer', { handback: true, from: s.agents[0].agentId, text: '이상 없음' }).end('검토 결과를 읽었습니다.').live('idle', alive(now)),
+  },
+  // A turn the human cut with Esc: theirs to look at, as a finished one is, and no report.
+  {
+    name: 'interrupted',
+    make: (s, now) => s.prompt('원장 정리해').say('원장부터 읽습니다.').tick(1000)
+      .raw({ type: 'user', timestamp: new Date(s.clock).toISOString(), message: { role: 'user', content: '[Request interrupted by user]' } }).live('idle', alive(now)),
+  },
+  // A hook refuses every push: nothing failed, and the session gets nowhere (attention blocked_loop, with its count).
+  {
+    name: 'blocked',
+    make: (s, now) => {
+      s.prompt('배포해줘');
+      for (let i = 0; i < 3; i += 1) s.tool('Bash', { command: 'git push origin main' }, { error: 'PreToolUse:Bash hook error: pushes are off here', denial: 'permission-rule' });
+      return s.say('다시 해 봅니다.').pending('Read', { file_path: `${s.cwd}/a.js` }).live('busy', alive(now));
+    },
   },
 ];
 
@@ -475,7 +490,7 @@ export function maskOut(text, mask = []) {
 export const STATES = ['needs_you', 'working', 'your_turn', 'idle'];
 const EVIDENCE = ['verified', 'stale', 'none', 'failing', 'unclear'];
 /** Every signal code the core raises (src/core/attention.js, and the needs-you reasons of src/core/status.js). */
-export const SIGNAL_CODES = ['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked', 'error_loop', 'context_high', 'review',
+export const SIGNAL_CODES = ['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked', 'error_loop', 'blocked_loop', 'context_high', 'review',
   'failing', 'check_failed', 'turn_failed', 'rate_limited', 'unverified', 'unclear', 'interrupted'];
 
 /**
@@ -650,8 +665,8 @@ export const OMISSIONS = [
     why: 'a badge\'s one tag names failing checks of a finished turn when no alarm takes it; any other evidence is row C\'s',
   },
   {
-    surface: 'cockpitFleet', fact: 'signal', when: (truth) => NEEDS_YOU_SIGNALS.has(truth.signal?.key) || truth.signal?.key === 'sig.error_loop',
-    why: 'a badge says a session waiting on the human by its ⚑ and how long it has waited, and marks a loop with ⚠ and its count; row C beside it names either',
+    surface: 'cockpitFleet', fact: 'signal', when: (truth) => NEEDS_YOU_SIGNALS.has(truth.signal?.key) || ['sig.error_loop', 'sig.blocked_loop'].includes(truth.signal?.key),
+    why: 'a badge says a session waiting on the human by its ⚑ and how long it has waited, and marks a loop of failures or of refusals with ⚠ and its count; row C beside it names either',
   },
   // The page's tab (D82): its title `(n) Centaur Tower` and its icon's ⚑ badge say one fact of the fleet, how many sessions
   // wait on the human by the core's states, and name no session. test/e2e/tab.test.js reads it over every fixture against

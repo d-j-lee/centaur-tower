@@ -518,6 +518,40 @@ test('an Interrupt in the main scope moves every scope, a subagent\'s moves only
   assert.deepEqual([e.desk.getApproval(main.id).decision, e.desk.getApproval(main.id).note], ['withdrawn', 'elsewhere']);
 });
 
+test('the mode before a plan is the later of the last call\'s, as the hooks wrote it, and the last prompt\'s that was not in plan mode', async (t) => {
+  const f = fake().prompt('테스트를 돌려줘', { mode: 'default' }).tool('Bash', { command: 'npm test' }, { text: 'ok' }).end('통과했습니다.');
+  const called = f.clock;
+  f.tick(60_000).prompt('이제 고쳐줘', { mode: 'bypassPermissions' });
+  const typed = Date.parse(f.records.at(-1).timestamp);
+  f.tool('EnterPlanMode', {}, { text: 'Entered plan mode.' });
+  /** The card's mode, with the hooks' line of a call under `mode` written at `ts`. */
+  const before = async (s, mode, ts) => {
+    const e = await towerEnv(t, [s]);
+    e.page();
+    e.state.appendEvent(s.id, { event: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'b1', mode, ts });
+    const p = (await e.hook('POST', '/hook/answer', asked(s.id, 'plan', { mode: 'plan' }))).body;
+    assert.equal(e.desk.getApproval(p.id).priorMode, e.index.priorModeOf(s.id));
+    return e.desk.getApproval(p.id).priorMode;
+  };
+  assert.equal(await before(f, 'default', called), 'bypassPermissions', 'they switched it after that call');
+  assert.equal(await before(f, 'acceptEdits', typed + 5000), 'acceptEdits', 'a call after their prompt');
+  assert.equal(await before(f, 'acceptEdits', typed), 'acceptEdits', 'the same moment: a call follows the prompt it answers');
+  assert.equal(await before(f, 'acceptEdits', null), 'acceptEdits', 'a line without a time is not older than the prompt for that');
+  // What they typed in the middle of the turn names no mode: the prompt that named one is no newer for it.
+  const steered = fake().prompt('고쳐줘', { mode: 'default' }).say('읽어 봅니다.');
+  const said = steered.clock;
+  steered.tick(60_000).raw({ type: 'attachment', timestamp: new Date(steered.clock).toISOString(), attachment: { type: 'queued_command', prompt: '먼저 계획해줘', origin: { kind: 'human' } } })
+    .tool('EnterPlanMode', {}, { text: 'Entered plan mode.' });
+  assert.equal(await before(steered, 'bypassPermissions', said), 'bypassPermissions');
+  // A prompt written in plan mode says nothing of the mode before it, and does not hide the one that does.
+  const planned = fake().prompt('README를 고쳐줘', { mode: 'bypassPermissions' }).end('고쳤습니다.').tick(60_000).prompt('계획부터', { mode: 'plan' });
+  assert.equal(await before(planned, 'default', Date.parse(planned.records[0].timestamp) - 60_000), 'bypassPermissions');
+  // A prompt's mode that is no word is none, and hides no call's.
+  const odd = () => fake().prompt('고쳐줘', { mode: 'bypass permissions' }).tool('EnterPlanMode', {}, { text: 'Entered plan mode.' });
+  assert.equal(await before(odd(), null, null), null);
+  assert.equal(await before(odd(), 'acceptEdits', 1), 'acceptEdits');
+});
+
 test('a plan request carries the mode the tower last saw before plan mode; any request of a headless session says it is headless', async (t) => {
   const f = working();
   const e = await towerEnv(t, [f]);
@@ -529,6 +563,15 @@ test('a plan request carries the mode the tower last saw before plan mode; any r
   assert.equal(e.index.priorModeOf(f.id), 'acceptEdits');
   const p = (await e.hook('POST', '/hook/answer', asked(f.id, 'plan', { mode: 'plan' }))).body;
   assert.deepEqual([e.desk.getApproval(p.id).mode, e.desk.getApproval(p.id).priorMode], ['plan', 'acceptEdits']);
+  // No hook spoke of a mode yet, and the session entered plan mode itself: the human's last prompt says what came before it.
+  const own = fake().prompt('고쳐줘', { mode: 'acceptEdits' }).tool('EnterPlanMode', {}, { text: 'Entered plan mode.' });
+  const o = await towerEnv(t, [own]);
+  assert.deepEqual([o.index.facts(own.id).mode, o.index.priorModeOf(own.id)], ['plan', 'acceptEdits']);
+  // A slash command that never reached the model is no prompt of theirs, whatever mode its record names.
+  own.tick(1000).prompt('<command-name>/cost</command-name>', { mode: 'default' });
+  own.raw({ type: 'user', timestamp: new Date(own.clock).toISOString(), message: { role: 'user', content: '<local-command-stdout>$0.12</local-command-stdout>' } });
+  const local = await towerEnv(t, [own]);
+  assert.deepEqual([local.index.facts(own.id).mode, local.index.priorModeOf(own.id)], ['plan', 'acceptEdits']);
   const g = fake().headless().prompt('run the tests').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
   const h = await towerEnv(t, [g]);
   h.page();

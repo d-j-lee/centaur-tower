@@ -14,11 +14,11 @@ const INTENT_MAX = 120;
 const RULE_MAX = 100;
 /**
  * The signals that call for the human (an MCP input dialog and a lifted limit waiting for Enter among them, D86, D87), and
- * the failures worth a bell (a turn that failed, a loop of failures, a failing check) — with a turn a usage limit stopped,
- * and one whose limit lifted with nobody continuing it (D87), which nothing will take up until the human does.
+ * the failures worth a bell (a turn that failed, a loop of failures or of refusals, a failing check) — with a turn a usage
+ * limit stopped, and one whose limit lifted with nobody continuing it (D87), which nothing will take up until the human does.
  */
 const NEEDS_YOU = new Set(['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked', 'elicitation', 'quota_enter']);
-const FAILURES = new Set(['turn_failed', 'rate_limited', 'limit_lifted', 'error_loop', 'failing', 'check_failed']);
+const FAILURES = new Set(['turn_failed', 'rate_limited', 'limit_lifted', 'error_loop', 'blocked_loop', 'failing', 'check_failed']);
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const count = (v) => (finite(v) && v > 0 ? Math.floor(v) : 0);
 /** Text cut to `max` UTF-16 units with "…", never through a surrogate pair. */
@@ -159,7 +159,7 @@ export function glanceEntries(rows, approvals = []) {
   return (Array.isArray(rows) ? rows : []).filter((row) => row && typeof row === 'object').map((row) => glanceOf(row, { approvals: waiting.get(String(row.id ?? '')) ?? [] }));
 }
 
-/** Who comes first: whoever waits for the human (the longest and loudest first), then unread reports, then work, then rest. */
+/** Who comes first: whoever waits for the human (the longest and loudest first), then unread turns, then work, then rest. */
 function compare(a, b) {
   return (ORDER[a.state] ?? 4) - (ORDER[b.state] ?? 4)
     || (a.state === 'your_turn' ? Number(b.unread === true) - Number(a.unread === true) : 0)
@@ -232,18 +232,19 @@ const DIRECTIVE_COUNT = { delivered: 'delivered', woken: 'woken', unconfirmed: '
 
 /**
  * What happened while the human was away, from the beats told meanwhile (a cockpit keeps them): how many sessions asked
- * for the human, reports, approvals handed back to the terminal, approvals a headless session's hook handed back
- * (`denied`: no terminal to ask, and claude -p denies an ask — counted apart, as the page's ledger says them, H8), a
- * headless session's approvals that expired (`ended`: no terminal to ask either, and whether as a denial is not known —
- * apart again, as the page's band says them), approvals the gate stepped aside from because nobody watched (`passed`: not
- * handed to the terminal — Claude Code's own rules asked or ran them — so counted apart), questions and plans handed to
- * the terminal and a headless session's that ended with no terminal to ask (`asks`, `asksEnded`: not approvals), answer
- * requests whose session's turn or process ended before an answer (`gone`, the desk's note 'ended': none of those, in any
- * session), subagents that ended and failed, queued words delivered and held, warnings — and those a wake handed over
- * (D93): woken (a turn opened, its marker not seen: inferred, never counted as delivered, C25) and unconfirmed. A
- * directive counts once, by the last step it was seen to take in the window (its session and id): one handed to a wake,
- * woken and then seen in the record is one delivered, as the feed tells each step of one item (DIRECTIVE_COUNT). An answer
- * request's other ends count as ASK_END and PERMISSION_END say (K4). Counts only.
+ * for the human, turns that came back to them (`reports`: with a report, cut or failed), approvals handed back to the
+ * terminal, approvals a headless session's hook handed back (`denied`: no terminal to ask, and claude -p denies an ask —
+ * counted apart, as the page's ledger says them, H8), a headless session's approvals that expired (`ended`: no terminal to
+ * ask either, and whether as a denial is not known — apart again, as the page's band says them), approvals the gate
+ * stepped aside from because nobody watched (`passed`: not handed to the terminal — Claude Code's own rules asked or ran
+ * them — so counted apart), questions and plans handed to the terminal and a headless session's that ended with no
+ * terminal to ask (`asks`, `asksEnded`: not approvals), answer requests whose session's turn or process ended before an
+ * answer (`gone`, the desk's note 'ended': none of those, in any session), subagents that ended and failed, queued words
+ * delivered and held, warnings — and those a wake handed over (D93): woken (a turn opened, its marker not seen: inferred,
+ * never counted as delivered, C25) and unconfirmed. A directive counts once, by the last step it was seen to take in
+ * the window (its session and id): one handed to a wake, woken and then seen in the record is one delivered, as the
+ * feed tells each step of one item (DIRECTIVE_COUNT). An answer request's other ends count as ASK_END and
+ * PERMISSION_END say (K4). Counts only.
  * @param {object[]} beats @param {{since:number, now?:number}} opts
  */
 export function awayDigest(beats, { since = -Infinity } = {}) {
@@ -279,11 +280,11 @@ const failingOf = (e) => (e.signal && FAILURES.has(e.signal.code) && e.signal.le
 
 /**
  * Whether the terminal should ring, and the numbers its title and taskbar show. It rings for something that begins: a
- * session that starts to need the human, a new report of a followed session, a failure — never for what continues.
+ * session that starts to need the human, a turn of a followed session that has just ended, a failure — never for what continues.
  * bell 'all' also rings when a followed session changes state; 'off' never rings. The counts are numbers only: a title or
  * a taskbar is made of them and of the program's own words, never of a transcript's. The taskbar has the hook's shapes
  * (src/hooks/signals.js, D45, D78): the warning bar while a session needs the human, a spinning ring while one works,
- * else none — an unread report is counted in the title, not given a bar of its own.
+ * else none — an unread turn is counted in the title, not given a bar of its own.
  * @param {object|object[]|null} prev @param {object|object[]} next fleetOf() results (or their entries)
  * @param {{followed?:Set<string>|string[]|null, focused?:string|null, bell?:'needs'|'all'|'off'}} [opts]
  * @returns {{bell:boolean, counts:{needs_you:number, working:number, your_turn:number, idle:number, unread:number, approvals:number, queued:number},

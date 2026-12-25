@@ -20,6 +20,7 @@ import path from 'node:path';
 import { fake, tmpDir } from '../helpers.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
+import { readGlance } from '../../src/store/glance.js';
 import { Desk } from '../../src/store/desk.js';
 import { handleHook } from '../../src/hooks/hook.js';
 import { runTower, towerFileWatch } from '../../src/cli/tower.js';
@@ -162,6 +163,141 @@ test('a genuine answer, applied by the hook against the real heartbeat\'s tower.
   assert.deepEqual(app.auth.alarms().filter((x) => x.what === 'foreign_answer'), []);
   const decided = app.index.approvalsDecided(SID).find((x) => x.id === a.id);
   assert.deepEqual([decided?.kind, decided?.applied], ['permission', true]);
+});
+
+// Hooks find the tower by tower.json alone. While it cannot be written and no fresh record of this run is there, the gate
+// asks nothing, and no stop and no directive goes: the health says so (`state.found`), and the terminal that started the tower.
+const healthState = async (app) => (await (await fetch(`${app.base}/api/health`)).json()).state;
+
+test('a tower.json that cannot be written: the health and the terminal say that hooks cannot find this tower, at the start and once each time it turns, and no more once it is written', async (t) => {
+  const { home, root } = towerHome(null);
+  const file = path.join(home, 'tower.json');
+  const inTheWay = () => fs.mkdirSync(path.join(file, 'in the way'), { recursive: true });
+  inTheWay();
+  t.mock.method(console, 'log', () => {});
+  const said = [];
+  const lost = () => said.filter((line) => line.includes('hooks cannot find this tower'));
+  const again = () => said.filter((line) => line.includes('hooks find this tower again'));
+  const app = await runTower({ home, root: [root], port: 0, auth: false, input: null, heartbeatMs: 25, log: (...parts) => { said.push(parts.join(' ')); } });
+  t.after(() => app.stop());
+  assert.equal(lost().length, 1, 'said at the start');
+  assert.match(lost()[0], /approval gate/);
+  assert.match(lost()[0], /no stop and no directive/);
+  assert.ok(lost()[0].includes(file), 'names the file to look at');
+  const h = await healthState(app);
+  assert.deepEqual([h.writable, h.found], [false, false]);
+  assert.match(h.foundError, /^tower\.json: /);
+  await new Promise((resolve) => { setTimeout(resolve, 100); });
+  assert.deepEqual([lost().length, again().length], [1, 0], 'beats that change nothing say nothing');
+
+  fs.rmSync(file, { recursive: true });
+  await waitFor(() => again().length === 1);
+  assert.deepEqual(await healthState(app), { writable: true, lastError: null, found: true, foundError: null });
+
+  // Lost again while it runs. The record this run wrote is gone with the file, so no hook finds the tower from here on.
+  fs.rmSync(file);
+  inTheWay();
+  await waitFor(() => lost().length === 2);
+  assert.equal((await healthState(app)).found, false);
+});
+
+test('open screens hear at once that hooks lost this tower or found it again: one found event each time it turns, none from the beats between, and from a quiet tower too', async (t) => {
+  const { home, root } = towerHome(null);
+  const app = await runTower({ home, root: [root], port: 0, quiet: true, auth: false, heartbeatMs: 25, log: () => {} });
+  t.after(() => app.stop());
+  const ctl = new AbortController();
+  t.after(() => ctl.abort());
+  const reader = (await fetch(`${app.base}/api/stream`, { signal: ctl.signal })).body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  (async () => { for (;;) { const { done, value } = await reader.read(); if (done) return; text += decoder.decode(value, { stream: true }); } })().catch(() => {});
+  let beats = 0;
+  const write = app.state.writeTower.bind(app.state);
+  t.mock.method(app.state, 'writeTower', (...args) => { beats += 1; return write(...args); });
+  /** What the stream told of it by a frame of the test's own, five beats from now. */
+  const told = async (mark) => {
+    const last = beats + 5;
+    await waitFor(() => beats >= last);
+    app.tower.broadcast('mark', { mark });
+    await waitFor(() => text.includes(`"mark":${mark}`));
+    return [...text.matchAll(/^event: found\ndata: (.*)$/gm)].map((m) => JSON.parse(m[1]));
+  };
+  assert.deepEqual(await told(1), [], 'found from the start: nothing is told');
+  const file = path.join(home, 'tower.json');
+  fs.rmSync(file);
+  fs.mkdirSync(path.join(file, 'in the way'), { recursive: true });
+  assert.deepEqual(await told(2), [{ found: false }]);
+  fs.rmSync(file, { recursive: true });
+  assert.deepEqual(await told(3), [{ found: false }, { found: true }]);
+});
+
+test('the glance says at the tower\'s next look at it that hooks lost this tower, or find it again, though no session changed (state.found)', { timeout: 30_000 }, async (t) => {
+  const { home, root } = towerHome(null);
+  let looks = 0;
+  const app = await runTower({ home, root: [root], port: 0, quiet: true, auth: false, heartbeatMs: 25, glanceMs: 25, onGlance: () => { looks += 1; }, log: () => {} });
+  t.after(() => app.stop());
+  const file = path.join(home, 'tower.json');
+  /** Whether the glance says it is found, one look after the health said that it is `found`. */
+  const next = async (found) => {
+    for (;;) { if ((await healthState(app)).found === found) break; }
+    const last = looks + 1;
+    await waitFor(() => looks >= last);
+    return readGlance(home).file.tower.found !== false;
+  };
+  assert.equal(await next(true), true);
+  fs.rmSync(file);
+  fs.mkdirSync(path.join(file, 'in the way'), { recursive: true });
+  assert.equal(await next(false), false);
+  fs.rmSync(file, { recursive: true });
+  assert.equal(await next(true), true);
+});
+
+test('a heartbeat that failed once is no loss while the record on disk is this run\'s and fresh; another process\'s record there is not this tower (state.found)', async (t) => {
+  const { home, root } = towerHome(null);
+  const said = [];
+  t.mock.method(console, 'log', () => {});
+  const app = await runTower({ home, root: [root], port: 0, auth: false, input: null, heartbeatMs: 25, log: (...parts) => { said.push(parts.join(' ')); } });
+  t.after(() => app.stop());
+  let beats = 0;
+  t.mock.method(app.state, 'writeTower', () => { beats += 1; const err = new Error('no space left on device'); app.state.noteWrite('tower.json', err); throw err; });
+  await waitFor(() => beats > 2);
+  const h = await healthState(app);
+  assert.deepEqual([h.writable, h.found, h.foundError], [false, true, null], 'the last record written is there still, and hooks follow it');
+  assert.deepEqual(said.filter((line) => line.includes('hooks')), []);
+  const file = path.join(home, 'tower.json');
+  const own = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...own, port: own.port + 1 }));
+  await waitFor(() => said.some((line) => line.includes('hooks cannot find this tower')));
+  assert.deepEqual([(await healthState(app)).found, (await healthState(app)).foundError], [false, 'tower.json: no space left on device']);
+});
+
+test('the failure of tower.json is the one the health names, whatever of the sessions\' files fails with it', async (t) => {
+  const { home, root } = towerHome(null);
+  fs.mkdirSync(path.join(home, 'tower.json', 'in the way'), { recursive: true });
+  let beats = 0;
+  t.mock.method(Desk.prototype, 'own', function own() { beats += 1; this.state.noteWrite('sessions/x/directives.json', new Error('no space left on device')); });
+  const app = await runTower({ home, root: [root], port: 0, quiet: true, auth: false, heartbeatMs: 25, log: () => {} });
+  t.after(() => app.stop());
+  await waitFor(() => beats > 1);
+  assert.match((await healthState(app)).lastError, /^tower\.json: /);
+});
+
+test('the demo has no hooks to be found by: a tower.json it cannot write is no loss of the gate; a quiet tower leaves the telling to who started it', async (t) => {
+  const block = (home) => fs.mkdirSync(path.join(home, 'tower.json', 'in the way'), { recursive: true });
+  const said = [];
+  const log = (...parts) => { said.push(parts.join(' ')); };
+  const demo = await runTower({ demo: true, port: 0, quiet: true, auth: false, heartbeatMs: 25, log });
+  t.after(() => demo.stop());
+  fs.rmSync(path.join(demo.state.home, 'tower.json'));
+  block(demo.state.home);
+  await waitFor(() => demo.state.writeHealth().writable === false);
+  assert.equal((await healthState(demo)).found, true);
+  const { home, root } = towerHome(null);
+  block(home);
+  const quiet = await runTower({ home, root: [root], port: 0, quiet: true, auth: false, heartbeatMs: 25, log });
+  t.after(() => quiet.stop());
+  assert.equal((await healthState(quiet)).found, false);
+  assert.deepEqual(said.filter((line) => line.includes('hooks')), []);
 });
 
 /** A state directory with the policy given (none: the defaults) and a projects directory with one session. */

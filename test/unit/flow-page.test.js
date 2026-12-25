@@ -13,7 +13,7 @@ globalThis.localStorage ??= { getItem: () => null, setItem: () => {} };
 globalThis.location ??= { hash: '' };
 globalThis.document ??= { addEventListener: noop };
 
-const { inTurnDecisions, ledgerOutcome } = await import('../../web/js/flow.js');
+const { inTurnDecisions, ledgerOutcome, rowLabel } = await import('../../web/js/flow.js');
 const { turnStateKey } = await import('../../web/js/words.js');
 const { setLang, t } = await import('../../web/js/i18n.js');
 
@@ -52,6 +52,19 @@ test('a turn with no report is in progress, or waiting for an answer, only while
   assert.equal(word('open', at('your_turn', 'turn_done', stopped), null), null, 'a turn of no known start');
   setLang('en');
   assert.equal(word('open', at('your_turn', 'turn_done', stopped)), 'stopped');
+  setLang('ko');
+});
+
+test('a turn whose prompt was only an image is the human\'s own, with no text; the work of an earlier conversation keeps its words', () => {
+  for (const [lang, none, earlier] of [['en', '(prompt without text)', 'Work continued from an earlier conversation'], ['ko', '(글 없는 프롬프트)', '이전 대화에서 이어진 작업']]) {
+    setLang(lang);
+    for (const prompt of ['', null]) {
+      assert.equal(rowLabel({ n: 3, human: true, wake: null, prompt }), none);
+      assert.equal(rowLabel({ n: 0, human: false, wake: null, prompt }), earlier);
+      assert.equal(rowLabel({ n: 4, human: false, prompt }), earlier, 'nobody typed it, and what woke it is not said');
+    }
+    assert.equal(rowLabel({ n: 3, human: true, wake: null, prompt: '고쳐줘' }), '고쳐줘');
+  }
   setLang('ko');
 });
 
