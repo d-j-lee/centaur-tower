@@ -121,6 +121,17 @@ function blockOf(yml, name) {
   }
   return out;
 }
+/**
+ * What could keep a job or a step from deciding: every `if:` and `continue-on-error:` of the workflow, a job's own and
+ * its steps', each step by its name (or by what it runs).
+ */
+function waysOut(yml) {
+  const keys = jobKeys(yml);
+  return Object.entries(jobsOf(yml)).flatMap(([job, steps]) => ['if', 'continue-on-error'].flatMap((key) => [
+    ...(keys[job][key] === undefined ? [] : [`${job}: ${key}`]),
+    ...steps.filter((s) => field(s, key) !== null).map((s) => `${job}, ${field(s, 'name') ?? field(s, 'run') ?? field(s, 'uses')}: ${key}`),
+  ]));
+}
 /** An `if:` as GitHub reads it: without the ${{ }} that YAML needs around an expression starting with `!`. */
 const condOf = (step) => (field(step, 'if') ?? '').replace(/^\$\{\{\s*(.*?)\s*\}\}$/, '$1');
 const JOBS = jobsOf(YML);
@@ -251,12 +262,13 @@ test('every job of the workflow but ci quality and the push-only ones has a repo
   for (const job of PUSH_ONLY) assert.ok(!JOBS[job].some((s) => /gh pr comment/.test(s.join('\n'))), `${job}: runs on a push to main, where there is no pull request to post on`);
 });
 
-// On a pull request, a newer push makes the older run useless, so it is cancelled. Nothing else is: a run on main is
-// the record that the merged tree passed (0.6.0's push run started 55 s after 0.5.3's rerun on main had ended), and
-// the merge queue runs each group once. A group per ref is not enough even with cancelling off for main: a group holds
-// one waiting run, and the next push to main would replace it. So the group is the pull request's number, or else the
-// run's own id. The merge queue (merge_group) runs CI as a pull request does, so a ruleset can require it there.
-test('CI runs on a push to main, a pull request and the merge queue, and only a newer push to a pull request cancels a run', () => {
+// On a pull request, a newer push makes the older run useless, so it is cancelled. The group is the pull request's, so
+// any other run of it does the same: a reopening, or a re-run of an older run. Outside a pull request the group cancels
+// nothing: a run on main is the record that the merged tree passed (0.6.0's push run started 55 s after 0.5.3's rerun on
+// main had ended). A group per ref is not enough even with cancelling off for main: by default a group holds one waiting
+// run, and the next push to main would replace it. So the group is the pull request's number, or else the run's own id.
+// A merge queue (merge_group) would run CI as a pull request does, so a ruleset could require it there.
+test('CI runs on a push to main, a pull request and the merge queue, and its concurrency group cancels a run only for another run of the same pull request', () => {
   assert.deepEqual(triggersOf(YML), { push: ['branches: [main]'], pull_request: [], merge_group: [] });
   assert.deepEqual(blockOf(YML, 'concurrency'), {
     group: 'ci-${{ github.event.pull_request.number || github.run_id }}',
@@ -287,6 +299,23 @@ test('ci quality waits for every job that runs on a pull request, runs whatever 
   assert.deepEqual(steps.flat().filter((l) => /^\s*(?:- )?uses:/.test(l)), [], 'no action: nothing checked out or set up');
   assert.equal(field(steps[0], 'shell'), 'bash');
   assert.ok(steps[0].includes(RESULTS_LINE), `the results of every job it needs, in RESULTS: ${steps[0].join('\n')}`);
+});
+
+// A step whose `if:` is false is skipped, and a step under continue-on-error counts as passed when it fails: either way
+// its job succeeds, and ci quality reads that success. So each one the workflow has is named here with its reason, and a
+// new one is a decision to take, not something to find out later.
+const WAYS_OUT = [
+  // They run whether the static checks passed or failed, but not when the job failed before those ran.
+  'check, unit tests: if', 'check, unit tests in far time zones: if',
+  // A report is posted only for a failure on a pull request, and a fork's token cannot comment: the job has failed either way.
+  ...['check', 'render', 'e2e', 'install'].flatMap((job) => ['if', 'continue-on-error'].map((key) => `${job}, report the failure on the pull request: ${key}`)),
+  // The socket tables are measurements of a Windows runner, around the e2e that decides.
+  ...['socket table before e2e (Windows)', 'socket table (Windows)'].flatMap((name) => ['if', 'continue-on-error'].map((key) => `e2e, ${name}: ${key}`)),
+  // ci quality runs whatever the others did; the ledger runs on a push to main alone.
+  'quality: if', 'ledger: if',
+];
+test('nothing that decides CI can be switched off or fail without failing its job: every if and continue-on-error of the workflow is one of those named', () => {
+  assert.deepEqual(waysOut(YML).sort(), [...WAYS_OUT].sort());
 });
 
 /** The quality step's script run as GitHub runs a bash step, given the RESULTS GitHub would give it. */
@@ -641,8 +670,8 @@ test('in every job, the steps\' own limits, used up one after another, and the s
 // history since the script's baseline is matched with its v<version> tag. A job of its own, so that it stays out of the
 // jobs a pull request runs: on Windows like every job (D101), with the README's lowest Node, a checkout of the whole
 // history and the tags, no token left in it, and nothing beyond the workflow's contents: read. It calls no GitHub API.
-// The script's exit status decides the job: 1 when a version before the current one has no tag, 0 with a warning when
-// the current one has none yet (its merge is pushed before it can be tagged), 2 when it cannot read the history.
+// The script's exit status decides the job: 1 when a version other than the current one has no tag, 0 with a warning when
+// the current one has none yet (its merge is pushed before it can be tagged), 2 when it could not judge the history.
 test('the release ledger runs on a push to main alone: the whole history and the tags, read-only, the script\'s exit status deciding the job', () => {
   const keys = jobKeys(YML).ledger;
   assert.ok(keys, 'a ledger job');
