@@ -194,6 +194,12 @@ test('while hooks cannot find the tower, the fleet row says that and names nobod
       assert.ok(reads(true).endsWith('훅이 이 관제탑을 찾지 못합니다'), `${why}: ${reads(true)}`);
       assert.ok(reads(false).endsWith(t(`ck.why.${why}.short`)), `${why}: ${reads(false)}`);
     }
+    // What A answers there fits row C of a window of 80 columns whole: its end is where to look.
+    for (const lang of ['ko', 'en']) {
+      setLang(lang);
+      const hint = footerRows(model({ approvals: [], unfound: true, line: { kind: 'hint', text: t('ck.attach.lost') }, can: { act: false, why: 'unattached' } }), { cols: 80, rows: 24, now: NOW })[1];
+      assert.equal(plain(hint), t('ck.attach.lost'), lang);
+    }
   } finally { setLang('ko'); }
 });
 

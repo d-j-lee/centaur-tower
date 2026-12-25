@@ -20,7 +20,7 @@ export const ko = {
   // starting
   'ck.noTty': 'centaur cockpit은 터미널에서 엽니다 — 파이프나 파일로는 centaur watch를 쓰세요 (한 화면만 찍으려면 --frame)',
   'ck.attach.noTower': '이 상태 디렉터리에 떠 있는 관제탑이 없습니다 — --attach 없이 열면 이 터미널이 관제탑을 띄웁니다',
-  'ck.attach.lost': '관제탑은 떠 있지만 훅도 이 터미널도 찾지 못합니다 — 디스크 공간과 상태 디렉터리의 tower.json을 확인하세요',
+  'ck.attach.lost': '관제탑은 떠 있지만 훅이 찾지 못합니다 — 디스크 공간과 tower.json을 확인하세요',
   'ck.tower.alive': '관제탑이 이미 떠 있습니다 (pid {pid} · {base})',
   'ck.tower.ask': '이 터미널에서 지시하고 결정하려면 터미널 티켓을 넣으세요 — 관제탑 콘솔의 t, 또는 다른 관제 터미널의 T. Enter만 누르면 읽기 전용입니다.',
   'ck.ticket.prompt': '티켓> ',
@@ -138,7 +138,7 @@ export const en = {
   'ck.hints.unattached': 'A attach · Tab next session · s sessions · ? help · q quit',
   'ck.noTty': 'centaur cockpit opens in a terminal — for a pipe or a file use centaur watch (one frame only: --frame)',
   'ck.attach.noTower': 'No tower runs for this state directory — without --attach this terminal starts one',
-  'ck.attach.lost': 'A tower runs, but neither hooks nor this terminal can find it — check disk space and tower.json in the state directory',
+  'ck.attach.lost': 'A tower runs, but hooks cannot find it — check disk space and its tower.json',
   'ck.tower.alive': 'A tower is already running (pid {pid} · {base})',
   'ck.tower.ask': 'To direct and decide from this terminal, enter a terminal ticket — t at the tower console, or T in another cockpit. Enter alone opens read-only.',
   'ck.ticket.prompt': 'Ticket> ',
