@@ -446,7 +446,10 @@ html { scroll-padding-top: var(--dock-h, 0px); }
    card's edge and padding (13), the buttons and their margin (41), less the 8 the focus ring of a box has around it here,
    which the margins take back, and under the buttons the top of the next line, which says that the card goes on (16), or
    the gate's whole line where the window has the height (38). */
-.approval-ask { display: flex; flex-direction: column; min-width: 0; }
+/* When a card above leaves, the browser moves its scroll so that the first thing in sight stays in its place, but not when
+   the box around that thing changes too, and this one does: its card is then the first. So it does not hold the place
+   (overflow-anchor); its card's buttons do, and stay under the hand that was going to press them. */
+.approval-ask { display: flex; flex-direction: column; min-width: 0; overflow-anchor: none; }
 .approval-ask > * { flex: none; }
 .dock-body > .approval:first-child > .approval-ask { max-height: calc(min(52vh, 480px) - 62px); margin: -4px -6px; padding: 4px 6px; overflow-y: auto; }
 .dock-body > .approval:first-child > .approval-ask > :is(.cmd, .plan) { flex: 0 2 auto; }

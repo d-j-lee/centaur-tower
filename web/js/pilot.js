@@ -44,7 +44,7 @@ import { api, isSnapshot } from './api.js';
 import { Pieces, SessionName } from './rack.js';
 import { sessionHash } from './route.js';
 import { useDraft } from './notes.js';
-import { useSettle } from './approvals.js';
+import { lookAtBand, useSettle } from './approvals.js';
 
 /** How long "personal" waits before it can be saved or confirmed: a declaration that widens (D19). */
 export const SETTLE_MS = 800;
@@ -1013,6 +1013,7 @@ export function DirectionCard({ part, plan, sessions, many = false, label = part
     if (!bring.current || !unfolded) return;
     bring.current = false;
     box.current?.scrollIntoView?.({ block: 'nearest' });
+    lookAtBand();                      // the band went up with the page, under the hand that pressed above it (D19)
     box.current?.querySelector('.ap-dir-line')?.focus({ preventScroll: true });
   });
   // A refusal as stale comes back once the directions were read again (main.js directionsDone): the drawing it brings is

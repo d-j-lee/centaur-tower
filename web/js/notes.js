@@ -10,6 +10,7 @@ import { nameText } from './rack.js';
 import { composeActions, ctrlEnterOf, deliveryOf, resumeAid, waitingWords } from './delivery.js';
 import { wakeNotes, wakeRefusal, waking } from './ledger.js';
 import { REFUSAL_WORDS, deepLinkOf, launchWhy } from './deeplink.js';
+import { currentRoute } from './route.js';
 
 // The tower's own limit (MAX_TEXT in src/store/desk.js). The memo and pool fields never hold more than a save can carry.
 // The composer may: no path into it cuts words (a seed, a save that came back, the human's own paste), and it says by
@@ -996,15 +997,26 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   useLayoutEffect(() => {
     const draw = () => redraw((n) => n + 1);
     drawPool = draw;
-    return () => { if (drawPool === draw) drawPool = null; };
+    return () => {
+      if (drawPool === draw) drawPool = null;
+      // A refusal said on this board was read here: it stays as long as the briefing does (another language draws the
+      // board anew). One that comes while the human is away is kept for their return.
+      if (currentRoute().view !== 'home') drafts.delete('pool.refused');
+    };
   }, []);
   const text = drafts.get('pool.text') ?? '';
   const setText = (next) => keepPool('pool.text', next);
   const snippet = drafts.get('pool.snippet') === true;
   const setSnippet = (next) => keepPool('pool.snippet', next);
-  const [error, setError] = useState('');
+  // A write of this board's on its way, and what refused the last one: kept as the words are, so that the human who looked
+  // at a session meanwhile does not send the same words twice, and is told.
+  const busy = drafts.get('pool.busy') === true;
+  const setBusy = (next) => keepPool('pool.busy', next);
+  const refused = drafts.get('pool.refused') ?? null;
+  const setRefused = (next) => keepPool('pool.refused', next);
+  const [failed, setError] = useState('');       // the pool could not be read, or words not copied
+  const error = failed || (refused ? explain(refused) : '');
   const [note, setNote] = useState('');
-  const [busy, setBusy] = useState(false);
   const [to, setTo] = useState({});              // draft id → session id
   const [when, setWhen] = useState({});          // draft id → delivery time
   // The draft being edited: {id, text, rev: the revision the human started from, from: its words then, origin and snippet:
@@ -1015,9 +1027,10 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   const load = () => api.pool().then((r) => setItems(poolOf(r)), (e) => { setItems((x) => x ?? []); setError(explain(e)); });
   useEffect(() => { if (!isSnapshot) load(); }, [news]);
   if (isSnapshot) return null;
+  const begin = () => { setBusy(true); setRefused(null); setError(''); setNote(''); };
   const run = async (work, said = '') => {
-    setBusy(true); setError(''); setNote('');
-    try { await work(); if (said) setNote(said); return true; } catch (e) { setError(explain(e)); return false; } finally { setBusy(false); load(); }
+    begin();
+    try { await work(); if (said) setNote(said); return true; } catch (e) { setRefused(e); return false; } finally { setBusy(false); load(); }
   };
   // Typed on while it was being added: the new words stay in the field, and so does the snippet box.
   const add = async () => { const sent = text; if (await run(() => api.poolAdd(sent, { snippet })) && (drafts.get('pool.text') ?? '') === sent) { setText(''); setSnippet(false); } };
@@ -1033,9 +1046,9 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   // answer closes the edit it was sent from, not one opened or typed on since.
   const saveEdit = async (rev) => {
     const e = editing;
-    setBusy(true); setError(''); setNote('');
+    begin();
     try { await api.poolEdit(e.id, { text: e.text, rev }); setEditing((x) => (x === e ? null : x)); } catch (err) {
-      setError(explain(err));
+      setRefused(err);
       if (err.code === 'stale') setEditing((x) => (x && x.id === e.id ? { ...x, stale: true } : x));
     } finally { setBusy(false); load(); }
   };
@@ -1059,7 +1072,7 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   };
   const copyGone = async () => {
     const e = editing;
-    setError('');
+    setError(''); setRefused(null);
     try { await navigator.clipboard.writeText(e.text); setEditing((x) => (x === e ? { ...x, copied: true } : x)); } catch { setError(t('nt.copy.failed')); }
   };
   // A new session in a folder of the fleet's, through a deep link with the draft filled in (D89, design-truth §8.4): offered
@@ -1124,7 +1137,7 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
         </select>
         ${folderOf(p) !== null && editing?.id !== p.id ? launchFor(p, folderOf(p))
           : html`<button class="btn is-small pool-assign" disabled=${busy || offline || !poolChoice(to[p.id], folders).session || editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onClick=${() => assign(p)}>${t('pool.assign')}</button>`}
-        ${editing?.id !== p.id && html`<button class="linkish" data-act="edit" disabled=${busy || offline} onClick=${() => startEdit(p)}>${t('act.edit')}</button>`}
+        ${editing?.id !== p.id && html`<button class="linkish" data-act="edit" disabled=${offline} onClick=${() => startEdit(p)}>${t('act.edit')}</button>`}
         <button class="linkish" data-act="snippet" disabled=${busy || offline} onClick=${() => toggle(p)}>${p.snippet ? `− ${t('nt.pool.snippetMark')}` : `+ ${t('nt.pool.snippetMark')}`}</button>
         <button class="linkish" data-act="drop" disabled=${busy || offline || editing?.id === p.id} title=${editing?.id === p.id ? t('nt.pool.editing') : undefined} onClick=${() => run(() => api.poolDrop(p.id, p.rev))}>${t('nt.pool.drop')}</button>
       </span></li>`)}</ul>`}

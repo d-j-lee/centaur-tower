@@ -1327,6 +1327,30 @@ test('restart: the banner says the whole direction is shown only and matches the
   assert.deepEqual(seen.problems, []);
 });
 
+test('보고 고치기 brings the card into sight, and the band of requests goes up the screen with the page: its Allow takes no press for 0.8 s, and then does', { timeout: 60_000 }, async (t) => {
+  const { app } = await restarted(t, '이번 주 결제 리팩터링을 끝낸다.');
+  const { page, seen } = await open(t, app, { ready: '.ap-restart', width: 1366, height: 633 });
+  const decided = [];
+  page.on('request', (r) => { if (r.method() === 'POST' && r.url().includes('/api/approvals/')) decided.push(JSON.parse(r.postData()).decision); });
+  const a = app.desk.requestApproval({ tool: 'Bash', sessionId: 'f0000001-de00-4000-8000-000000000001', rule: 'force-push', cwd: '/work/infra', why: '', command: 'echo 1\necho 2\ngit push --force origin main', segment: 'git push --force origin main' });
+  app.tower.broadcast('approval', { id: a.id, sessionId: a.sessionId });
+  const allow = page.locator('.approval .btn.is-primary');
+  const ready = () => page.locator('.approval .btn.is-primary:not([disabled]):not([aria-disabled="true"])').waitFor();
+  const press = async () => { const b = await allow.boundingBox(); await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2); };
+  await ready();
+  const { y } = await allow.boundingBox();
+  await page.locator('.ap-restart-review').click();
+  await page.waitForFunction((was) => document.querySelector('.approval .btn.is-primary').getBoundingClientRect().top < was - 20, y);
+  await press();
+  await pause(300);
+  assert.deepEqual(decided, [], 'a press at once decides nothing');
+  await ready();
+  await press();
+  await page.waitForSelector('.approval', { state: 'detached' });
+  assert.deepEqual(decided, ['allow']);
+  assert.deepEqual(seen.problems, []);
+});
+
 test('restart after an edit while no tower ran: the banner says 마지막 확인 뒤 바뀜: 전체 방향 1줄', { timeout: 60_000 }, async (t) => {
   const { app } = await restarted(t, '이번 주 결제 리팩터링을 끝낸다.', ({ home, id }) => {
     const file = path.join(new State(home).pilotDir(id), 'state.json');
