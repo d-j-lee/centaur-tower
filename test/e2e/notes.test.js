@@ -611,7 +611,39 @@ test('a pool draft\'s save that comes back late closes that edit alone: the word
   await answered();
   assert.deepEqual(await page.locator('.pool-edit').evaluateAll((els) => els.map((el) => el.value)), ['둘째를 고치던 글에 이어 쓴 글']);
   assert.deepEqual(app.desk.pool().map((x) => x.text).sort(), ['둘째를 고치던 글', '첫째를 고친 글']);
+  // The words typed on are the same edit: it goes on from what was saved, and its next save is no conflict with it.
+  hold();
+  await page.click(`${row(second)} button[data-act="save"]`);
+  await answered();
+  assert.equal(await page.locator('.pool-edit').count(), 0, 'saved');
+  assert.deepEqual(app.desk.pool().map((x) => x.text).sort(), ['둘째를 고치던 글에 이어 쓴 글', '첫째를 고친 글']);
   assert.deepEqual(seen.problems, []);
+});
+
+test('a pool draft typed on while its save was out, and changed by another tab after that save, is still refused as changed elsewhere', async (t) => {
+  const { app } = await tower(t, [working(8, '/work/pool-late-other')]);
+  const draft = app.desk.poolAdd('처음 글', { origin: 'typed', snippet: false, by: 'test' });
+  const { page, seen } = await open(t, app);
+  const row = `.pool-board li[data-pool="${draft.id}"]`;
+  let release;
+  const out = new Promise((resolve) => { release = resolve; });
+  await page.route('**/api/pool/*', async (route) => { if (route.request().method() !== 'PATCH') return route.fallback(); const r = await route.fetch(); await out; return route.fulfill({ response: r }); });
+  await page.click(`${row} button[data-act="edit"]`);
+  await page.fill('.pool-edit', '고친 글');
+  const saved = page.waitForRequest((r) => r.method() === 'PATCH');
+  await page.click(`${row} button[data-act="save"]`);
+  await saved;
+  await page.waitForFunction(() => document.querySelector('.pool-edit'));
+  await page.fill('.pool-edit', '고친 글에 이어 쓴 글');
+  for (let i = 0; app.desk.pool()[0].text !== '고친 글' && i < 100; i += 1) await page.waitForTimeout(20);
+  app.desk.poolEdit(draft.id, { text: '다른 탭의 글', rev: app.desk.pool()[0].rev, by: 'test' });
+  release();
+  await page.waitForFunction((sel) => document.querySelector(`${sel} button[data-act="save"]`)?.disabled === false, row);
+  await page.click(`${row} button[data-act="save"]`);
+  await page.waitForFunction((words) => document.querySelector('.pool-board').textContent.includes(words), '다른 탭의 글');
+  assert.equal(await page.inputValue('.pool-edit'), '고친 글에 이어 쓴 글');
+  assert.deepEqual(app.desk.pool().map((x) => x.text), ['다른 탭의 글']);
+  assert.deepEqual(seen.problems.filter((x) => !/409/.test(x)), []);
 });
 
 test('leaving the briefing while a pool draft is being added and coming back: Add stays off until the answer, one press adds one draft, and a refusal that came meanwhile is said beside the words, once, in the page\'s language', async (t) => {
