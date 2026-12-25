@@ -661,6 +661,7 @@ test('a pool draft whose save is out is not opened for editing again until the a
   assert.equal(await button(draft, 'edit').isDisabled(), true, 'its words there are the ones from before the save');
   assert.equal(await button(draft, 'edit').getAttribute('title'), NOTES['nt.memo.saving']);
   assert.equal(await button(other, 'edit').isDisabled(), false);
+  for (const act of ['snippet', 'drop']) assert.equal(await button(other, act).isDisabled(), true, `one write at a time: ${act} waits`);
   await page.evaluate((h) => { location.hash = h; }, `#/s/${s.id}`);
   await page.waitForSelector('.deck h1');
   await page.evaluate(() => { location.hash = '#/'; });
