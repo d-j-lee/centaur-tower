@@ -1029,11 +1029,12 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   const [to, setTo] = useState({});              // draft id → session id
   const [when, setWhen] = useState({});          // draft id → delivery time
   // The draft being edited: {id, text, rev: the revision the human started from, from: its words then, origin and snippet:
-  // the draft's own, stale: a change made elsewhere refused the save, unsure: what its save was last refused with, once one
-  // got no answer and may have gone in, copied: its words were copied after it was gone}.
+  // the draft's own, opened: this one opening of it, however it is changed since, stale: a change made elsewhere refused the
+  // save, unsure: what its save was last refused with, once one got no answer and may have gone in, copied: its words were
+  // copied after it was gone}.
   const editing = drafts.get('pool.editing') ?? null;
   const setEditing = (next) => keepPool('pool.editing', next);
-  const startEdit = (p) => setEditing({ id: p.id, text: p.text, rev: p.rev, from: p.text, origin: p.origin, snippet: p.snippet === true });
+  const startEdit = (p) => setEditing({ id: p.id, text: p.text, rev: p.rev, from: p.text, origin: p.origin, snippet: p.snippet === true, opened: {} });
   // An edit whose save may have gone in did so when the draft, changed since the edit started, holds the words in the field:
   // it closes, and what the save was refused with goes.
   const wentIn = (list) => {
@@ -1061,13 +1062,14 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   };
   // A change is saved at the revision the human started from: one made elsewhere meanwhile refuses it (`stale`), the
   // words stay in the field, and the changed draft is shown beside them — keep mine (at its revision) or take it. The
-  // answer closes the edit it was sent from, not one opened since; one typed on since goes on from what was saved.
+  // answer closes the edit it was sent from, not one opened since — nor one of the same draft opened again, which started
+  // from the older words —; one typed on since goes on from what was saved.
   const saveEdit = async (rev) => {
     const e = editing;
     begin();
     try {
       const now = await api.poolEdit(e.id, { text: e.text, rev });
-      setEditing((x) => (x === e ? null : x && x.id === e.id && !x.stale && x.rev === e.rev && Number.isInteger(now?.rev) ? { ...x, rev: now.rev, from: e.text } : x));
+      setEditing((x) => (x === e ? null : x && x.opened === e.opened && x.rev === e.rev && Number.isInteger(now?.rev) ? { ...x, rev: now.rev, from: e.text, stale: false } : x));
     } catch (err) {
       setRefused(err);
       setEditing((x) => (x && x.id === e.id ? { ...x, stale: x.stale || err.code === 'stale', unsure: err.status === 0 || x.unsure ? err : null } : x));
