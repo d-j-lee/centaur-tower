@@ -1671,6 +1671,34 @@ test('gate: a switch value it cannot read is the dangerous one, and each cmd rem
   }
 });
 
+test('gate: SQL Server\'s other clients are read as sqlcmd is: osql, and PowerShell\'s Invoke-Sqlcmd with its query named, shortened, attached or first', () => {
+  const rows = [
+    // [tool, command, rule or null]
+    ['PowerShell', 'Invoke-Sqlcmd -Query "DROP TABLE users"', 'drop-data'], ['PowerShell', "invoke-sqlcmd -ServerInstance . -Database app -query 'truncate table users'", 'drop-data'],
+    ['PowerShell', 'Invoke-Sqlcmd -Q "DROP TABLE users"', 'drop-data'], ['PowerShell', "Invoke-Sqlcmd -Qu 'DELETE FROM users'", 'drop-data'], ['PowerShell', 'Invoke-Sqlcmd -Query:"DROP TABLE users"', 'drop-data'],
+    ['PowerShell', 'Invoke-Sqlcmd -Query:"DELETE FROM users -- WHERE id = 1"', 'drop-data'], ['PowerShell', "Invoke-Sqlcmd -Q:'DELETE FROM users -- WHERE id = 1' -ServerInstance .", 'drop-data'],
+    ['PowerShell', 'Invoke-Sqlcmd "DROP TABLE users"', 'drop-data'], ['PowerShell', "Invoke-Sqlcmd 'DELETE FROM users -- WHERE id = 1' -ServerInstance .", 'drop-data'],
+    ['PowerShell', 'SqlServer\\Invoke-Sqlcmd -Query "DROP TABLE users"', 'drop-data'], ['PowerShell', '$r = Invoke-Sqlcmd -Query "DROP TABLE users"', 'drop-data'],
+    ['PowerShell', 'Invoke-Sqlcmd -Query @"\nDROP TABLE users\n"@', 'drop-data'], ['PowerShell', 'Invoke-Command -ComputerName db -ScriptBlock { Invoke-Sqlcmd -Query "DROP TABLE users" }', 'drop-data'],
+    ['PowerShell', 'osql -S . -E -Q "DROP TABLE users"', 'drop-data'], ['PowerShell', 'osql.exe -E /Q"DROP TABLE users"', 'drop-data'],
+    ['Bash', "pwsh -c 'Invoke-Sqlcmd -Query \"DROP TABLE users\"'", 'drop-data'], ['Bash', "powershell.exe -NoProfile -Command \"SqlServer\\Invoke-Sqlcmd -Query 'DROP TABLE users'\"", 'drop-data'],
+    ['Bash', "ssh db 'osql -E -Q \"DROP TABLE users\"'", 'drop-data'], ['Bash', 'docker exec db osql -E -Q "DROP TABLE users"', 'drop-data'],
+    // one that only reads, or keeps its WHERE; SQL that stands in a file; the names where they are no command
+    ['PowerShell', 'Invoke-Sqlcmd -Query "SELECT * FROM users"', null], ['PowerShell', 'Invoke-Sqlcmd "SELECT 1" -ServerInstance .', null], ['PowerShell', 'SqlServer\\Invoke-Sqlcmd -Q:"SELECT 1"', null],
+    ['PowerShell', 'Invoke-Sqlcmd -Query "DELETE FROM users WHERE id = 1"', null], ['PowerShell', 'Invoke-Sqlcmd -Query:"DELETE FROM users WHERE id = 1" -ServerInstance .', null],
+    ['PowerShell', 'Invoke-Sqlcmd -InputFile drop_all.sql', null], ['PowerShell', 'Get-Help Invoke-Sqlcmd', null], ['PowerShell', "Write-Host 'Invoke-Sqlcmd -Query \"DROP TABLE users\"'", null],
+    ['PowerShell', "Select-String -Pattern 'Invoke-Sqlcmd -Query \"DROP TABLE' *.ps1", null], ['PowerShell', "New-SqlcmdLog 'DROP TABLE users'", null],
+    ['Bash', "pwsh -c 'Invoke-Sqlcmd -Query \"SELECT 1\"'", null], ['Bash', 'grep -rn "osql -Q \'DROP TABLE users\'" scripts', null], ['Bash', "git commit -m \"osql -Q 'DROP TABLE users'\"", null],
+  ];
+  for (const [tool, command, want] of rows) assert.equal(gateCheck(tool, { command }, {})?.id ?? null, want, `${tool}: ${command}`);
+  // osql takes sqlcmd's words, so it gets sqlcmd's answers
+  for (const [line, want] of [['X -S . -E -Q "DROP TABLE users"', 'drop-data'], ['X -q "DELETE FROM users"', 'drop-data'], ['X -Q"DELETE FROM users -- WHERE id = 1"', 'drop-data'], ['X /Q"DELETE FROM users -- WHERE id = 1"', 'drop-data'],
+    ['X -E <<\'EOF\'\nDROP TABLE users\nGO\nEOF', 'drop-data'], ['echo "TRUNCATE TABLE users" | X -E', 'drop-data'],
+    ['X -S . -E -Q "SELECT 1"', null], ['X /Q"DELETE FROM users WHERE id = 1"', null], ['X -E -i drop_all.sql', null], ['X -L', null]]) {
+    for (const client of ['sqlcmd', 'osql']) assert.equal(gate(line.replace('X', client)), want, line.replace('X', client));
+  }
+});
+
 test('gate: rules can be disabled and extended from configuration, and only apply to their tool', () => {
   assert.equal(gateCheck('Bash', { command: 'git push -f' }, { disable: ['force-push'] }), null);
   const extra = { extraRules: [{ id: 'prod-deploy', tool: 'Bash', pattern: '\\bdeploy\\.sh\\s+prod', why: '운영 배포' }, { id: 'mcp-write', tool: 'mcp__db__.*', pattern: '.', why: 'DB 쓰기' }] };

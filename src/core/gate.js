@@ -9,7 +9,7 @@ const set = (names) => new Set(names.split(' '));
 const NONE = new Set();
 const NO_TEXTS = Object.freeze([]);
 const REBUILDABLE = set('node_modules dist build out target coverage .cache .next .nuxt .turbo .parcel-cache __pycache__ .pytest_cache .mypy_cache .ruff_cache .venv venv tmp .tmp');
-const DB_CLIENTS = set('psql mysql mariadb sqlite3 sqlcmd mongosh mongo redis-cli bq clickhouse-client duckdb');
+const DB_CLIENTS = set('psql mysql mariadb sqlite3 sqlcmd osql invoke-sqlcmd mongosh mongo redis-cli bq clickhouse-client duckdb');
 const DB_CARRIERS = set('docker podman docker-compose kubectl ssh su');   // they run a command somewhere else: in a container, on another host, as another user
 const DELETERS = set('rm remove-item ri del erase rd rmdir');            // rm, and Remove-Item with its PowerShell and cmd spellings
 const LISTERS = set('get-childitem gci');
