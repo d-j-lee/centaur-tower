@@ -1699,6 +1699,47 @@ test('gate: SQL Server\'s other clients are read as sqlcmd is: osql, and PowerSh
   }
 });
 
+test('gate: the PowerShell cmdlets that wipe a disk, a volume, an Azure resource group or an S3 bucket ask, in any case and behind their module\'s name — but not for their own dry run', () => {
+  const rows = [
+    // [command, rule or null]
+    ['Clear-Disk -Number 1 -RemoveData', 'recursive-delete'], ['clear-disk 1 -removedata -removeoem -Confirm:$false', 'recursive-delete'], ['Get-Disk 1 | Clear-Disk -RemoveData', 'recursive-delete'],
+    ['Storage\\Clear-Disk -Number 1 -RemoveData', 'recursive-delete'], ['Format-Volume -DriveLetter D', 'recursive-delete'], ['FORMAT-VOLUME -DriveLetter D -FileSystem NTFS -Force', 'recursive-delete'],
+    ['New-Partition -DiskNumber 1 -UseMaximumSize | Format-Volume', 'recursive-delete'], ['$v = Format-Volume -DriveLetter D', 'recursive-delete'],
+    ['Remove-AzResourceGroup -Name rg1 -Force', 'infra-destroy'], ['remove-azresourcegroup rg1', 'infra-destroy'], ['Az.Resources\\Remove-AzResourceGroup -Name rg1 -Force -AsJob', 'infra-destroy'],
+    ['Get-AzResourceGroup -Name "rg-*" | Remove-AzResourceGroup -Force', 'infra-destroy'], ['Get-AzResourceGroup | ForEach-Object { Remove-AzResourceGroup -Name $_.ResourceGroupName -Force }', 'infra-destroy'],
+    // a bucket is removed as aws s3 rb removes one, which asks with or without --force
+    ['Remove-S3Bucket -BucketName b -DeleteBucketContent -Force', 'recursive-delete'], ['Remove-S3Bucket b', 'recursive-delete'], ['AWS.Tools.S3\\Remove-S3Bucket -BucketName b -Force', 'recursive-delete'],
+    // -WhatIf is read as Remove-Item's is: a bare word, or one given a value PowerShell reads as true; a value nobody here knows asks
+    ['Clear-Disk -Number 1 -RemoveData -WhatIf', null], ['Format-Volume -DriveLetter D -whatif', null], ['Format-Volume -WhatIf:$true -DriveLetter D', null], ['Remove-AzResourceGroup -Name rg1 -Force -WhatIf', null],
+    ['Remove-AzResourceGroup -Name rg1 -WhatIf:1', null], ['Remove-S3Bucket -BucketName b -DeleteBucketContent -WhatIf', null], ['Get-Disk 1 | Clear-Disk -RemoveData -ErrorAction Stop -WhatIf', null],
+    ['Clear-Disk -Number 1 -RemoveData -WhatIf:$false', 'recursive-delete'], ['Clear-Disk -Number 1 -RemoveData -WhatIf:$dry', 'recursive-delete'], ['Format-Volume -DriveLetter D -WhatIf: $true', 'recursive-delete'],
+    ["Format-Volume -DriveLetter D '-WhatIf'", 'recursive-delete'], ['Format-Volume -DriveLetter D -- -WhatIf', 'recursive-delete'], ['Remove-AzResourceGroup -Name: -WhatIf', 'infra-destroy'],
+    ['Remove-AzResourceGroup -Name rg1 -ErrorAction: -WhatIf', 'infra-destroy'], ['Remove-S3Bucket -BucketName b -WhatIf:0', 'recursive-delete'], ['Remove-AzResourceGroup -Name rg1 -WhatIf; Remove-AzResourceGroup -Name rg1', 'infra-destroy'],
+    // what only reads, formats text or removes one object, and the names where they are no command
+    ['Get-Disk -Number 1', null], ['Get-Volume -DriveLetter D', null], ['Get-Process | Format-Table -AutoSize', null], ['Clear-Host', null], ['Get-AzResourceGroup -Name rg1', null], ['New-AzResourceGroup -Name rg1 -Location x', null],
+    ['Get-S3Bucket -BucketName b', null], ['Remove-S3Object -BucketName b -Key k', null], ['Get-Help Clear-Disk', null], ["Write-Host 'Clear-Disk -Number 1 -RemoveData'", null], ['Select-String Format-Volume *.ps1', null],
+  ];
+  for (const [command, want] of rows) {
+    assert.equal(gateCheck('PowerShell', { command }, {})?.id ?? null, want, command);
+    assert.equal(gate(`powershell.exe -NoProfile -Command '${command.replace(/'/g, "'\\''")}'`), want, `powershell -Command: ${command}`);
+  }
+  for (const cmd of ['git commit -m "Clear-Disk -Number 1 -RemoveData"', 'grep -rn Remove-AzResourceGroup scripts', 'echo "Format-Volume -DriveLetter D"']) assert.equal(gate(cmd), null, cmd);
+  // the human is shown the cmdlet itself out of its line, and the reason of the line of the rule it stands on
+  const shown = (command) => { const v = gateCheck('PowerShell', { command }, {}); return [v.segment, v.why]; };
+  assert.deepEqual(shown('Get-Disk 1; Clear-Disk -Number 1 -RemoveData'), ['Clear-Disk -Number 1 -RemoveData', 'Overwrites a whole disk or partition.']);
+  assert.deepEqual(shown('Get-Volume D | Format-Volume'), ['Format-Volume', 'Overwrites a whole disk or partition.']);
+  assert.deepEqual(shown('cd x; Remove-AzResourceGroup -Name rg1 -Force'), ['Remove-AzResourceGroup -Name rg1 -Force', 'Deletes live infrastructure.']);
+  assert.deepEqual(shown('cd x; Remove-S3Bucket -BucketName b -Force'), ['Remove-S3Bucket -BucketName b -Force', 'Deletes files in a way that cannot be undone.']);
+  assert.deepEqual(shown('cd x; Invoke-Sqlcmd -Query "DROP TABLE users"'), ['Invoke-Sqlcmd -Query "DROP TABLE users"', 'Deletes data.']);
+  // a long run of words before the one that decides: read in time linear in the length
+  const shapes = (n) => ({ dry: `Clear-Disk ${'-Number 1 '.repeat(n / 10)}-WhatIf`, spaced: `Format-Volume ${'-X: y '.repeat(n / 6)}-WhatIf`, query: `Invoke-Sqlcmd -Query:"${'SELECT 1; '.repeat(n / 10)}"` });
+  for (const [name, command] of Object.entries(shapes(200_000))) {
+    assert.equal(gateCheck('PowerShell', { command }, {}), null, name);
+    const took = growth(command, shapes(50_000)[name], (c) => gateCheck('PowerShell', { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
 test('gate: rules can be disabled and extended from configuration, and only apply to their tool', () => {
   assert.equal(gateCheck('Bash', { command: 'git push -f' }, { disable: ['force-push'] }), null);
   const extra = { extraRules: [{ id: 'prod-deploy', tool: 'Bash', pattern: '\\bdeploy\\.sh\\s+prod', why: '운영 배포' }, { id: 'mcp-write', tool: 'mcp__db__.*', pattern: '.', why: 'DB 쓰기' }] };

@@ -121,6 +121,17 @@ function switchOf(argv, i) {
   const on = spaced ? null : switchValue(value);
   return [on === false || (on === null && /^-whatif$/i.test(name)) ? null : name, spaced ? 2 : 1];
 }
+/** Is a cmdlet's call its dry run, read as recursiveDelete() reads Remove-Item's: a bare -WhatIf, or one given a value PowerShell reads as true? */
+function whatIf({ argv, quoted }) {
+  for (let i = 1; i < argv.length && argv[i] !== '--'; i += 1) {
+    const bare = !quoted.has(i);
+    const [w, took] = switchOf(argv, i);
+    i += took - 1;                                                          // w: null for a -WhatIf that is, or may be, off
+    if (bare && /^-whatif$/i.test(w)) return true;
+    if (PS_VALUED.test(w)) i += 1;
+  }
+  return false;
+}
 // cmd's removers take their switches alone or glued together (`/s/q`), each `/` doubled as Git Bash has it written (`//s`):
 // RD and RMDIR take /S and /Q; DEL and ERASE take /P, /F, /S, /Q and /A with the attributes it selects (`/a:h`, `/a-r`, `/ahs`).
 const RD_SWITCHES = /^(?:\/\/?[sq?])+$/i;
@@ -251,6 +262,8 @@ function storageDeletes({ name, sub, rest, valued }) {
   return name === 'gcloud' && sub === 'storage' && rest[0] === 'rm' && (/[rR]/.test(letters(rest)) || flag(rest, '--recursive'));
 }
 
+/** PowerShell's cmdlets that erase a disk and a volume. */
+const DISK_CMDLETS = set('clear-disk format-volume');
 /** dd onto a device node — not onto the ones that are only sinks and streams. */
 const DISK = /^of=\/dev\/(?!(?:null|zero|full|stdout|stderr|tty|u?random)$|fd\/|shm\/|pts\/)/;
 
@@ -852,19 +865,22 @@ const SHELL_RULES = [
       || (c.name === 'gh' && (c.sub === 'repo' || c.sub === 'release') && operands(c.rest, c.valued)[0] === 'delete')
       || (c.name === 'gh' && c.sub === 'api' && c.rest.some((w, i) => /^(-X|--method=)delete$/i.test(w) || (/^(-X|--method)$/.test(w) && /^delete$/i.test(c.rest[i + 1] ?? '')))) },
   { id: 'discard-changes', tools: set('git'), why: 'Uncommitted changes or a branch would be lost.', test: discards },
-  { id: 'recursive-delete', tools: new Set([...DELETERS, 'find', 'rimraf', 'rsync', 'robocopy', 'aws', 'gsutil', 'gcloud']), why: 'Deletes files in a way that cannot be undone.',
-    test: (c) => recursiveDelete(c) || syncDeletes(c) || mirrors(c) || storageDeletes(c) },
-  { id: 'recursive-delete', tools: set('dd mkfs'), why: 'Overwrites a whole disk or partition.', test: (c) => (c.name === 'dd' ? c.argv.some((w) => DISK.test(w)) : !asksHelp(c)) },
+  { id: 'recursive-delete', tools: new Set([...DELETERS, 'find', 'rimraf', 'rsync', 'robocopy', 'aws', 'gsutil', 'gcloud', 'remove-s3bucket']), why: 'Deletes files in a way that cannot be undone.',
+    test: (c) => recursiveDelete(c) || syncDeletes(c) || mirrors(c) || storageDeletes(c)
+      || (c.name === 'remove-s3bucket' && !whatIf(c)) },                     // AWS Tools for PowerShell: aws s3 rb
+  { id: 'recursive-delete', tools: new Set(['dd', 'mkfs', ...DISK_CMDLETS]), why: 'Overwrites a whole disk or partition.',
+    test: (c) => (c.name === 'dd' ? c.argv.some((w) => DISK.test(w)) : DISK_CMDLETS.has(c.name) ? !whatIf(c) : !asksHelp(c)) },
   { id: 'merge-pr', tools: set('gh'), why: 'Merges a pull request into its base branch.', test: (c) => c.name === 'gh' && c.sub === 'pr' && operands(c.rest, c.valued)[0] === 'merge' && !asksHelp(c) },
   { id: 'publish', tools: set('npm pnpm yarn cargo twine gh docker'), why: 'Publishes a package, image or release to the outside world.',
     test: (c) => !asksHelp(c) && ((((c.sub === 'publish' && ['npm', 'pnpm', 'yarn', 'cargo'].includes(c.name)) || (c.name === 'yarn' && c.sub === 'npm' && c.rest[0] === 'publish')) && !dryRun(c.rest))
       || (c.name === 'twine' && c.sub === 'upload') || (c.name === 'gh' && c.sub === 'release' && operands(c.rest, c.valued)[0] === 'create')
       || (c.name === 'docker' && (c.sub === 'push' || (c.sub === 'image' && c.rest[0] === 'push')))) },
-  { id: 'infra-destroy', tools: set('terraform tofu pulumi kubectl helm docker gcloud az aws'), why: 'Deletes live infrastructure.',
+  { id: 'infra-destroy', tools: set('terraform tofu pulumi kubectl helm docker gcloud az aws remove-azresourcegroup'), why: 'Deletes live infrastructure.',
     test: (c) => !asksHelp(c) && ((['terraform', 'tofu', 'pulumi'].includes(c.name) && (c.sub === 'destroy' || (c.sub !== 'plan' && flag(c.rest, '-destroy', '--destroy'))))
       || (c.name === 'kubectl' && c.sub === 'delete' && !dryRun(c.rest)) || (c.name === 'helm' && ['uninstall', 'delete', 'del', 'un'].includes(c.sub) && !dryRun(c.rest))
       || (c.name === 'docker' && (c.sub === 'system' || c.sub === 'volume') && operands(c.rest)[0] === 'prune')
       || ((c.name === 'gcloud' || c.name === 'az') && cloudDeletes(c))
+      || (c.name === 'remove-azresourcegroup' && !whatIf(c))                 // Azure PowerShell: az group delete
       || (c.name === 'aws' && /^(?:(?:batch-)?delete-|terminate-instances$)/.test(awsAction(c)) && !dryRun(c.rest))) },
   // The statement can stand among the client's own words, in a heredoc or here-string, or come down a pipe.
   { id: 'drop-data', tools: new Set([...DB_CLIENTS, ...DB_CARRIERS]), why: 'Deletes data.',
