@@ -496,8 +496,8 @@ function foldHookEvent(hook, ev, show = short, seal = (id) => id) {
   switch (ev.event) {
     case 'PreToolUse':
       if (ev.tool_use_id) { hook.pre.set(ev.tool_use_id, { name: ev.tool_name, hash: ev.input_hash ?? null, scope }); if (hook.pre.size > 64) hook.pre.delete(hook.pre.keys().next().value); }
-      // The permission mode the main turn last ran a call under, and when: what a session is said to work under once it
-      // went into plan mode or its plan was approved (modeOf). And the last that was not plan mode: what a plan's card says
+      // The permission mode the main turn last ran a call under, and when: what a session is said to work under until the
+      // records say another (modeOf). And the last that was not plan mode: what a plan's card says
       // an approval may return to (review: the mode after a PreToolUse-path approval is not documented). A word, or nothing.
       // A line without a time is taken for as late as it may be, and one of plan mode for as late as the line before it: a
       // loose mode is never lost to it (modeOf).
@@ -1445,17 +1445,19 @@ export class Index extends EventEmitter {
   headlessOf(id) { return this.entries.get(id)?.session.headless === true; }
 
   /**
-   * The permission mode the session works under, as written ("default", "auto", …), or null where it is not known. The
-   * transcript says it (session.js promptMode) until a call of the session's takes it into plan mode or the human approves
-   * its plan: which mode they pick after either is in no record the session model reads, and the calls of the main turn
-   * the hooks wrote down since then say it. A line of that same moment counts as after it, so that a loose mode which is
-   * known is shown — but not one of plan mode, which an approval ended.
+   * The permission mode the session works under, as written ("default", "auto", …), or null where it is not known: the
+   * last that was said of it. The transcript says it (session.js promptMode) at the human's prompt, and as a call of the
+   * session's takes it into plan mode or the human approves its plan; the mode they pick at that approval or by a key is in
+   * no record the session model reads, and the calls of the main turn the hooks wrote down since then say it. A line of
+   * that same moment counts as after it, so that a loose mode which is known is shown — but not one of plan mode, which an
+   * approval ended, nor, where the prompt has the word, one without a time. A plan line that came late does not hide the
+   * mode of a call before it.
    */
   modeOf(e) {
-    const { promptMode, planCallTs } = e.session;
-    const told = e.hook.mode;
-    if (planCallTs === null || !told) return promptMode;
-    return (told.word === 'plan' ? told.ts > planCallTs : told.ts >= planCallTs) ? told.word : promptMode;
+    const { promptMode, promptModeTs, planCallTs } = e.session;
+    const since = planCallTs ?? promptModeTs ?? 0;
+    const after = (told) => told && (told.word === 'plan' ? told.ts > since : told.ts >= since) && (planCallTs !== null || told.ts !== Infinity);
+    return [e.hook.mode, e.hook.priorMode].find(after)?.word ?? promptMode;
   }
 
   /**
