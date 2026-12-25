@@ -647,7 +647,7 @@ export function InfoSheet({ d, onClose }) {
           : t('pg.info.records.none'))}
         ${row('drift', drift.length ? html`${drift.map(([k, n]) => html`<span class="mono" translate=${false}>${k}</span> ×${n} `)}` : t('pg.info.drift.none'))}
         ${row('hook', hook.count > 0 ? t('pg.info.hook.v', { n: hook.count, what: hook.last?.event ?? '—', ago: hook.last?.ts ? clock(hook.last.ts, true) : '—' }) : t('pg.info.hook.none'))}
-        ${row('mode', d.mode ? tOr(`mode.${d.mode}`, d.mode) : t('pg.info.mode.none'))}
+        ${row('mode', d.modeSaid ? tOr(`mode.${d.modeSaid}`, d.modeSaid) : t('pg.info.mode.none'))}
         ${row('pid', processWords(d.process))}
         ${row('tokens', t('pg.info.tokens.v', { input: compact(usage.input ?? 0), output: compact(usage.output ?? 0), read: compact(usage.cacheRead ?? 0), made: compact(usage.cacheCreate ?? 0) }))}
         ${row('cost', d.cost ? t('pg.info.cost.v', { usd: d.cost.usd.toFixed(2) }) : t('pg.info.cost.none'))}

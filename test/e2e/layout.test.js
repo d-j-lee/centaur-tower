@@ -954,6 +954,36 @@ test('i opens the info sheet: full id, transcript path, size and lines, record e
   assert.deepEqual(problems, []);
 });
 
+test('the info sheet says the permission mode the session works under: the default one by its name, and after an approved plan the one its next call ran under, with the red badge of a loose one; "not recorded" only where nothing says it', async (t) => {
+  const app = await start(t);
+  const now = Date.now();
+  const at = (n, mode) => new FakeSession({ id: EXTRA(n), cwd: `/work/mode-${n}`, start: now - 5 * MIN }).prompt(`task ${n}`, { mode });
+  const plain = at(84, 'default').end('done');
+  const planned = at(85, 'bypassPermissions').tool('EnterPlanMode', {}, { text: 'Entered plan mode.' })
+    .tool('ExitPlanMode', { plan: '1. fix it' }, { text: 'User has approved your plan. You can now start coding.' }).say('Starting.');
+  writeTree(app.index.roots[0], [plain, planned]);
+  await app.index.scan();
+  const { page, problems } = await open(t, app.url);
+  const badge = page.locator('.deck .mode-badge');
+  const mode = async () => {
+    await page.evaluate(() => document.activeElement?.blur?.());
+    await page.keyboard.press('i');
+    const said = await page.locator('.info-sheet dt', { hasText: /^권한 모드$/ }).locator('xpath=following-sibling::dd[1]').innerText();
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('.info-sheet'));
+    return said;
+  };
+  await deck(page, plain.id);
+  assert.deepEqual([await mode(), await badge.count()], [word('mode.default'), 0]);
+  await deck(page, planned.id);
+  assert.deepEqual([await mode(), await badge.count()], [word('pg.info.mode.none'), 0]);
+  // The first call of the main turn after the approval, as the hook writes it down.
+  app.state.appendEvent(planned.id, { event: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'toolu_after', mode: 'bypassPermissions' });
+  await page.locator('.deck .mode-badge.is-alarm', { hasText: word('mode.bypassPermissions') }).waitFor();
+  assert.equal(await mode(), word('mode.bypassPermissions'));
+  assert.deepEqual(problems, []);
+});
+
 test('each chip of the meta strip opens what it sums up: context and verification in place, to-dos, changes, jobs and failed commands in their tab, cost in the info sheet', async (t) => {
   const app = await start(t);
   const { page, problems } = await open(t, app.url, {
