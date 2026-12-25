@@ -662,29 +662,36 @@ test('leaving the briefing while a pool draft is being added and coming back: Ad
   assert.deepEqual(seen.problems.filter((p) => !/status of 429/.test(p)), []);
 });
 
+/**
+ * The page's limit on the pool's writes (30 s) made a moment long while `short`, and the next write by `method` left without
+ * an answer, whether it `reaches` the tower or not (`silence`).
+ */
+async function silentPool(page) {
+  await page.evaluate(() => { const real = AbortSignal.timeout; AbortSignal.timeout = (ms) => real.call(AbortSignal, ms === 30_000 && window.__short ? 400 : ms); });
+  const short = (on) => page.evaluate((v) => { window.__short = v; }, on);
+  const silence = async (method, reaches) => {
+    let done = false;
+    await short(true);
+    await page.route('**/api/pool{,/**}', async (route) => {
+      if (done || route.request().method() !== method) return route.fallback();
+      done = true;
+      if (reaches) await route.fetch();
+    });
+  };
+  return { short, silence };
+}
+
 test('a write of the pool that gets no answer: the page says it may have gone in and where to look, keeps the words and can be used again; a draft that did go in is in the list below them', async (t) => {
   const s = working(8, '/work/pool-silent');
   const { app } = await tower(t, [s]);
   const snippet = app.desk.poolAdd('여러 번 쓰는 초안', { origin: 'typed', snippet: true, by: 'test' });
   const { page, seen } = await open(t, app);
-  // The page's limit on these writes, a moment long while one is not answered.
-  await page.evaluate(() => { const real = AbortSignal.timeout; AbortSignal.timeout = (ms) => real.call(AbortSignal, ms === 30_000 && window.__short ? 400 : ms); });
-  const short = (on) => page.evaluate((v) => { window.__short = v; }, on);
-  /** The next POST of the pool gets no answer, whether it `reaches` the tower or not. */
-  const silence = async (reaches) => {
-    let done = false;
-    await short(true);
-    await page.route('**/api/pool{,/**}', async (route) => {
-      if (done || route.request().method() !== 'POST') return route.fallback();
-      done = true;
-      if (reaches) await route.fetch();
-    });
-  };
+  const { short, silence } = await silentPool(page);
   const said = page.locator('.pool-board .form-error');
   const add = page.locator('.pool-board .pool-add');
   const texts = () => app.desk.pool().map((x) => x.text).filter((x) => x !== snippet.text);
   // It reached the tower: the draft is in the list, and the words are still in the field.
-  await silence(true);
+  await silence('POST', true);
   await page.fill('.pool-board .pool-field', '들어간 초안');
   await add.click();
   await said.waitFor();
@@ -694,7 +701,7 @@ test('a write of the pool that gets no answer: the page says it may have gone in
   assert.equal(await add.isDisabled(), false);
   assert.deepEqual(texts(), ['들어간 초안']);
   // It did not: nothing in the list, and one more press adds it once.
-  await silence(false);
+  await silence('POST', false);
   await page.fill('.pool-board .pool-field', '들어가지 않은 초안');
   await add.click();
   await page.waitForFunction(() => document.querySelector('.pool-add').disabled);
@@ -712,7 +719,7 @@ test('a write of the pool that gets no answer: the page says it may have gone in
   await page.waitForSelector('.deck h1');
   await page.locator('.card-notes .pool-open').click();
   await page.locator(`.pool-card li[data-pool="${snippet.id}"]`).waitFor();
-  await silence(true);
+  await silence('POST', true);
   await page.route('**/api/pool', (route) => route.abort());
   await page.locator(`.pool-card li[data-pool="${snippet.id}"] button[data-when="hold"]`).click();
   await page.waitForFunction((want) => document.querySelector('.pool-card .form-error')?.innerText === want, NOTES['nt.pool.unanswered']);
@@ -720,6 +727,68 @@ test('a write of the pool that gets no answer: the page says it may have gone in
   assert.equal(await page.locator('.pool-card .form-error').innerText(), NOTES['nt.pool.unanswered']);
   assert.deepEqual(app.desk.listDirectives(s.id).map((x) => x.text), [snippet.text], 'it did reach the session');
   assert.deepEqual(seen.problems.filter((p) => !/ERR_FAILED \(\/api\/pool\)/.test(p)), []);
+});
+
+test('an edit of a pool draft whose save gets no answer: it closes once the pool holds the words in the field, as one that was answered does; while the pool does not hold them, or cannot be read, the field stays and the page says where to look', async (t) => {
+  const { app } = await tower(t, [working(8, '/work/pool-silent-edit')]);
+  const p = app.desk.poolAdd('원래 초안', { origin: 'typed', snippet: false, by: 'test' });
+  const { page, seen } = await open(t, app, { ignore: /status of 409/ });
+  const { short, silence } = await silentPool(page);
+  const row = page.locator(`.pool-board li[data-pool="${p.id}"]`);
+  const field = row.locator('.pool-edit');
+  const save = row.locator('button[data-act="save"]');
+  const said = page.locator('.pool-board .form-error');
+  const edit = async (text) => { await row.locator('button[data-act="edit"]').click(); await field.fill(text); };
+  const kept = () => app.desk.pool().map((x) => [x.text, x.rev]);
+  /** The save has given up, and the pool read after it has come or failed: the page says where to look, and the field has `text`. */
+  const unsure = async (text) => {
+    await page.waitForFunction((want) => document.querySelector('.pool-board .form-error')?.innerText === want, NOTES['nt.pool.unanswered']);
+    await page.waitForTimeout(300);
+    assert.equal(await said.innerText(), NOTES['nt.pool.unanswered']);
+    assert.equal(await field.inputValue(), text);
+  };
+  const closed = async (text) => {
+    await field.waitFor({ state: 'detached' });
+    await row.filter({ hasText: text }).waitFor();
+    assert.equal(await said.count(), 0, 'nothing is left to look at');
+  };
+  // It reached the tower: the edit is done.
+  await edit('들어간 글');
+  await silence('PATCH', true);
+  await save.click();
+  await closed('들어간 글');
+  assert.deepEqual(kept(), [['들어간 글', 2]]);
+  // It did not: the words stay, and one more press saves them.
+  await edit('들어가지 않은 글');
+  await silence('PATCH', false);
+  await save.click();
+  await unsure('들어가지 않은 글');
+  assert.deepEqual(kept(), [['들어간 글', 2]]);
+  await short(false);
+  await save.click();
+  await closed('들어가지 않은 글');
+  assert.deepEqual(kept(), [['들어가지 않은 글', 3]]);
+  // It did, and words were typed on meanwhile: those are not in yet.
+  await edit('먼저 보낸 글');
+  await silence('PATCH', true);
+  await save.click();
+  await field.fill('먼저 보낸 글에 이어 쓴 글');
+  await unsure('먼저 보낸 글에 이어 쓴 글');
+  await row.locator('button[data-act="stop"]').click();
+  // It did, and the pool cannot be read after it: what the page knows is said, not that. Pressed again, the save is refused
+  // as changed — by the first press —, and the pool read with that refusal says so.
+  let unread = true;
+  await page.route('**/api/pool', (route) => (unread ? route.abort() : route.fallback()));
+  await edit('풀을 읽지 못한 글');
+  await silence('PATCH', true);
+  await save.click();
+  await unsure('풀을 읽지 못한 글');
+  unread = false;
+  await short(false);
+  await save.click();
+  await closed('풀을 읽지 못한 글');
+  assert.deepEqual(kept(), [['풀을 읽지 못한 글', 5]]);
+  assert.deepEqual(seen.problems.filter((x) => !/ERR_FAILED \(\/api\/pool\)/.test(x)), []);
 });
 
 test('words that may reorder on screen are drawn with their marks in the pool, the queue and the memos; a field seeded with them says so', async (t) => {

@@ -1029,11 +1029,20 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
   const [to, setTo] = useState({});              // draft id → session id
   const [when, setWhen] = useState({});          // draft id → delivery time
   // The draft being edited: {id, text, rev: the revision the human started from, from: its words then, origin and snippet:
-  // the draft's own, stale: a change made elsewhere refused the save, copied: its words were copied after it was gone}.
+  // the draft's own, stale: a change made elsewhere refused the save, unsure: what its save was last refused with, once one
+  // got no answer and may have gone in, copied: its words were copied after it was gone}.
   const editing = drafts.get('pool.editing') ?? null;
   const setEditing = (next) => keepPool('pool.editing', next);
   const startEdit = (p) => setEditing({ id: p.id, text: p.text, rev: p.rev, from: p.text, origin: p.origin, snippet: p.snippet === true });
-  const load = () => api.pool().then((r) => setItems(poolOf(r)), (e) => { setItems((x) => x ?? []); setError(explain(e)); });
+  // An edit whose save may have gone in did so when the draft, changed since the edit started, holds the words in the field:
+  // it closes, and what the save was refused with goes.
+  const wentIn = (list) => {
+    const e = drafts.get('pool.editing');
+    if (!e?.unsure || !list.some((p) => p.id === e.id && p.rev > e.rev && p.text === e.text)) return;
+    setRefused((x) => (x === e.unsure ? null : x));
+    setEditing(null);
+  };
+  const load = () => api.pool().then((r) => { setItems(poolOf(r)); wentIn(poolOf(r)); }, (e) => { setItems((x) => x ?? []); setError(explain(e)); });
   useEffect(() => { if (!isSnapshot) load(); }, [news]);
   if (isSnapshot) return null;
   const begin = () => { setBusy(true); setRefused(null); setError(''); setNote(''); };
@@ -1058,7 +1067,7 @@ export function PoolBoard({ sessions, offline, news = 0 }) {
     begin();
     try { await api.poolEdit(e.id, { text: e.text, rev }); setEditing((x) => (x === e ? null : x)); } catch (err) {
       setRefused(err);
-      if (err.code === 'stale') setEditing((x) => (x && x.id === e.id ? { ...x, stale: true } : x));
+      setEditing((x) => (x && x.id === e.id ? { ...x, stale: x.stale || err.code === 'stale', unsure: err.status === 0 || x.unsure ? err : null } : x));
     } finally { setBusy(false); load(); }
   };
   // Snippet or not. On the draft being edited, the human's own toggle does not make their save stale: when it was made at
