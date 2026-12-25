@@ -93,9 +93,10 @@ export function createSession({ id, file, project, agent = null, mask = null }) 
     // The permission mode as far as the records say: the one the human's last prompt was written under, as written
     // ("default", "auto", …), "plan" once the session entered plan mode after it, and null once an approved plan ended that.
     promptMode: null,
-    // When a plan the human approved was, until a record names the mode again: from then on it is the hooks that may know
-    // the mode (Index.modeOf). An approval written without a time came after the records before it (0: no record had one).
-    planLeftTs: null,
+    // When a call last took the session into plan mode, or out of it by a plan the human approved, until a prompt names the
+    // mode again: the mode the human picks after that, at the approval or by a key, is in no record read here, and the
+    // hooks may know it (Index.modeOf). A result written without a time came after the records before it (0: none had one).
+    planCallTs: null,
     lastPromptMode: null,     // the mode of the human's last prompt that named one other than plan mode, and when: {mode, ts}
     lastPromptTs: null,       // when the human last spoke to it: a prompt, or a message typed mid-turn
     // When the newest record that opens a turn was written, and what it was: 'prompt' (the human's, or a wake's reminder —
@@ -517,10 +518,10 @@ function onToolResult(s, rec, result) {
   else if (result.error) s.counts.toolErrors += 1;
   // A session may enter plan mode itself in the middle of a turn. A plan the human approved ends plan mode, and no record
   // read here says which mode follows it, until their next prompt.
-  if (ev.name === 'EnterPlanMode' && !result.error) { s.promptMode = 'plan'; s.planLeftTs = null; }
-  if (ev.name === 'ExitPlanMode' && !result.error) {
-    if (s.promptMode === 'plan') s.promptMode = null;
-    s.planLeftTs = rec.ts ?? s.lastTs ?? 0;
+  if ((ev.name === 'EnterPlanMode' || ev.name === 'ExitPlanMode') && !result.error) {
+    if (ev.name === 'EnterPlanMode') s.promptMode = 'plan';
+    else if (s.promptMode === 'plan') s.promptMode = null;
+    s.planCallTs = rec.ts ?? s.lastTs ?? 0;
   }
   if (result.error) retractEdit(s, ev);
   // Set, not deleted: an object that lost a key is kept as a dictionary, several times the size, and a session holds many changes.
@@ -679,7 +680,7 @@ function onPrompt(s, rec, t) {
   if (handed) Object.assign(ev, { woke: true, directives: handed.map((d) => ({ id: kept(s, d.id, WORD_KEEP), text: clip(shown(s, d.text), TEXT_KEEP) })) });
   s.events.push(ev);
   holdWords(s, ev);
-  const prevPrompt = { ts: s.lastPromptTs, mode: s.promptMode, leftTs: s.planLeftTs, lastMode: s.lastPromptMode, headless: s.headless, openTs: s.lastTurnOpenTs, openBy: s.lastTurnOpenBy };
+  const prevPrompt = { ts: s.lastPromptTs, mode: s.promptMode, planTs: s.planCallTs, lastMode: s.lastPromptMode, headless: s.headless, openTs: s.lastTurnOpenTs, openBy: s.lastTurnOpenBy };
   s.lastTurnOpenTs = t;
   s.lastTurnOpenBy = 'prompt';
   if (rec.human) {
@@ -689,7 +690,7 @@ function onPrompt(s, rec, t) {
     s.lastPromptTs = t;
     if (rec.mode) {
       s.promptMode = kept(s, rec.mode, WORD_KEEP);
-      s.planLeftTs = null;
+      s.planCallTs = null;
       if (rec.mode !== 'plan') s.lastPromptMode = { mode: s.promptMode, ts: t };
     }
   }
@@ -723,7 +724,7 @@ function markLocal(s) {
     s.counts.prompts -= 1;
   }
   s.last = prevLast;
-  s.lastPromptTs = prevPrompt.ts; s.promptMode = prevPrompt.mode; s.planLeftTs = prevPrompt.leftTs; s.lastPromptMode = prevPrompt.lastMode; s.headless = prevPrompt.headless;
+  s.lastPromptTs = prevPrompt.ts; s.promptMode = prevPrompt.mode; s.planCallTs = prevPrompt.planTs; s.lastPromptMode = prevPrompt.lastMode; s.headless = prevPrompt.headless;
   s.lastTurnOpenTs = prevPrompt.openTs; s.lastTurnOpenBy = prevPrompt.openBy;
   // Only its name is kept (a word: never its arguments), and only to tell which command a local_command record is.
   s.lastLocal = { command: COMMAND_NAME.test(command ?? '') ? command : null, line: ev.l };

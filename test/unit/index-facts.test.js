@@ -108,13 +108,33 @@ test('a mode whose time ties with the approval\'s, or is missing, is still shown
   assert.equal((await modesOf(undated, [{ mode: 'plan', ts: asked }, { mode: 'bypassPermissions', ts: asked + 4000 }])).row, 'bypassPermissions');
 });
 
-test('a record after the approval that names the mode has the last word again, whatever the hooks wrote', async () => {
+test('a prompt after the approval that names the mode has the last word again, whatever the hooks wrote', async () => {
   const last = (more) => { const p = approvedPlan('bypassPermissions'); more(p.f); return modesOf(p.f, [{ mode: 'bypassPermissions', ts: p.at + 100 }, { mode: 'bypassPermissions', ts: p.f.clock + 60_000 }]); };
   assert.deepEqual(await last((f) => f.end('했습니다.').prompt('이어서', { mode: 'auto' })), { row: 'auto', facts: 'auto' });
-  assert.deepEqual(await last((f) => f.tool('EnterPlanMode', {}, { text: 'Entered plan mode.' })), { row: 'plan', facts: 'plan' });
   // A slash command that never reached the model is no prompt of theirs: the mode after the approval stays the hooks'.
   assert.equal((await last((f) => f.tick(1000).prompt('<command-name>/cost</command-name>', { mode: 'default' })
     .raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), message: { role: 'user', content: '<local-command-stdout>$0.12</local-command-stdout>' } }))).row, 'bypassPermissions');
+});
+
+test('a session that entered plan mode itself is said to plan until a later main-turn call ran under another mode: the human took it out by a key, which no record tells', async () => {
+  const enter = (f) => { f.tool('EnterPlanMode', {}, { text: 'Entered plan mode.' }); return { f, at: Date.parse(f.records.at(-1).timestamp) }; };
+  // Entered after a prompt, and entered again after a plan was approved.
+  for (const make of [() => enter(fake().prompt('고쳐줘', { mode: 'bypassPermissions' })), () => enter(approvedPlan('bypassPermissions').f)]) {
+    const { f, at } = make();
+    const said = async (...lines) => (await modesOf(f, lines)).facts;
+    const before = { mode: 'bypassPermissions', ts: at - 1 };
+    assert.equal(await said(), 'plan', 'no hook line at all');
+    assert.equal(await said(before), 'plan', 'a call from before it entered');
+    assert.equal(await said(before, { mode: 'plan', ts: at + 4000 }), 'plan', 'still planning');
+    assert.equal(await said({ mode: 'bypassPermissions', ts: at + 4000, agent_id: 'agent-3' }), 'plan', 'a subagent\'s mode is its own');
+    assert.equal(await said(before, { mode: 'plan', ts: at + 4000 }, { mode: 'bypassPermissions', ts: at + 9000 }), 'bypassPermissions', 'taken out by a key');
+    assert.equal(await said({ mode: 'bypassPermissions', ts: at }), 'bypassPermissions', 'the same moment: a loose mode that is known is shown');
+    assert.deepEqual(await modesOf(f, [{ mode: 'default', ts: at + 4000 }]), { row: null, facts: 'default' });
+  }
+  const later = (more) => { const { f } = enter(fake().prompt('고쳐줘', { mode: 'auto' })); more(f); return modesOf(f, [{ mode: 'bypassPermissions', ts: f.clock + 60_000 }]); };
+  assert.equal((await later((f) => f.end('계획했습니다.').prompt('계속 계획해줘', { mode: 'plan' }))).row, 'plan', 'their prompt names the mode again');
+  assert.equal((await later((f) => f.tick(1000).prompt('<command-name>/cost</command-name>', { mode: 'default' })
+    .raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), message: { role: 'user', content: '<local-command-stdout>$0.12</local-command-stdout>' } }))).row, 'bypassPermissions', 'a slash command that ran locally does not');
 });
 
 test('the row names the repository, and a worktree after ⑂; it carries the last prompt\'s time, the version and the entrypoint', async () => {
