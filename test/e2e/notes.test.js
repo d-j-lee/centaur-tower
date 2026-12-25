@@ -714,11 +714,14 @@ test('leaving the briefing while a pool draft is being added and coming back: Ad
   // Refused while the human was away.
   let refuse;
   const out = new Promise((resolve) => { refuse = resolve; });
+  let full = true;
+  // (The next write, not the next request: the board may read the pool once more after the draft above.)
   await page.route('**/api/pool', async (route) => {
-    if (route.request().method() !== 'POST') return route.fallback();
+    if (route.request().method() !== 'POST' || !full) return route.fallback();
+    full = false;
     await out;
     return route.fulfill({ status: 429, contentType: 'application/json', body: JSON.stringify({ error: 'the pool is full', code: 'pool_limit' }) });
-  }, { times: 1 });
+  });
   await page.fill('.pool-board .pool-field', '거절될 초안');
   await add.click();
   await away();
