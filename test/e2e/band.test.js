@@ -802,6 +802,47 @@ test('a press on an Allow in sight beside an open popover of the head decides at
   }
 });
 
+test('a press beside an open popover of the head on nothing that can be pressed closes it, and the Allow it lay over takes no press for 0.8 s, and then does', async (t) => {
+  const app = await start(t);
+  await pilotOn(app);
+  for (const [what, opener] of [['the autopilot\'s popover', '.top .ap-chip'], ['the view\'s popover', '.top .view-btn']]) {
+    const { box } = COVERS[what];
+    const { page, context, problems } = await open(t, app.url, { viewport: { width: 390, height: 740 }, prepare: withClock });
+    await page.waitForSelector('.top .ap-chip');
+    const asked = { A: askAs(app, 'gate', 'A', 4) };
+    await page.waitForSelector('.dock-head');
+    if (await page.locator('.approval').count() === 0) await page.click('.dock-head');
+    await ready(page, asked.A);
+    await page.click(opener);
+    await page.waitForSelector(box);
+    await holdClock(page);
+    // A place where the popover lies over Allow, and one beside it, at the same height, that is no button.
+    const spots = await page.evaluate(({ sel, id }) => {
+      const m = document.querySelector(sel).getBoundingClientRect();
+      const r = document.querySelector(`.approval[data-approval="${id}"] .btn.is-primary`).getBoundingClientRect();
+      const [left, top, right, bottom] = [Math.max(m.left, r.left), Math.max(m.top, r.top), Math.min(m.right, r.right), Math.min(m.bottom, r.bottom)];
+      if (right - left < 8 || bottom - top < 6) return null;
+      const over = { x: (left + right) / 2, y: (top + bottom) / 2 };
+      const beside = [2, innerWidth - 3].flatMap((x) => [m.top + 4, over.y, m.bottom + 12].map((y) => ({ x, y })))
+        .find(({ x, y }) => { const el = document.elementFromPoint(x, y); return el && !el.closest(`${sel}, button, a, input, select, textarea`); });
+      return beside ? { over, beside } : null;
+    }, { sel: box, id: asked.A.id });
+    assert.ok(spots, `${what} lies over Allow, and there is a place beside it`);
+    await press(page, spots.beside);
+    await page.waitForSelector(box, { state: 'detached' });
+    await press(page, spots.over);
+    await runClock(page);
+    await page.waitForTimeout(300);
+    assert.deepEqual(await sentFor(page, asked), [], `${what}: the second press decides nothing`);
+    await ready(page, asked.A);
+    await press(page, spots.over);
+    await left(page, asked.A);
+    assert.deepEqual(await sentFor(page, asked), ['A allow'], what);
+    assert.deepEqual(problems, []);
+    await context.close();
+  }
+});
+
 // ── what the overview carries ───────────────────────────────────────────────────────────────────
 
 test('a 60,000-character request keeps the overview under 50 KB: the card asks for the whole command and shows all of it', async (t) => {
