@@ -135,12 +135,12 @@ const HEADED = [
   ['sq0(?:atp|csp)-', '[A-Za-z0-9_-]{22,}'],                          // Square; sq0idp- is an application's id
   ['glsa_', '[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}'],                        // Grafana service account
   ['sbp_', '[a-z0-9]{40,}'],                                          // Supabase
-  ['vc[piark]_', '[A-Za-z0-9_-]{50,}'],                               // Vercel
+  ['vc[piark]_', '[A-Za-z0-9_-]{56}(?![A-Za-z0-9_-])'],               // Vercel; exactly so many: vcr_ begins names of recorded tests
   [String.raw`dp\.(?:pt|ct|st|sa|scim|audit)\.(?:[a-z0-9_-]{2,35}\.)?`, '[A-Za-z0-9]{40,}'],                  // Doppler; a service token names its config
   ['NRAK-', '[A-Z0-9]{27,}'],                                         // New Relic
   ['AGE-SECRET-KEY-(?:PQ-)?', '1[A-Z0-9]{58,}'],
   ['xapp-', String.raw`\d-[A-Za-z0-9]+-\d+-[A-Za-z0-9]{20,}`],        // Slack app-level token
-  [String.raw`SG\.`, String.raw`[A-Za-z0-9_-]{16,32}\.[A-Za-z0-9_-]{32,}`],                                   // SendGrid
+  [String.raw`SG\.`, String.raw`[A-Za-z0-9_-]{20,24}\.[A-Za-z0-9_-]{39,50}(?![A-Za-z0-9_-])`],                // SendGrid
 ];
 // The same with no "_", "-" or "." at the end of the head.
 const HEADED_BARE = [
