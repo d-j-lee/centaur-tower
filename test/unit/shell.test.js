@@ -1828,7 +1828,7 @@ test('gate: the Windows console input API called from PowerShell types into a te
     assert.equal(gateAs('Bash', `powershell.exe -Command '${cmd.replace(/'/g, "'\\''")}'`), 'terminal-input', `powershell.exe -Command ${cmd}`);
     assert.equal(gateAs('Bash', `pwsh -c "${cmd.replace(/[\\"$`]/g, '\\$&')}"`), 'terminal-input', `pwsh -c ${cmd}`);
   }
-  // Attaching to a console types nothing, nor does declaring the member: the call that types is a command of its own, and asks.
+  // Attaching to a console types nothing, nor does declaring the member.
   const declared = '[DllImport("kernel32.dll")] public static extern bool WriteConsoleInputW(IntPtr h, byte[] b, uint n, out uint w);';
   for (const cmd of ['[N.K]::AttachConsole(4242)', `Add-Type -Namespace N -Name K -MemberDefinition '${declared}'`, `$sig = '${declared}'`, `$sig = @'\n${declared}\n'@\nAdd-Type -Namespace N -Name K -MemberDefinition $sig`,
     // a mention: in a string, in a command's words, in what an expression is handed, and another member whose name only begins so
@@ -1878,6 +1878,56 @@ test('gate: SendInput and keybd_event called from PowerShell press keys in the w
       const took = growth(command, shapes(50_000)[name], (c) => gateCheck('PowerShell', { command: c }, {}));
       assert.ok(took.ok, `${name}: ${took.detail}`);
     }
+  }
+});
+
+test('gate: C# that Add-Type compiles types when it calls one of those functions: in the cmdlet\'s own words, or in a variable the line gives it', () => {
+  const sent = [['WriteConsoleInputW', 'WriteConsoleInputW(GetStdHandle(-10), recs, 2, out w)'], ['WriteConsoleInputA', 'WriteConsoleInputA(h, recs, 2, out w)'], ['WriteConsoleInput', 'WriteConsoleInput(h, recs, 2, out w)'],
+    ['SendInput', 'SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)))'], ['keybd_event', 'keybd_event(k, 0, 0, UIntPtr.Zero)']];
+  for (const [name, call] of sent) {
+    // declared as pinvoke.net and the documentation write it: attributes and modifiers in front, over lines or on one
+    const declared = `[DllImport("user32.dll", SetLastError = true)]\n[return: MarshalAs(UnmanagedType.Bool)]\npublic static extern uint ${name}(uint n, [MarshalAs(UnmanagedType.LPArray), In] INPUT[] p, int size);`;
+    const only = `using System;\npublic static class K {\n  ${declared}\n}`;
+    const wraps = `using System;\npublic static class K {\n  ${declared}\n  public static void Send(byte k) { uint w; ${call}; }\n}`;
+    const line = `[DllImport("user32.dll")] static extern uint ${name}(uint n, INPUT[] p, int size); public static uint Send(INPUT[] p) => ${call};`;
+    const asks = [`Add-Type -TypeDefinition @"\n${wraps}\n"@\n[K]::Send(13)`, `Add-Type @'\n${wraps}\n'@; [K]::Send(13)`, `Add-Type -MemberDefinition '${line}' -Name K -Namespace N; [N.K]::Send($p)`,
+      `add-type -Name K -Namespace N -MemberDefinition:"${line.replace(/"/g, '`"')}"`, `Microsoft.PowerShell.Utility\\Add-Type -TypeDefinition @"\n${wraps}\n"@`, `$k = Add-Type -PassThru -Name K -MemberDefinition '${line}'; $k::Send($p)`,
+      `if (-not ('K' -as [type])) { Add-Type -TypeDefinition @"\n${wraps}\n"@ }\n[K]::Send(13)`, `function Load { Add-Type -TypeDefinition @"\n${wraps}\n"@ }; Load; [K]::Send(13)`,
+      // the C# in a variable the line sets, through another one, in pieces, or in the table that is splatted
+      `$code = @"\n${wraps}\n"@\nAdd-Type -TypeDefinition $code\n[K]::Send(13)`, `$code=@'\n${wraps}\n'@\nAdd-Type $code`, `[string]$Code = '${line}'; Add-Type -Name K -MemberDefinition $CODE`, `$script:code = '${line}'; Add-Type -Name K -MemberDefinition:$script:code`,
+      `$sig = '${line}'; $all = "using System; class K { $sig }"; Add-Type -TypeDefinition $all`, `$c = 'class K { '; $c += '${line} }'; Add-Type -TypeDefinition ($c)`, `$c = '${line}'; Add-Type -TypeDefinition "class K { \${c} }"`,
+      `$코드 = 'class K { ${line} }'; Add-Type -TypeDefinition $코드`, `${'$'}{code} = '${line}'; Add-Type -Name K -MemberDefinition ${'$'}{code}`,
+      `$p = @{ Language = 'CSharp'; 'TypeDefinition' = 'class K { ${line} }' }; Add-Type @p`,
+      `$p = @{ MemberDefinition = '${line}'; Name = 'K' }; Add-Type @p`, `$sig = @'\n${line}\n'@\n$p = @{\n  Name = 'K'\n  MemberDefinition = $sig\n}\nAdd-Type @p`,
+      // written another way: a blank before the bracket, the class named, a comment that holds the declaration's word
+      `Add-Type 'class K { static void S() { ${call.replace('(', ' (')}; } }'`, `Add-Type 'class K { static void S() { N.${call}; } }'`, `Add-Type @"\nclass K { static void S() {\n  // the extern function above\n  ${call};\n} }\n"@`, `Add-Type 'class K { static void S() { /* extern */ ${call}; } }'`];
+    for (const cmd of asks) {
+      assert.equal(gateAs('PowerShell', cmd), 'terminal-input', cmd);
+      assert.equal(gateAs('Bash', `powershell.exe -NoProfile -Command '${cmd.replace(/'/g, "'\\''")}'`), 'terminal-input', `powershell.exe -Command ${cmd}`);
+    }
+    // the declaration alone, a mention that is no call, text no Add-Type of the line is given, and an Add-Type of something else
+    for (const cmd of [`Add-Type -TypeDefinition @"\n${only}\n"@`, `Add-Type -Name K -Namespace N -MemberDefinition '${declared}'`, `$sig = '${declared}'; Add-Type -Name K -MemberDefinition $sig`, `Add-Type 'class K { extern private static unsafe System.UInt32 ${name} (uint n); }'`,
+      `Add-Type @"\nclass K { // uses ${name}\n  static string s = "${name}"; static object o = typeof(${name}Args); }\n"@`, `Add-Type 'class K { static void S() { My${name}(1); ${name}s(1); } }'`,
+      `$code = @"\n${wraps}\n"@`, `$code = @"\n${wraps}\n"@\nSet-Content K.cs $code`, `Set-Content -Path K.cs -Value @"\n${wraps}\n"@`, `$code = @"\n${wraps}\n"@\nSet-Content K.cs $code; Add-Type -AssemblyName System.Windows.Forms`,
+      `$code = '${line}'; $sig = '${declared}'; Add-Type -Name K -MemberDefinition $sig`, `Select-String '${name}(' *.cs`, `Select-String '${name}(' *.cs; Add-Type -AssemblyName System.Drawing`, `$p = @{ Pattern = '${name}(' }; Select-String @p *.cs`, `$p = @{ Name = 'K'; MemberDefinition = '${line}' }`, `Write-Host 'Add-Type: ${name}(1)'`]) {
+      assert.equal(gateAs('PowerShell', cmd), null, cmd);
+      assert.equal(gateAs('Bash', `powershell.exe -NoProfile -Command '${cmd.replace(/'/g, "'\\''")}'`), null, `powershell.exe -Command ${cmd}`);
+    }
+    for (const cmd of [`cat > K.cs <<'EOF'\n${wraps}\nEOF`, `grep -rn 'Add-Type.*${name}(' src`, `git commit -m 'Add-Type: ${name}(1)'`]) assert.equal(gate(cmd), null, cmd);
+  }
+  // one question, whether or not the line also calls the function itself: the human is shown the statement the C# stands in
+  const wraps = 'public static void Send(byte k) { keybd_event(k, 0, 0, UIntPtr.Zero); }';
+  const shown = (command) => gateCheck('PowerShell', { command }, {}).segment;
+  assert.equal(shown(`cd x; Add-Type -Name K -MemberDefinition '${wraps}'; [K]::keybd_event(13, 0, 0, 0)`), `Add-Type -Name K -MemberDefinition '${wraps}'`);
+  assert.equal(shown(`$sig = '${wraps}'; Add-Type -Name K -MemberDefinition $sig; [K]::Send(13)`), `$sig = '${wraps}'`);
+  assert.equal(gateAs('PowerShell', `Add-Type -Name K -MemberDefinition '${wraps}'`, { disable: ['terminal-input'] }), null);
+  // long C#, a word that could begin a declaration again and again, many variables, many commands given one: read in time linear in the length
+  const shapes = (n) => ({ code: [`$code = @"\nclass K {${'\n  static int F(int a) { return G(a) + 1; }'.repeat(n / 42)}\n  ${wraps}\n}\n"@\nAdd-Type -TypeDefinition $code`, 'terminal-input'],
+    externs: [`Add-Type '${'extern '.repeat(n / 7)}'`, null], lines: [`Add-Type -Name K -MemberDefinition $z${'; $a = $z'.repeat(n / 9)}`, null], adds: [`$c = '${'x'.repeat(n / 2)}'${'; Add-Type $c'.repeat(n / 26)}`, null], chain: [`${Array.from({ length: n / 20 }, (_, i) => `$v${i} = "$v${i + 1}"; `).join('')}Add-Type $v0`, null] });
+  for (const [name, [command, want]] of Object.entries(shapes(200_000))) {
+    assert.equal(gateAs('PowerShell', command), want, name);
+    const took = growth(command, shapes(50_000)[name][0], (c) => gateCheck('PowerShell', { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
   }
 });
 

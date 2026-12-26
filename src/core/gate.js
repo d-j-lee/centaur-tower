@@ -834,8 +834,7 @@ function sendsKeys(seg) {
  * WriteConsoleInput (W or A), into the console the process is attached to (`[N.K]::WriteConsoleInputW(…)`), SendInput and
  * keybd_event, into the window in front. The first two return a value, so they also stand behind an assignment, a cast, `-not`
  * or `-and`. In `words` quoted text and what stands in brackets are blank, so a mention in a string is not a call, nor is the
- * C# declaration handed to Add-Type: declaring types nothing, and the call that does names the member itself (a C# method that
- * wraps it under another name is code of another language, which no rule reads: D15). A quoted member name
+ * C# declaration handed to Add-Type: declaring types nothing (C# that calls the function: compilesInput()). A quoted member name
  * (`[N.K]::"WriteConsoleInputW"(…)`) is read from the raw text in front of any other quote or bracket. What a statement begins
  * with says whether it is an expression at all: among a command's words (`echo [N.K]::WriteConsoleInputW`) the name is text.
  * That is words[0] — argv[0] is cut at a slash in the call's own arguments —, or, behind an assignment, what it assigns: a
@@ -851,6 +850,38 @@ function writesInput(seg) {
   const { words, argv } = seg;
   if (readAs(seg) !== 'powershell' || !EXPRESSION.test((ASSIGNS.test(words[1] ?? '') ? argv[0] : words[0]) ?? '')) return false;
   return words.some((w, i) => (i === 0 || !w.startsWith('::')) && WRITES_INPUT.test(w)) || WRITES_INPUT_QUOTED.test(seg.raw);
+}
+
+/**
+ * PowerShell: the segment that holds C# in which one of those functions is called and which an Add-Type of the line compiles, or
+ * null. That is the usual way to use them: a method wraps the call, and what calls the method (`[K]::Send('y')`) names none of them.
+ * Read are the cmdlet's own words and what the line puts in a variable they name — through other variables too, or in the table
+ * splatted to it (`$p = @{ MemberDefinition = $sig }; Add-Type @p`). A call is the name with a `(` behind it; the name a declaration
+ * gives is none (`static extern uint SendInput(`: words only between `extern` and it, on one line). A comment or a string in the C#
+ * that writes the name with its `(` reads as a call.
+ */
+const CSHARP_CALL = /(\bextern[ \t]+(?:[^\s;{}()/]+[ \t]+){1,6})?(?<!\w)(?:writeconsoleinput[aw]?|sendinput|keybd_event)\s*\(/gi;
+const SETS_VARIABLE = /^(?:\[[^$]*\]\s*)?\$\{?(?:[\p{L}\p{N}_]+:)?([\p{L}\p{N}_]+)\}?\s*[-+*/%?]{0,2}=/u;
+const NAMES_VARIABLE = /[$@]\{?(?:[\p{L}\p{N}_]+:)?([\p{L}\p{N}_]+)/gu;
+const SPLATS_CODE = /^["']?(?:type|member)definition["']?\s*=/i;
+function compilesInput(segs) {
+  if (!segs.some((s) => s.argv[0] === 'add-type')) return null;
+  const sets = new Map();                                                   // each variable's name, and the statements that set it
+  for (const s of segs) {
+    const name = SETS_VARIABLE.exec(s.raw)?.[1].toLowerCase();
+    if (name) { if (sets.has(name)) sets.get(name).push(s); else sets.set(name, [s]); }
+  }
+  const todo = segs.filter((s) => s.argv[0] === 'add-type' || SPLATS_CODE.test(s.raw));
+  for (const s of todo) {                                                   // it grows by what sets the variables these name, each variable once
+    const text = s.argv.join(' ');
+    for (const [, declared] of text.matchAll(CSHARP_CALL)) if (!declared) return s;
+    for (const [, variable] of text.matchAll(NAMES_VARIABLE)) {
+      const name = variable.toLowerCase();
+      for (const x of sets.get(name) ?? NO_TEXTS) todo.push(x);
+      sets.delete(name);
+    }
+  }
+  return null;
 }
 
 /** Does this command put keys into a terminal? `depth`: how many tmux commands it was found inside (TMUX_NESTING). */
@@ -1185,6 +1216,7 @@ function readingVerdict(segs, ps, off, hops, memo) {
   let handedOn = null;                                                      // the commands whose output was read as a script through a process substitution
   const depth = depths(segs);
   const cuts = tmuxCuts(segs, depth);
+  const compiled = compilesInput(segs);
   for (let n = 0; n < segs.length; n += 1) {
     const seg = segs[n];
     const k = depth[n];
@@ -1202,7 +1234,7 @@ function readingVerdict(segs, ps, off, hops, memo) {
     // The rest of a tmux call that `\;` cut (tmuxCuts()); PowerShell has no `\;`, and its `;` ends the statement.
     if (cuts(n, known) && !ps && typing && tmuxReadings(seg).some((words) => tmuxLine(words, 0, 0, memo, () => [seg.stdin].filter(Boolean)))) return { id: 'terminal-input', why: TERMINAL_WHY, segment: seg.raw };
     const reads = GATED_TOOLS.has(known);
-    const writes = typing && writesTerminal(seg);
+    const writes = typing && (seg === compiled || writesTerminal(seg));
     if (!reads && !writes && (hops >= MAX_CARRIES || !(STDIN_SHELLS.has(known) || CARRIERS.has(known)))) continue;
     // What reaches it through a process substitution that stands where a pipe would (`a > >(b)`, `b < <(a)`) is piped in too.
     const through = substituted(seg);
