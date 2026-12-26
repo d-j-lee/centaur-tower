@@ -110,6 +110,21 @@ function leftNoText(s) {
 }
 
 /**
+ * Whether a turn read as finished may still get its closing text, by its records: the tail is open, the last message gives
+ * no stop reason (written while the model was still answering), or the human's words went in after it (a message typed
+ * mid-turn, a directive a hook handed over). Not once the session came to rest after the last of these: a registry can
+ * still say idle when the next prompt is already written. A thought whose message did finish is no sign of more: a
+ * message that held nothing else reads the same.
+ * @param {number} restedAt since when it is known to rest: Infinity with its process gone, 0 when nothing says so
+ */
+function textMayCome(s, restedAt) {
+  const newest = s.events.findLast((ev) => ev.l <= s.last.line || ev.k === 'D' || (ev.k === 'P' && ev.queued));
+  const words = newest && newest.l > s.last.line ? newest : null;
+  if (!words && !tailOpenOf(s) && s.last.stop !== null) return false;
+  return restedAt <= Math.max(s.last.ts, words?.t ?? 0);
+}
+
+/**
  * The session as inferStatus() reads it: with a cut only the Interrupt report says, as though Claude Code had recorded it
  * (cutRecorded); else `s` itself. The attention signals and what the human saw (Index#markSeen) read this too (G-N3), so
  * that there the report and the Esc record say the same. The story and the row's current tool still read the transcript.
@@ -146,7 +161,8 @@ export function asRead(s, ctx) {
  *   until: when a rate limit that stopped the turn lifts (reason rate_limited) · delegating: working, and every call the
  *   main transcript waits on is a subagent's — a directive goes in only after that call returns (web/js/delivery.js, D84) ·
  *   auto: stopped by a usage limit that Claude Code is expected to wait for and continue past on its own (D87) ·
- *   noReport: a finished turn (reason turn_done) that left no text at its end: the human's to look at, and no report
+ *   noReport: a finished turn (reason turn_done) that left no text at its end, with none still to come: the human's to
+ *   look at, and no report
  */
 export function inferStatus(s, ctx) {
   const now = ctx?.now;
@@ -214,7 +230,8 @@ export function inferStatus(s, ctx) {
     }
     if (s.last.kind === 'interrupt') return interrupted();
     if (s.last.apiError) return out('your_turn', 'turn_failed', b);
-    return leftNoText(s) ? { ...out('your_turn', 'turn_done', b), noReport: true } : out('your_turn', 'turn_done', b);
+    const restedAt = processGone ? Infinity : reg?.status === 'idle' ? reg.updatedAt ?? 0 : 0;
+    return leftNoText(s) && !textMayCome(s, restedAt) ? { ...out('your_turn', 'turn_done', b), noReport: true } : out('your_turn', 'turn_done', b);
   };
   // An MCP server's input dialog still open (Notification elicitation_dialog / elicitation_url_dialog, D86).
   const elicit = finite(ctx.hook?.elicitSince) ? ctx.hook.elicitSince : null;

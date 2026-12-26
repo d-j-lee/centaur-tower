@@ -150,6 +150,42 @@ test('whether a finished turn left a report is said as the story says it, whatev
   assert.ok(seen.true > 500 && seen.false > 500, JSON.stringify(seen));
 });
 
+test('a turn whose closing text may still come is not said to have left none: what came before it, not the end, is what the records show', () => {
+  const again = () => fake().prompt('go').end('첫 턴의 보고입니다.');
+  const steer = (f) => { const a = f.base('attachment'); a.attachment = { type: 'queued_command', prompt: '하나 더', origin: { kind: 'human' } }; f.records.push(a); return f.tick(100); };
+  const thought = (f, stop) => { f.openMsg = null; f.block({ type: 'thinking', thinking: '…', signature: 'sig' }, stop); return f.tick(100); };
+  const read = (f) => f.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' });
+  const waits = {
+    'a prompt': again().prompt('b'), 'a wake': again().wake('task', { taskId: 'w1', status: 'completed' }), 'a tool result': read(again().prompt('b')), 'words said to go on': again().prompt('b').say('봅니다.'),
+    'a message with no stop reason yet': thought(again().prompt('b'), null), 'a message typed after the report': steer(again()), 'a directive a Stop hook handed over': again().stopFeedback('d_1', '테스트도'),
+  };
+  for (const [what, f] of Object.entries(waits)) {
+    const s = load(f);
+    /** A finished turn's `noReport`, else what the session is read as. */
+    const reading = (ctx) => { const status = inferStatus(s, { now: at(s, 300), ...ctx }); return status.reason === 'turn_done' ? status.noReport : status.reason; };
+    const idle = (updatedAt) => ({ registry: { alive: true, status: 'idle', updatedAt } });
+    for (const before of [5000, 1, 0]) assert.equal(reading(idle(s.lastTs - before)), undefined, `${what}: the entry still says idle from ${before} ms before it`);
+    assert.equal(reading(idle(null)), undefined, `${what}: the entry does not say since when it is idle`);
+    assert.equal(reading(idle(s.lastTs + 100)), true, `${what}: idle since, the turn is over`);
+    const ctx = { now: at(s, 300), ...idle(s.lastTs - 5000) };
+    assert.equal(attentionFor(s, inferStatus(s, ctx), ctx)[0].text, s.lastText.text, `${what}: the words last said are shown, as they were before it`);
+  }
+  const alone = (what, ctx = {}) => { const s = load(waits[what]); const status = inferStatus(s, { now: at(s, 300), ...ctx }); return [status.reason, status.noReport]; };
+  for (const what of ['a message with no stop reason yet', 'a message typed after the report', 'a directive a Stop hook handed over']) {
+    assert.deepEqual(alone(what), ['turn_done', undefined], `${what}: no registry says anything`);
+    assert.deepEqual(alone(what, { registryKnown: true }), ['turn_done', true], `${what}: its process is gone, so nothing more comes`);
+  }
+  // Its message is finished and held no text: another record of the same message may be a moment away, and nothing in the records says so.
+  const over = load(thought(again().prompt('b'), 'end_turn'));
+  assert.equal(inferStatus(over, { now: at(over, 300) }).noReport, true);
+  // What Claude Code writes about a turn after it, later than the entry's idle, is no part of the turn.
+  const f = read(again().prompt('b'));
+  const ended = f.clock;
+  f.tick(200).records.push({ ...f.base('system'), subtype: 'turn_duration' });
+  const s = load(f);
+  assert.equal(inferStatus(s, { now: at(s, 300), registry: { alive: true, status: 'idle', updatedAt: ended } }).noReport, true);
+});
+
 test('a compaction after a report leaves it the turn\'s report; after a turn with no text it makes none, nor does a transcript that starts at such an end', () => {
   const noReport = (f) => { const s = load(f); return inferStatus(s, { now: at(s, 1000) }).noReport; };
   assert.equal(noReport(fake().prompt('go').end('끝났습니다.').compact()), undefined);
