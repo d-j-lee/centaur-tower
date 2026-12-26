@@ -605,6 +605,100 @@ const emailRule = () => (email ??= new RegExp(String.raw`(?:${MAIL_QUOTED}${MAIL
 const mayHoldMail = (text) => text.includes('@') || text.includes('%40') || text.includes('＠') || text.includes('﹫');
 export const EMAIL_MASK = '‹email›';
 
+// ── passwords the commands of Windows take ──────────────────────────────────────────────────────
+// Each pattern runs from the name of the command through its own options to where the value starts; the value is read
+// from there. A command is followed as far as its own options go, so the -p of a program it starts is that program's.
+// Between two words: blanks, or what carries a line on — \ in a Unix shell, ^ in cmd, ` in PowerShell.
+const NEXT = '(?:[ \\t]|[\\\\^`]\\r?\\n)+';
+const ARG = `(?:[^\\s"'\`;|&]|"[^"\\n]*"|'[^'\\n]*')+`;
+const EXE = `(?:\\.exe)?\\\\*["']?`;                  // the rest of a command's name, and the quote after a path with a space in it
+const OPEN_QUOTE = /\\*["']/y;
+const BARE_ARG = /(?:\^.|[^\s"'`;|&<>])*/y;           // ^ writes the next character as it is in cmd
+/** What a sentence has after a flag in place of a password: a word with no Latin letter or digit ("-P 값을 준다"), a sign ("-P:"). */
+const notTyped = (word) => !/[A-Za-z0-9]/.test(word) && (word.length < MIN_SECRET || /[^\x00-\x7f]/.test(word));
+const WORD_AFTER = /[ \t]+[A-Za-z]/y;
+/** A word of a sentence or a number of one, not a password: no digit or sign in it, digits with separators, or an address. */
+const proseWord = (word) => /^[^\d!@#$%^&*+=?~|\\_]*$/.test(word) || (/^[\d.,:%+$-]+$/.test(word) && /\D/.test(word)) || /^\w+:\/\//.test(word);
+const testAt = (re, text, at) => { re.lastIndex = at; return re.test(text); };
+
+/** The argument at `from`: [from, to, whether it stands in quotes]. The quotes may be escaped, as inside JSON. */
+function argument(text, from) {
+  OPEN_QUOTE.lastIndex = from;
+  const open = OPEN_QUOTE.exec(text)?.[0];
+  if (!open) { BARE_ARG.lastIndex = from; return [from, from + withoutTrailingPunctuation(BARE_ARG.exec(text)[0]).length, false]; }
+  const quote = open.at(-1);
+  const start = from + open.length;
+  let to = quotedEnd(text, start, quote, open.length - 1);
+  while (text[to] === quote && text[to + 1] === quote) {          // written twice, a quote belongs to the string: 'it''s'
+    const next = quotedEnd(text, to + 2, quote, 0);
+    if (text[next] !== quote) break;
+    to = next;
+  }
+  return [start, to, true];
+}
+/** A password given at `from`; `last`: no word follows it but the command's own options, so one that does is a sentence's. */
+function givenPassword(text, from, last = true) {
+  const [start, to, inQuotes] = argument(text, from);
+  const word = text.slice(start, to);
+  if (word === '' || isPlaceholder(word)) return null;
+  if (!inQuotes && (word.startsWith('-') || FLAG_NOUN.test(word) || notTyped(word) || (last && /^[a-z]+$/.test(word) && testAt(WORD_AFTER, text, to)))) return null;
+  return [start, to];
+}
+/** The value at `from` that a command gives a name, by the judgement a value after NAME= gets. */
+function givenValue(text, name, from) {
+  if (!CREDENTIAL_NAME.test(name) || COUNTER_KEY.test(name)) return null;
+  OPEN_QUOTE.lastIndex = from;
+  const open = OPEN_QUOTE.exec(text)?.[0];
+  if (open) {
+    const value = quoted(text, from + open.length, open.at(-1), open.length - 1);
+    return value && !value.standIn ? [value.from, value.to] : null;
+  }
+  BARE_VALUE.lastIndex = from;
+  const value = withoutTrailingPunctuation(BARE_VALUE.exec(text)[0]);
+  return value.length < MIN_SECRET || isPlaceholder(value) || NOT_A_VALUE.test(value) || FLAG_NOUN.test(value) ? null : [from, from + value.length];
+}
+const AS_PLAIN_TEXT = new RegExp(`\\\\*["']?(?:${NEXT}-Force)?${NEXT}-AsPlainText`, 'iy');
+/** The options that end a net user command: no word of a sentence comes after them. */
+const SWITCHES = new RegExp(`(?:${NEXT}/${ARG})+(?![^\\s"'\`;|&])(?!${NEXT}[A-Za-z])`, 'y');
+
+/**
+ * A pattern up to where the value starts, and what of the text is the value there.
+ * @type {Array<[RegExp, (text:string, from:number, m:RegExpMatchArray)=>([number, number]|null)]>}
+ */
+const WINDOWS = [
+  // setx [/s host /u user /p password] [/m] NAME value
+  [new RegExp(`(?<![\\w-])setx${EXE}(?:${NEXT}/(?:m|[sup]${NEXT}${ARG})){0,4}${NEXT}\\\\*["']?([^\\s"'\\\\]+)\\\\*["']?${NEXT}`, 'gi'), (text, from, m) => givenValue(text, m[1], from)],
+  // [Environment]::SetEnvironmentVariable("NAME", "value"): what stands there without quotes is code
+  [/SetEnvironmentVariable\(\s*\\*["']([^\s"'\\]+)\\*["']\s*,\s*(?=\\*["'])/gi, (text, from, m) => givenValue(text, m[1], from)],
+  // ConvertTo-SecureString "value" -AsPlainText: without that switch the string is an encrypted one
+  [new RegExp(`ConvertTo-SecureString((?:${NEXT}-(?:AsPlainText|Force)){0,2})${NEXT}(?:-String(?::|${NEXT}))?`, 'gi'), (text, from, m) => {
+    const given = /[$(@[]/.test(text[from] ?? '') ? null : givenPassword(text, from);
+    return given && (/plain/i.test(m[1]) || testAt(AS_PLAIN_TEXT, text, given[1])) ? given : null;
+  }],
+  // sqlcmd and osql -P: their -p is another option. An option takes one word, -v also NAME=value after NAME=value.
+  [new RegExp(`(?<![\\w-])(?:[Ss][Qq][Ll][Cc][Mm][Dd]|[Oo][Ss][Qq][Ll])(?:\\.[Ee][Xx][Ee])?\\\\*["']?(?:${NEXT}(?:[/-]${ARG}(?:${NEXT}(?![/-]|\\w+=)${ARG})?|\\w+=${ARG})){0,24}?${NEXT}(?:-P(?:${NEXT})?|/P${NEXT})`, 'g'), (text, from) => givenPassword(text, from)],
+  // cmdkey /pass:value, and the whole of it in quotes: "/pass:value"
+  [new RegExp(`(?<![\\w-])cmdkey${EXE}(?:${NEXT}${ARG}){0,8}?${NEXT}(["']?)/pass:`, 'gi'), (text, from, m) => {
+    if (!m[1]) return givenPassword(text, from);
+    const to = quotedEnd(text, from, m[1], 0);
+    return to === from || isPlaceholder(text.slice(from, to)) ? null : [from, to];
+  }],
+  // net user NAME value [/options]. The words are those of a sentence as well ("net user growth was strong"): one that
+  // could stand in it is a password only when the command's options, and no more words, come after it.
+  [new RegExp(`(?<![\\w.-])net${EXE}${NEXT}user(?:${NEXT}/${ARG}){0,8}${NEXT}(?![/<>])${ARG}${NEXT}(?![/<>])`, 'gi'), (text, from) => {
+    const given = givenPassword(text, from, false);
+    if (!given || given[0] !== from) return given;          // nothing there, or in quotes
+    const word = text.slice(...given);
+    return (word.length < MIN_SECRET || proseWord(word)) && !testAt(SWITCHES, text, given[1]) ? null : given;
+  }],
+  // PsExec [\\host | @file] [its options] -p value program …
+  [new RegExp(`(?<![\\w-])psexec(?:64)?${EXE}(?:${NEXT}(?:(?:\\\\\\\\|@)${ARG}|[/-](?:[uwrnag]${NEXT}(?![/-])${ARG}|i(?!\\S)(?:${NEXT}\\d+(?!\\S))?|(?![uwrnagip](?!\\S))${ARG}))){0,16}${NEXT}[/-]p${NEXT}`, 'gi'), (text, from) => givenPassword(text, from, false)],
+  [new RegExp(`(?<![\\w.-])az(?:\\.cmd)?${NEXT}login(?:${NEXT}-${ARG}(?:${NEXT}(?!-)${ARG})?){0,16}?${NEXT}(?:-p(?:${NEXT})?|--password(?:=|${NEXT}))`, 'g'), (text, from) => givenPassword(text, from)],
+];
+// Whether one of the commands is named at all is asked first: a text without one is not read by any of the patterns.
+const WINDOWS_HINT = /setx|SetEnvironmentVariable|ConvertTo-SecureString|sqlcmd|osql|cmdkey|psexec|net(?:\.exe)?[\s"'^`\\]+user|az(?:\.cmd)?[\s^`\\]+login/i;
+const windowsPasswords = (text) => merged(WINDOWS.flatMap(([re, read]) => spansOf(re, text, (m) => read(text, m.index + m[0].length, m))));
+
 // ── reading the rules together ──────────────────────────────────────────────────────────────────
 // The rules are read one after another, each on the text the ones before it left: what a rule finds in a
 // text already masked is masked as well. But a token may start after "_" or "-", so a short token can lie
@@ -727,6 +821,7 @@ const EMAILS = {
  */
 const LAST = [
   step((text) => (HEAD_HINT.test(text) ? spansOf(HEADED_TOKEN, text) : [])),
+  step((text) => (WINDOWS_HINT.test(text) ? windowsPasswords(text) : [])),
 ];
 const STEPS = [...FIRST, ...LAST];
 const STEPS_WITH_EMAILS = [...FIRST, EMAILS, ...LAST];
