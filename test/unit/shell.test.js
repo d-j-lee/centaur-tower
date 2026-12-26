@@ -1871,6 +1871,16 @@ test('gate: SendInput and keybd_event called from PowerShell press keys in the w
     }
     assert.equal(gateCheck('PowerShell', { command: `[W.U]::SetForegroundWindow($h); ${call}` }, {}).segment, call, 'the human is shown the call that types');
     assert.equal(gateAs('PowerShell', call, { disable: ['terminal-input'] }), null);
+    // a program the rules know keeps its name whatever its later words say: its own rule asks, with this one switched off too, …
+    for (const [cmd, want] of [[`& 'rm' -rf src [x]::${member}`, 'recursive-delete'], [`& "C:\\Program Files\\Git\\cmd\\git.exe" checkout -f HEAD [W.U]::${member}`, 'discard-changes'], [`& "C:\\Program Files\\Git\\cmd\\git.exe" push --force origin [W.U]::${member}(1)`, 'force-push'],
+      // … what a carrier hands over and a shell's script on its stdin are still read, …
+      [`& 'ssh' prod rm -rf /srv [x]::${member}`, 'recursive-delete'], [`& "C:\\Windows\\System32\\wsl.exe" rm -rf src [x]::${member}`, 'recursive-delete'], [`'rm -rf src' | & 'bash' -s [x]::${member}`, 'recursive-delete'],
+      // … and a search word asks nothing
+      [`& "C:\\Program Files\\Git\\cmd\\git.exe" log -S::${member}`, null]]) {
+      for (const cfg of [{}, { disable: ['terminal-input'] }]) assert.equal(gateAs('PowerShell', cmd, cfg), want, `${cmd} ${JSON.stringify(cfg)}`);
+    }
+    // a call whose own arguments end in such a name is a call
+    for (const cmd of [`[W.U]::${member}(1, 'C:\\x\\git.exe')`, `[W.U]::${member}($p + '/rm' )`, `$n = [W.U]::${member}(1, "C:\\x\\git")`]) assert.equal(gateAs('PowerShell', cmd), 'terminal-input', cmd);
     // declared, mentioned, or the beginning of another name; what brings a window to the front, moves the pointer or reads
     const declared = `[DllImport("user32.dll")] public static extern uint ${member}(uint n, IntPtr i, int s);`;
     for (const cmd of [`$sig = '${declared}'`, `Add-Type -Namespace W -Name U -MemberDefinition '${declared}'`, `Write-Host '${call}'`, `'${call}'`, `[Console]::WriteLine('${call}')`, `echo [W.U]::${member}`, `$hits = Select-String ::${member} *.cs`,

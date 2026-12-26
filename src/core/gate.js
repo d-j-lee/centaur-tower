@@ -964,8 +964,17 @@ const SHELL_RULES = [
   { id: 'terminal-input', tools: TERMINAL_TOOLS, why: TERMINAL_WHY, test: typesKeys },
 ];
 const GATED_TOOLS = new Set(SHELL_RULES.flatMap((r) => [...r.tools]));
-/** The name the rules know a command by: every `mkfs.<type>` is mkfs; a PowerShell first word that calls SendKeys, or an expression that calls a Win32 function that types (writesInput()), is sendkeys. */
-const ruleName = (seg) => { const name = seg.argv[0] ?? ''; return name.startsWith('mkfs.') ? 'mkfs' : sendsKeys(seg) ? 'sendkeys' : name; };
+/**
+ * The name the rules know a command by: every `mkfs.<type>` is mkfs; a PowerShell first word that calls SendKeys, or an expression that
+ * calls a Win32 function that types (writesInput()), is sendkeys. A name already read here — a rule's, a carrier's, a shell's — stays:
+ * a program run through a quoted path (`& "C:\…\git.exe" push -f [W.U]::SendInput`) begins as an expression does, and what its later
+ * words mention must not take it from its own rule.
+ */
+const ruleName = (seg) => {
+  const name = seg.argv[0] ?? '';
+  if (name.startsWith('mkfs.')) return 'mkfs';
+  return !(GATED_TOOLS.has(name) || CARRIERS.has(name) || STDIN_SHELLS.has(name)) && sendsKeys(seg) ? 'sendkeys' : name;
+};
 
 // ── commands that run somewhere else ────────────────────────────────────────────────────────────
 // ssh, a container's exec, su and wsl carry a command to another host, container or user. What they
