@@ -123,31 +123,121 @@ test('attention: an unseen turn that ended with no text asks for review as any f
   assert.ok(!Object.hasOwn(inferStatus(done(), { now: at(done(), MIN) }), 'noReport'), 'a turn that left a report carries no such key');
 });
 
+/** What each step after a first prompt adds; `i` tells the texts of one order apart. */
+const STEPS = {
+  prompt: (f) => f.prompt('b'), say: (f, i) => f.say(`봅니다 ${i}`), tool: (f) => f.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }),
+  end: (f, i) => f.end(`끝났습니다 ${i}`), quiet: endWithNoText, wake: (f) => f.wake('task', { taskId: 'w1', status: 'completed' }), local: (f) => f.localCommand('cost', 'x'),
+  back: (f) => f.stopFeedback('d_1', '테스트도 돌려 줘'), tasks: (f) => f.tool('TodoWrite', { todos: [{ content: 'a', status: 'in_progress' }] }, { text: 'ok' }),
+  // A text whose record gives no stop reason: only what comes after it says whether the turn went on.
+  unsaid: (f, i) => { f.openMsg = null; f.block({ type: 'text', text: `정리했습니다 ${i}` }, null); return f.tick(500); },
+  failed: (f, i) => { f.openMsg = null; f.block({ type: 'text', text: `API Error: 529 ${i}` }, 'stop_sequence').isApiErrorMessage = true; f.openMsg = null; return f.tick(500); },
+};
+/** Every order of up to four of them. */
+const ORDERS = [[]];
+for (let i = 0; i < ORDERS.length; i += 1) if (ORDERS[i].length < 4) for (const n of Object.keys(STEPS)) ORDERS.push([...ORDERS[i], n]);
+const ordered = (order) => { const f = fake().prompt('go'); order.forEach((n, i) => STEPS[n](f, i)); return f; };
+/** The status of a session at rest by its registry entry, all of it looked at or none. */
+const atRest = (s, seenTs) => inferStatus(s, { now: at(s, 1000), registry: { alive: true, status: 'idle', updatedAt: at(s, 500) }, seenTs });
+/** The words a row tells as the report of a finished turn; null where it says the turn left none. */
+const rowTells = (s, status) => (status.noReport === true ? null : status.report ?? s.lastText.text);
+
 test('whether a finished turn left a report is said as the story says it, whatever came before its end', () => {
-  // Every order of up to four of these after a first prompt, the session at rest by its registry entry.
-  const steps = {
-    prompt: (f) => f.prompt('b'), say: (f) => f.say('봅니다.'), tool: (f) => f.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }),
-    end: (f) => f.end('끝났습니다.'), quiet: endWithNoText, wake: (f) => f.wake('task', { taskId: 'w1', status: 'completed' }), local: (f) => f.localCommand('cost', 'x'),
-    back: (f) => f.stopFeedback('d_1', '테스트도 돌려 줘'), tasks: (f) => f.tool('TodoWrite', { todos: [{ content: 'a', status: 'in_progress' }] }, { text: 'ok' }),
-    // A text whose record gives no stop reason: only what comes after it says whether the turn went on.
-    unsaid: (f) => { f.openMsg = null; f.block({ type: 'text', text: '정리했습니다.' }, null); return f.tick(500); },
-    failed: (f) => { f.openMsg = null; f.block({ type: 'text', text: 'API Error: 529' }, 'stop_sequence').isApiErrorMessage = true; f.openMsg = null; return f.tick(500); },
-  };
-  const names = Object.keys(steps);
-  const orders = [[]];
-  for (let i = 0; i < orders.length; i += 1) if (orders[i].length < 4) for (const n of names) orders.push([...orders[i], n]);
   const seen = { true: 0, false: 0 };
-  for (const order of orders) {
-    const f = fake().prompt('go');
-    for (const n of order) steps[n](f);
-    const s = load(f);
-    const status = inferStatus(s, { now: at(s, 1000), registry: { alive: true, status: 'idle', updatedAt: at(s, 500) } });
+  for (const order of ORDERS) {
+    const s = load(ordered(order));
+    const status = atRest(s, s.lastTs);
     if (status.reason !== 'turn_done') continue;
     const last = buildStory(s).turns.at(-1);
-    assert.equal(status.noReport === true, last.final === null, `${order.join(' ')}: the story's report is ${last.final?.text ?? 'none'}`);
+    assert.equal(rowTells(s, status), last.final?.text ?? null, order.join(' '));
     seen[status.noReport === true] += 1;
   }
   assert.ok(seen.true > 500 && seen.false > 500, JSON.stringify(seen));
+});
+
+/**
+ * The report a session whose human has looked at nothing still has to tell, by its story: the last turn's own; else the
+ * one before the turns nobody typed, back to the first. A directive a hook handed over opens no turn in the story: the
+ * report there is the text that had closed the turn right before it. A turn the human typed ends the search.
+ */
+function unreadReport(order, turns) {
+  const parts = [{ typed: true, steps: [] }];
+  order.forEach((n, i) => { if (n === 'prompt' || n === 'wake') parts.push({ typed: n === 'prompt', steps: [] }); else if (n !== 'quiet' && n !== 'local') parts.at(-1).steps.push([n, i]); });
+  assert.equal(parts.length, turns.length, order.join(' '));
+  for (let p = parts.length - 1; p >= 0; p -= 1) {
+    if (turns[p].final) return turns[p].final.text;
+    const { typed, steps } = parts[p];
+    for (let b = steps.length - 1; b > 0; b -= 1) {
+      const [name, i] = steps[b - 1];
+      if (steps[b][0] === 'back' && (name === 'end' || name === 'failed')) return name === 'end' ? `끝났습니다 ${i}` : `API Error: 529 ${i}`;
+    }
+    if (typed) return null;
+  }
+  return null;
+}
+
+test('a report nobody has looked at goes on being told through turns nobody typed that left no text; with it looked at, the turn is said to have left none', () => {
+  const seen = { own: 0, earlier: 0, none: 0 };
+  for (const order of ORDERS) {
+    const s = load(ordered(order));
+    const status = atRest(s, 0);
+    if (status.reason !== 'turn_done') continue;
+    const { turns } = buildStory(s);
+    const told = unreadReport(order, turns);
+    assert.equal(rowTells(s, status), told, order.join(' '));
+    seen[turns.at(-1).final ? 'own' : told === null ? 'none' : 'earlier'] += 1;
+  }
+  assert.ok(seen.own > 500 && seen.earlier > 500 && seen.none > 500, JSON.stringify(seen));
+});
+
+const REPORT = '옮겼습니다. 옛 표를 지울까요?';
+const reported = () => fake().prompt('DB 옮겨 줘').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).end(REPORT).tick(MIN);
+/** What a row says of `f` at rest with everything up to `seenTs` looked at: the review signal's text, and `none` where the turn is said to have left no report. */
+const review = (f, seenTs = 0) => {
+  const s = load(f);
+  const ctx = { now: at(s, 1000), registry: { alive: true, status: 'idle', updatedAt: at(s, 500) }, registryKnown: true, seenTs };
+  const status = inferStatus(s, ctx);
+  assert.deepEqual([status.state, status.reason], ['your_turn', 'turn_done']);
+  return [status.noReport === true ? 'none' : 'report', attentionFor(s, status, ctx).find((a) => a.code === 'review')?.text];
+};
+
+test('an unread report is told on through any number of wakes that said nothing, with or without calls in them, and a tower\'s directive; not past what the human typed', () => {
+  const task = (f) => f.wake('task', { taskId: 'w1', status: 'completed' });
+  const read = (f) => f.tool('Read', { file_path: '/work/shop-api/b.js' }, { text: 'x' });
+  const through = {
+    'one background task done': (f) => endWithNoText(task(f)),
+    'three of them in a row': (f) => endWithNoText(task(endWithNoText(task(endWithNoText(task(f)))))),
+    'a call in it': (f) => endWithNoText(read(task(f))),
+    'words said to go on, then a call': (f) => endWithNoText(read(task(f).say('결과를 봅니다.'))),
+    'a schedule, then a message from elsewhere': (f) => endWithNoText(endWithNoText(f.wake('schedule')).wake('remote')),
+    'a directive a Stop hook handed over': (f) => endWithNoText(read(f.stopFeedback('d_1', '테스트도 돌려 줘'))),
+    'a directive, then a wake': (f) => endWithNoText(task(endWithNoText(f.stopFeedback('d_1', '테스트도 돌려 줘')))),
+    'a compaction': (f) => endWithNoText(task(f.compact())),
+    'a command of Claude Code\'s own': (f) => endWithNoText(task(f.localCommand('cost', 'x'))),
+  };
+  for (const [what, go] of Object.entries(through)) {
+    const f = go(reported());
+    const s = load(f);
+    const reportTs = s.events.find((ev) => ev.k === 'A').t;
+    assert.deepEqual(review(f), ['report', REPORT], what);
+    assert.deepEqual(review(f, reportTs - 1), ['report', REPORT], `${what}: looked at before the report came`);
+    assert.deepEqual(review(f, reportTs), ['none', ''], `${what}: the report was looked at, the turns after it were not`);
+    assert.deepEqual(review(f, s.lastTs), ['none', undefined], `${what}: all of it was looked at`);
+  }
+  const typed = {
+    'a prompt': (f) => endWithNoText(f.prompt('확인만')),
+    'a prompt, then a wake': (f) => endWithNoText(task(endWithNoText(f.prompt('확인만')))),
+    'a message typed into the wake\'s turn': (f) => { const w = read(task(f)); const a = w.base('attachment'); a.attachment = { type: 'queued_command', prompt: '하나 더', origin: { kind: 'human' } }; w.records.push(a); return endWithNoText(w.tick(100)); },
+  };
+  for (const [what, go] of Object.entries(typed)) assert.deepEqual(review(go(reported())), ['none', ''], what);
+});
+
+test('a report read past a wake is the newest one: what a later turn nobody typed did report takes its place', () => {
+  const wake = (f) => f.wake('task', { taskId: 'w1', status: 'completed' });
+  const f = endWithNoText(wake(wake(reported()).end('빌드가 끝났습니다.')));
+  assert.deepEqual(review(f), ['report', '빌드가 끝났습니다.']);
+  const s = load(f);
+  const [, later] = s.events.filter((ev) => ev.k === 'A');
+  assert.deepEqual(review(f, later.t), ['none', ''], 'the newest one looked at, the one before it is not dug up');
 });
 
 test('a turn whose closing text may still come is not said to have left none: what came before it, not the end, is what the records show', () => {
@@ -159,10 +249,12 @@ test('a turn whose closing text may still come is not said to have left none: wh
     'a prompt': again().prompt('b'), 'a wake': again().wake('task', { taskId: 'w1', status: 'completed' }), 'a tool result': read(again().prompt('b')), 'words said to go on': again().prompt('b').say('봅니다.'),
     'a message with no stop reason yet': thought(again().prompt('b'), null), 'a message typed after the report': steer(again()), 'a directive a Stop hook handed over': again().stopFeedback('d_1', '테스트도'),
   };
+  /** When the first turn's report, which was looked at, was written: nothing earlier is left to tell. */
+  const readTs = (s) => s.events.find((ev) => ev.k === 'A').t;
   for (const [what, f] of Object.entries(waits)) {
     const s = load(f);
     /** A finished turn's `noReport`, else what the session is read as. */
-    const reading = (ctx) => { const status = inferStatus(s, { now: at(s, 300), ...ctx }); return status.reason === 'turn_done' ? status.noReport : status.reason; };
+    const reading = (ctx) => { const status = inferStatus(s, { now: at(s, 300), seenTs: readTs(s), ...ctx }); return status.reason === 'turn_done' ? status.noReport : status.reason; };
     const idle = (updatedAt) => ({ registry: { alive: true, status: 'idle', updatedAt } });
     for (const before of [5000, 1, 0]) assert.equal(reading(idle(s.lastTs - before)), undefined, `${what}: the entry still says idle from ${before} ms before it`);
     assert.equal(reading(idle(null)), undefined, `${what}: the entry does not say since when it is idle`);
@@ -170,7 +262,7 @@ test('a turn whose closing text may still come is not said to have left none: wh
     const ctx = { now: at(s, 300), ...idle(s.lastTs - 5000) };
     assert.equal(attentionFor(s, inferStatus(s, ctx), ctx)[0].text, s.lastText.text, `${what}: the words last said are shown, as they were before it`);
   }
-  const alone = (what, ctx = {}) => { const s = load(waits[what]); const status = inferStatus(s, { now: at(s, 300), ...ctx }); return [status.reason, status.noReport]; };
+  const alone = (what, ctx = {}) => { const s = load(waits[what]); const status = inferStatus(s, { now: at(s, 300), seenTs: readTs(s), ...ctx }); return [status.reason, status.noReport]; };
   for (const what of ['a message with no stop reason yet', 'a message typed after the report', 'a directive a Stop hook handed over']) {
     assert.deepEqual(alone(what), ['turn_done', undefined], `${what}: no registry says anything`);
     assert.deepEqual(alone(what, { registryKnown: true }), ['turn_done', true], `${what}: its process is gone, so nothing more comes`);

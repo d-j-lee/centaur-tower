@@ -126,7 +126,7 @@ export function glanceOf(row, { approvals = [] } = {}) {
       ...(top.auto === true ? { auto: true } : {}) } : null,
     // The session's own words for what it is doing (its task, else what it said last), never the human's prompt. What was
     // said before a turn ended with no text is an earlier moment's: not what the session says now.
-    intent: shown(row.activity?.task || (status.noReport === true ? '' : row.activity?.said) || '', INTENT_MAX) || null,
+    intent: shown(row.activity?.task || (status.noReport === true ? '' : status.report ?? row.activity?.said) || '', INTENT_MAX) || null,
     // A tool's name and how long it has run: its input (a command, a path) stays out.
     tool: tool && typeof tool.name === 'string' ? { name: shown(tool.name, 64), since: finite(tool.since) ? tool.since : null } : null,
     evidence: typeof row.evidence === 'string' ? row.evidence : 'na', editsAfter: count(row.editsAfter ?? row.evidenceDetail?.editsAfter),

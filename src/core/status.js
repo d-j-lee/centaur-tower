@@ -3,6 +3,7 @@
 //   your_turn — it finished a turn; review/respond  idle    — nothing is happening
 // `basis` says whether the state was observed (registry, hook, pending question) or inferred from the tail.
 import { AGENT_TOOLS, askKind } from './tools.js';
+import { headline } from './text.js';
 
 export const TIMING = { activeMs: 120_000, parkMs: 12 * 3_600_000, blockedMs: 6 * 3_600_000 };
 /**
@@ -91,22 +92,36 @@ export const tailOpenOf = (s) => {
 };
 
 /**
- * Whether the last turn has no closing text: nothing was said since it opened, since its last call or since the human's
- * words went into it, or what was said was to go on (stop tool_use). It is the story's rule for a turn's report
- * (src/core/story.js `final`), read from the newest event back, so that a row needs no story: a call that only keeps the
- * task list is passed over as there, though a text that had closed the turn (end_turn, an API error) before one is no
- * longer its end. Only a report the session was compacted after, which the story files before the compaction, is still
- * the turn's here.
+ * The text a finished session tells as its report — the last turn's, or an earlier one's that the human has not looked at
+ * and only turns nobody typed came after (a background task's notice, a schedule, a message from elsewhere, a directive a
+ * hook handed over): saying nothing, those hide no report. Null: none.
+ *
+ * What a turn's report is, is the story's rule (src/core/story.js `final`), read from the newest event back so that a row
+ * needs no story: the last thing said, unless a call came after it — a call that only keeps the task list is passed over
+ * as there, though a text that had closed the turn (end_turn, an API error) before one is no longer its end. Before a
+ * directive, which goes on with the same turn, it is only a text that had closed it. A compaction changes none of it:
+ * the story files a report before one ahead of it, here it is still the turn's. A prompt the human typed, or words of
+ * theirs mid-turn, ends the search: what came of those is what they ask about.
+ * @param {number} seenTs up to when the human has looked at the session
+ * @returns {object|null} the text's event (session.js `A`)
  */
-function leftNoText(s) {
-  let listed = false;
+export function reportTold(s, seenTs) {
+  let last = true;          // still in the last turn, after the last directive in it
+  let directed = false;     // a directive came next, not a turn
+  let after = null;         // what the turn did after the text now looked for: kept its task list, or worked (said more, a call)
   for (let i = s.events.length - 1; i >= 0; i -= 1) {
     const ev = s.events[i];
-    if (ev.k === 'A') return ev.stop === 'tool_use' || (listed && (ev.stop === 'end_turn' || ev.apiError === true));
-    if (ev.k === 'U' && ev.cls === 'plan') listed = true;
-    else if (ev.k === 'U' || ev.k === 'W' || ev.k === 'D' || (ev.k === 'P' && !ev.local)) return true;
+    const directive = ev.k === 'D' || (ev.k === 'P' && ev.woke === true && ev.queued === true);
+    if (directive || ev.k === 'W' || (ev.k === 'P' && ev.woke === true)) { last = false; directed = directive; after = null; }
+    else if (ev.k === 'P' && !ev.local) return null;
+    else if (ev.k === 'U') after = ev.cls === 'plan' ? after ?? 'listed' : 'worked';
+    else if (ev.k === 'A' && after !== 'worked') {
+      const closed = ev.stop === 'end_turn' || ev.apiError === true;
+      if (closed ? after === null : !directed && !(last && ev.stop === 'tool_use')) return last || ev.t > seenTs ? ev : null;
+      after = 'worked';
+    }
   }
-  return true;
+  return null;
 }
 
 /**
@@ -157,12 +172,13 @@ export function asRead(s, ctx) {
  *   autoContinue: whether Claude Code's settings let it wait for a usage limit and continue on its own — true, false, or
  *   null when not known (src/store/claudeSettings.js reads them; the caller passes what it read). An estimate: a
  *   --settings flag or server-managed settings are not seen.
- * @returns {{state:string, reason:string, basis:string, since:number|null, until?:number|null, delegating?:true, auto?:true, noReport?:true}}
+ * @returns {{state:string, reason:string, basis:string, since:number|null, until?:number|null, delegating?:true, auto?:true, noReport?:true, report?:string}}
  *   until: when a rate limit that stopped the turn lifts (reason rate_limited) · delegating: working, and every call the
  *   main transcript waits on is a subagent's — a directive goes in only after that call returns (web/js/delivery.js, D84) ·
  *   auto: stopped by a usage limit that Claude Code is expected to wait for and continue past on its own (D87) ·
- *   noReport: a finished turn (reason turn_done) that left no text at its end, with none still to come: the human's to
- *   look at, and no report
+ *   noReport: a finished turn (reason turn_done) that left no text at its end, with none still to come and no report
+ *   before it the human has yet to look at (reportTold): the human's to look at, and no report · report: the words of the
+ *   report they have yet to look at, only where the session said something since: elsewhere its last words are the report
  */
 export function inferStatus(s, ctx) {
   const now = ctx?.now;
@@ -231,7 +247,10 @@ export function inferStatus(s, ctx) {
     if (s.last.kind === 'interrupt') return interrupted();
     if (s.last.apiError) return out('your_turn', 'turn_failed', b);
     const restedAt = processGone ? Infinity : reg?.status === 'idle' ? reg.updatedAt ?? 0 : 0;
-    return leftNoText(s) && !textMayCome(s, restedAt) ? { ...out('your_turn', 'turn_done', b), noReport: true } : out('your_turn', 'turn_done', b);
+    const done = out('your_turn', 'turn_done', b);
+    const report = reportTold(s, ctx.seenTs ?? 0);
+    if (!report) return textMayCome(s, restedAt) ? done : { ...done, noReport: true };
+    return report.l === s.lastText?.line ? done : { ...done, report: headline(report.text, 120) };
   };
   // An MCP server's input dialog still open (Notification elicitation_dialog / elicitation_url_dialog, D86).
   const elicit = finite(ctx.hook?.elicitSince) ? ctx.hook.elicitSince : null;

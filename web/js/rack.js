@@ -146,7 +146,7 @@ export function stripNow(s, now) {
     if (s.status.reason === 'interrupted') return { tag: t('reason.interrupted'), text: s.activity.said || '', said: true };
     // It left no text: that is all the line says, as the terminals' (src/cli/lines.js), and no earlier words beside it.
     if (s.status.noReport === true) return { tag: t('w.noReport'), text: '' };
-    return { tag: t('reason.turn_done'), text: s.activity.said || '', said: true, report: true };
+    return { tag: t('reason.turn_done'), text: s.status.report ?? s.activity.said ?? '', said: true, report: true };
   }
   return { tag: t(`reason.${s.status.reason}`), text: s.activity.said || '', said: true };
 }

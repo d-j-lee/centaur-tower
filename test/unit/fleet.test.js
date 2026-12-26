@@ -63,6 +63,9 @@ test('a glance entry of a turn that left no text says none of the words said bef
   assert.equal(intent(true, { task: null, said: '원장을 정리했습니다.' }), null);
   assert.equal(intent(true, { task: '배포 스크립트 고치기', said: '원장을 정리했습니다.' }), '배포 스크립트 고치기');
   assert.equal(intent(false, { task: null, said: '원장을 정리했습니다.' }), '원장을 정리했습니다.');
+  // A report still unread, with words said since: the report is what it says.
+  const unread = row(false, { task: null, said: '결과를 봅니다.' });
+  assert.equal(glanceOf({ ...unread, status: { ...unread.status, report: '원장을 정리했습니다.' } }).intent, '원장을 정리했습니다.');
 });
 
 test('a glance entry carries the desk\'s counts and the approvals by rule, time and what allow does only; it clips titles at 80 and intentions at 120', async () => {
