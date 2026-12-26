@@ -38,6 +38,7 @@ const TOKENS = {
   'Atlassian': glue('ATA', 'TT3', 'xFfGF0', mixed(170), '=', upper(8)),
   'Figma': glue('fi', 'gd_', mixed(20), '-_', mixed(18)),
   'Sentry, an organization\'s': glue('sn', 'trys_', 'eyJpYXQiOjE3', mixed(90), '==_', mixed(43)),
+  'Sentry, with a sign early in it': glue('sn', 'trys_', 'eyJpYX+/QiOjE3', mixed(90)),
   'Sentry, a person\'s': glue('sn', 'tryu_', hex(64)),
   'Linear': glue('li', 'n_api_', mixed(40)),
   'Shopify': glue('sh', 'pat_', hex(32)),
@@ -132,6 +133,8 @@ test('named tokens: read after the other rules and the emails, so that what thos
   for (const [name, token] of Object.entries(TOKENS)) assert.equal(redact(`to a@b.example: ${token}`, { emails: true }), `to ‹email›: ${MASK}`, name);
   // The value of the name goes on after the token. The rule that finds it needs "Bearer" and the token as written, not a mask there.
   assert.equal(redact(`api_key=Bearer ${TOKENS.Groq}$hunter2hunter2`), `api_key=${MASK}`);
+  // A value that starts with a dash reads as another option. With the address in it masked it does not, and what follows the address goes as well.
+  assert.equal(redact('sqlcmd -S db -P -a@b.example$x9 -Q "SELECT 1"', { emails: true }), `sqlcmd -S db -P ${MASK} -Q "SELECT 1"`);
 });
 
 test('named tokens: a key of an object is masked as its value would be; none is shorter than the keys passed over unread', () => {

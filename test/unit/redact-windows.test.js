@@ -91,7 +91,7 @@ test('sqlcmd and osql: the value of -P, attached or not, among their own options
 test('cmdkey: the value of /pass:', () => {
   masksAt([
     'cmdkey /add:srv /user:bob /pass:▮', 'cmdkey.exe /generic:TERMSRV/srv /user:"corp\\bob" /pass:"▮"', 'cmdkey /add:srv /user:bob "/pass:▮"', 'CMDKEY /generic:"my app" /user:bob /PASS:▮ && dir', 'cmdkey /add:srv ^\r\n /user:bob ^\r\n /pass:▮',
-    '{"command":"cmdkey /add:srv /user:bob /pass:\\"▮\\""}',
+    '{"command":"cmdkey /add:srv /user:bob /pass:\\"▮\\""}', 'cmdkey /generic:srv /v /smartcard /user:bob /pass:▮',
   ]);
   assert.equal(redact('cmdkey /add:srv /user:bob /pass:"two words 1"'), `cmdkey /add:srv /user:bob /pass:"${MASK}"`);
   assert.equal(redact('cmdkey /add:srv /user:bob "/pass:two words 1"'), `cmdkey /add:srv /user:bob "/pass:${MASK}"`);
@@ -100,7 +100,7 @@ test('cmdkey: the value of /pass:', () => {
 
 test('net user NAME value: the password of an account that is made or changed, and nothing where none is given', () => {
   masksAt([
-    'net user bob ▮ /add', 'net user bob ▮', 'net.exe user "Bob Lee" "▮" /add /fullname:"Bob Lee"', 'NET USER bob ▮ /ADD /DOMAIN', 'net user /add bob ▮', 'net user /domain bob ▮ /times:M-F,8am-5pm', 'net user bob ▮ /add && net localgroup administrators bob /add',
+    'net user bob ▮ /add', 'net user bob ▮', 'net.exe user "Bob Lee" "▮" /add /fullname:"Bob Lee"', 'NET USER bob ▮ /ADD /DOMAIN', 'net user /add bob ▮', 'net user /domain bob ▮ /times:M-F,8am-5pm', 'net user /add /domain /active:yes bob ▮', 'net ^\r\n user bob ▮ /add', 'net user bob ▮ /add && net localgroup administrators bob /add',
     'net user bob ▮ > nul', '"C:\\Windows\\System32\\net.exe" user bob ▮ /add', 'Run `net user bob ▮ /add` as an administrator.', 'net user bob ▮ 로 바꾼다', '{"command":"net user bob \\"▮\\" /add"}', 'cmd /c "net user bob ▮ /add"',
   ]);
   masksAt(['net user bob ▮ /add', 'net user bob "▮" /add', 'net user bob ▮ /add /active:yes'], ['hunter', '1234', 'Ab1!', 'a']);
@@ -141,6 +141,7 @@ test('az login: the value of -p and --password among its options', () => {
   masksAt([
     'az login --service-principal -u app -p ▮', 'az login --service-principal -u app -p ▮ --tenant contoso.onmicrosoft.com', 'az login -u app -p "▮"', "az.cmd login -u app -p '▮' -o none", 'az login --service-principal \\\n  -u app \\\n  -p ▮ \\\n  --tenant t',
     'az login --service-principal --username app --password ▮ --tenant t', 'az login --service-principal -u app --password=▮', 'az login `\r\n  -u app `\r\n  -p ▮', '{"command":"az login -u app -p \\"▮\\""}', 'az login -u app -p ▮ && az account show',
+    'az login --only-show-errors --allow-no-subscriptions --service-principal -u app --tenant t -p ▮ -o none', 'az ^\r\n  login -u app -p ▮', 'az `\r\n  login -u app -p ▮',
   ]);
   masksAt(['az login -u app --password ▮', 'az login -u app --password "▮"', 'az login -u app --password=▮', 'az login -u app -p ▮'], ['abc', 'x1']);
   keeps([
