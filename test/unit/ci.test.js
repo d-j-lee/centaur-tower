@@ -651,10 +651,9 @@ test('on Windows the e2e job samples the socket table around the e2e step, and n
 // report 6 s in the first: it is given a minute and a half. ci quality has no step with a limit and no checkout or
 // setup-node: setting up the job and one bash step that compares a few words. It took 4 to 7 s in its first two runs on
 // pull requests (51565604714, 51604138547): it is given a minute as the check and render jobs are for their checkout and
-// setup-node. The release ledger's checkout
-// fetches the whole history and the tags (fetch-depth 0, about 50 MiB of packs), and it has setup-node and no report: a
-// minute and a half, until a run on main says how long it takes.
-const UNLIMITED = { check: 1, render: 1, e2e: 4.5, install: 1.5, quality: 1, ledger: 1.5 };
+// setup-node. The release ledger's checkout fetches the whole history and the tags (fetch-depth 0), and it has setup-node
+// and no report: in its first run on main (51798559177) those two took 16 s and the whole job 22 s. A minute too.
+const UNLIMITED = { check: 1, render: 1, e2e: 4.5, install: 1.5, quality: 1, ledger: 1 };
 test('in every job, the steps\' own limits, used up one after another, and the steps without one, as long as they have taken, end before the job\'s own limit', () => {
   const limits = jobLimits(YML);
   assert.deepEqual(Object.keys(UNLIMITED), Object.keys(JOBS), 'a time for the steps without a limit, in every job');

@@ -151,8 +151,8 @@ test('env: ANTHROPIC_CUSTOM_HEADERS is a credential variable — it can carry a 
 });
 
 // Names Claude Code 2.1.358 knows and few people set by hand (GROUND-TRUTH §8 gives each one's grade): a provider's
-// switch, a provider's or the API's own credential, where the profiles are, a socket for the requests. Each is found by its name, dropped from a made
-// session and refused by the allow list unless the account declared it.
+// switch, a provider's or the API's own credential, where the profiles are, a socket for the requests. Each is found by
+// its name, dropped from a made session and refused by the allow list unless the account declared it.
 const MORE_CREDENTIALS = ['CLAUDE_CODE_USE_GATEWAY_AUTH', 'AWS_BEARER_TOKEN_BEDROCK', 'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_AUTH_TOKEN', 'ANTHROPIC_AWS_API_KEY', 'ANTHROPIC_IDENTITY_TOKEN', 'ANTHROPIC_IDENTITY_TOKEN_FILE', 'ANTHROPIC_CONFIG_DIR', 'ANTHROPIC_UNIX_SOCKET', 'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', 'CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR'];
 
 for (const name of MORE_CREDENTIALS) {
