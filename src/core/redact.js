@@ -711,7 +711,7 @@ const WINDOWS = [
   // sqlcmd and osql -P: their -p is another option. An option takes one word, -v also NAME=value after NAME=value.
   ['sqlcmd|osql', new RegExp(`(?<![\\w-])(?:[Ss][Qq][Ll][Cc][Mm][Dd]|[Oo][Ss][Qq][Ll])(?:\\.[Ee][Xx][Ee])?\\\\*["']?(?:${NEXT}(?:[/-]${ARG}(?:${NEXT}(?![/-]|\\w+=)${ARG})?|\\w+=${ARG})){0,24}?${NEXT}(?:-P${NO_CLOSING_QUOTE}(?:${NEXT})?|/P${NEXT})`, 'y'), (text, from) => givenPassword(text, from)],
   // cmdkey /pass:value, and the whole of it in quotes: "/pass:value"
-  ['cmdkey', new RegExp(`(?<![\\w-])cmdkey${EXE}(?:${NEXT}${ARG}){0,8}?${NEXT}(\\\\*["'])?/pass:${NO_CLOSING_QUOTE}`, 'iy'), (text, from, m) => {
+  ['cmdkey', new RegExp(`(?<![\\w-])cmdkey${EXE}(?:${NEXT}${ARG}){0,8}?${NEXT}(?:(\\\\*["'])/pass:|/pass:${NO_CLOSING_QUOTE})`, 'iy'), (text, from, m) => {
     if (!m[1]) return givenPassword(text, from);
     const to = stringEnd(text, from, m[1]);
     return to === from || (to !== REST && isPlaceholder(text.slice(from, to))) ? null : [from, to];

@@ -213,6 +213,7 @@ test('Windows commands: a quote glued to the flag that closes a mention of the c
   }
   // One that opens a value is followed by its first character; after a blank it opens one whatever comes next.
   masksAt(['sqlcmd -S db -P"▮"', "sqlcmd -S db -P'▮' -Q x", 'osql -P"▮"', 'az login -u app -p"▮" -o none', "az login -u app -p'▮'", 'az login -u app --password="▮"', 'cmdkey /add:srv /pass:"▮"', "cmdkey /pass:'▮' /add:srv", '{"command":"sqlcmd -S db -P\\"▮\\""}'], [...SECRETS, '.x9~Secret', '!x9Secret', '?x9 Secret']);
+  assert.equal(redact('cmdkey /add:srv "/pass:\', x9Secret" /user:bob'), `cmdkey /add:srv "/pass:${MASK}" /user:bob`, 'nor is a quote inside the quotes of the whole argument one that closes');
   masksAt(['sqlcmd -S db -P "▮"', "osql -P '▮'", 'az login -u app -p "▮" -o none', 'az login -u app --password "▮"'], [';x9Secret', ', x9Secret', ')x9Secret', '&x9Secret', ' x9Secret', ': x9Secret']);
 });
 
