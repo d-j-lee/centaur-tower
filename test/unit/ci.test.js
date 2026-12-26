@@ -314,16 +314,42 @@ test('a comment after a job\'s name, or at the left margin under it, hides no jo
   for (const read of [jobsOf, jobKeys, jobLimits]) assert.deepEqual(Object.keys(read(more)), [...Object.keys(JOBS), 'lint'], read.name);
 });
 
+/** The reporting jobs whose last step is not the one that posts the report. */
+const notReportLast = (jobs) => REPORTING.filter((job) => !runOf(jobs[job].at(-1))?.includes('gh pr comment'));
 test('every job of the workflow but ci quality and the push-only ones has a report step that posts its failure on the pull request, as its last step', () => {
   const names = Object.keys(JOBS);
   assert.deepEqual(names, ['check', 'render', 'e2e', 'install', 'quality', 'ledger'], `ci.yml's jobs are ${names.join(', ')}: name a new one here. One that runs on a pull request goes in ci quality's needs (left out, its failure blocks nothing) and gets a time limit and a last step that posts its failure; one that runs on a push to main alone goes in PUSH_ONLY`);
   assert.deepEqual(Object.keys(REPORTS), ['check', 'render', 'e2e', 'install']);
   for (const [job, script] of Object.entries(REPORTS)) assert.ok(script, `${job}: no step runs gh pr comment`);
-  const early = REPORTING.filter((job) => !runOf(JOBS[job].at(-1))?.includes('gh pr comment'));
+  const early = notReportLast(JOBS);
   assert.deepEqual(early, [], `${early.join(', ')}: move the step that posts the failure to the end of the job. Its if: is failure(), which is false until a step above it has failed, so a failure below it is never posted`);
+  // The rule on the same steps with each job's last one first: the report is there, and not last.
+  assert.deepEqual(notReportLast(Object.fromEntries(REPORTING.map((job) => [job, [JOBS[job].at(-1), ...JOBS[job].slice(0, -1)]]))), REPORTING);
   // ci quality fails only when a job it waits for did not succeed, and that job's report is already on the pull request.
   assert.deepEqual((JOBS[GATHER] ?? []).map(runOf).filter((r) => r?.includes('gh pr comment')), [], 'ci quality posts no report');
   for (const job of PUSH_ONLY) assert.ok(!JOBS[job].some((s) => /gh pr comment/.test(s.join('\n'))), `${job}: runs on a push to main, where there is no pull request to post on`);
+});
+
+/**
+ * The steps that run something before the job's setup-node step has, by name or by what they run; every one when the job
+ * has no such step. They run on whatever Node the runner has.
+ */
+const beforeNode = (steps) => {
+  const at = steps.findIndex((s) => /^actions\/setup-node@/.test(field(s, 'uses') ?? ''));
+  return steps.slice(0, at < 0 ? steps.length : at).filter((s) => field(s, 'run') !== null).map((s) => field(s, 'name') ?? field(s, 'run'));
+};
+// The install and ledger jobs have the order of all their steps in tests of their own, below.
+test('the check, render and e2e jobs run nothing before their setup-node step: a suite above it would test the runner\'s own Node, the same one in both runs of a matrix', () => {
+  for (const job of ['check', 'render', 'e2e']) {
+    const steps = JOBS[job];
+    assert.deepEqual(beforeNode(steps), [], `${job}: move the setup-node step above these, which run on whatever Node the runner has`);
+    // The rule on the steps in another order, and without that step: every step that runs something is found.
+    const setup = steps.find((s) => /setup-node/.test(s[0]));
+    const others = steps.filter((s) => s !== setup);
+    const running = others.filter((s) => s.some((l) => /^run: /.test(l)));
+    assert.ok(running.length >= 2, `${job}: its suite and its report`);
+    for (const order of [[...others, setup], others]) assert.equal(beforeNode(order).length, running.length, job);
+  }
 });
 
 // On a pull request, a newer push makes the older run useless, so it is cancelled. The group is the pull request's, so
