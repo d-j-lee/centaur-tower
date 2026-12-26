@@ -834,11 +834,12 @@ function standIns(parts) {
  * A step of the masking. `read`: the edits it makes to the text as the steps before it left it. `every`: what
  * each of its rules finds in the text as written ([from, to), and true for an email). `hint`: matches every text the
  * step finds something in. It is asked once, of the text as written: a stand-in begins and ends with a character no hint
- * matches (‹ ›), so masking makes no text a hint matches out of one it does not.
- * @typedef {{read:(text:string)=>Array<[number, number, string]>, every:(text:string)=>Array<[number, number, boolean?]>, hint?:RegExp}} Step
+ * matches (‹ ›), so masking makes no text a hint matches out of one it does not. `single`: one rule, which finds the same
+ * in the same text either way.
+ * @typedef {{read:(text:string)=>Array<[number, number, string]>, every:(text:string)=>Array<[number, number, boolean?]>, hint?:RegExp, single?:boolean}} Step
  */
 /** @param {(text:string)=>Array<[number, number]>} rule @returns {Step} */
-const step = (rule) => ({ read: (text) => rule(text).map(([from, to]) => [from, to, MASK]), every: rule });
+const step = (rule) => ({ read: (text) => rule(text).map(([from, to]) => [from, to, MASK]), every: rule, single: true });
 
 /**
  * The flags, line by line. Read one after another, each flag rule reads the line as the ones before it left it;
@@ -968,10 +969,11 @@ function maskedBy(text, all) {
   let parts = null;
   let out = text;
   let first = -1;           // the first step that masked anything: it and those before it read the text as written
+  let seen = null;          // what it found there, unless it reads on in what it leaves (the flags)
   for (let k = 0; k < steps.length; k += 1) {
     const edits = steps[k].read(out);
     if (!edits.length) continue;
-    if (first === -1) first = k;
+    if (first === -1) { first = k; if (steps[k].single) seen = edits; }
     parts = splice(parts ?? [{ s: text, o: 0, e: text.length, cut: false }], edits);
     out = spell(parts);
   }
@@ -979,10 +981,10 @@ function maskedBy(text, all) {
   // Where no rule finds anything, the text is as written, as before: a value is changed by masking exactly when it
   // was, and sealed() asks no more than that.
   if (first === -1 && !found.length) return text;
-  // The steps before `first` found nothing in the text as written. `first` is read again: the flags read a line
-  // one rule after another. Where the text as written adds nothing, the reading one after another is shown as it is.
+  // The steps before `first` found nothing in the text as written. `first` is read again unless it is one rule: the flags read
+  // a line one rule after another. Where the text as written adds nothing, the reading one after another is shown as it is.
   const masked = (parts ?? []).filter((p) => p.cut && p.e > p.o).map((p) => [p.o, p.e, p.email]);
-  if (first !== -1) for (let k = first; k < steps.length; k += 1) for (const span of steps[k].every(text)) if (span[1] > span[0]) found.push(span);
+  if (first !== -1) for (let k = first; k < steps.length; k += 1) for (const span of (k === first && seen) || steps[k].every(text)) if (span[1] > span[0]) found.push(span);
   const before = merged(masked);
   const after = merged([...masked, ...found]);
   if (covered(after) === covered(before)) return out;
