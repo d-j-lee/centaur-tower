@@ -238,7 +238,7 @@ test('Windows commands: a quoted value goes whole however long it is; past the l
 
 const STARTS = [
   'setx DB_PASSWORD ', 'setx /m ', '[Environment]::SetEnvironmentVariable("DB_PASSWORD","', 'SetEnvironmentVariable(', 'ConvertTo-SecureString "', 'ConvertTo-SecureString -AsPlainText ', 'ConvertTo-SecureString -String ', 'sqlcmd -S db -P ', 'osql -P', 'sqlcmd -v a=1 ',
-  'cmdkey /add:x /pass:', 'cmdkey "/pass:', 'cmdkey \\"/pass:', 'net user ', 'net user bob ', 'net user /add ', 'psexec -u bob -p ', 'psexec \\\\srv -i ', 'az login -p ', 'az login --password ', 'az login -u ',
+  'cmdkey /add:x /pass:', 'cmdkey "/pass:', 'cmdkey \\"/pass:', 'net user ', 'net user bob ', 'net user /add ', 'net user bob /add ', 'psexec -u bob -p ', 'psexec \\\\srv -i ', 'psexec "\\\\srv" ', 'az login -p ', 'az login --password ', 'az login --password=', 'az login -u ', 'ConvertTo-SecureString -AsPlainText:$true ',
 ];
 test('Windows commands: any text is read without a throw — lone surrogates, NUL, line ends, quotes, pieces of commands in any order', () => {
   const pieces = [...STARTS, ...STARTS.map((s) => s.trimEnd()), 'S3cr3t!x9', ' -AsPlainText', ' /add', ' -Q "', '\ud800', '\udc00', '\0', '\n', '\r\n', ' ', '\t', '"', "'", '`', '\\', '^', '^\n', '`\r\n', '\\\n', '&', '|', '>', '<', '$', '%PW%', '*', '‹redacted›', '가', '😀', 'password=', 'a@b.example'];
@@ -269,6 +269,7 @@ test('Windows commands: hostile input stays linear — commands again and again,
     shapes[`${start}…with brackets`] = (n) => start + ')'.repeat(n);
     shapes[`${start}…and a word of apostrophes`] = (n) => start + rep("a'b').", n);
     shapes[`${start}…and an apostrophe before brackets`] = (n) => `${start}a'${')'.repeat(n)}`;
+    for (const run of ['.', '."', '\\', ' \\\\', "'"]) shapes[`${start}…and a glued quote, then ${run} on and on`] = (n) => `${start.trimEnd()}"${rep(run, n)}`;
     // Every quote that opens a value is followed by quotes that do not close it: escaped, doubled, or after a backtick.
     for (const quotes of ['\\"""', "\\'''", '"""', "'''", '\\"\\"\\"', '"`"`"', '\\"`\\"`\\"', '"\\"""`"', '`""']) shapes[`${start}${quotes} again and again`] = (n) => rep(`${start}${quotes}`, n);
     shapes[`${start}…and a quote with one more backslash each time`] = (n) => { let text = ''; for (let k = 0; text.length < n; k += 1) text += `${start}${'\\'.repeat(k)}"a `; return text.slice(0, n); };
@@ -278,7 +279,7 @@ test('Windows commands: hostile input stays linear — commands again and again,
     assert.ok(g.ok, `${name}: ${g.detail}`);
   }
   // Many options to a command cost no more for their length than few: each can be read in one way only.
-  for (const [command, option] of [['sqlcmd', ' -v a=1'], ['sqlcmd', ' -v a=1 b=2'], ['psexec', ' -i 2 -u b'], ['psexec', ' \\\\srv @f'], ['az login', ' -u -o b'], ['cmdkey', ' /add:x'], ['net user', ' /a']]) {
+  for (const [command, option] of [['sqlcmd', ' -v a=1'], ['sqlcmd', ' -v a=1 b=2'], ['psexec', ' -i 2 -u b'], ['psexec', ' \\\\srv @f'], ['az login', ' -u -o b'], ['cmdkey', ' /add:x'], ['net user', ' /a'], ['net user bob', ' /a:"b c"'], ['net user bob', ' /a:b'], ['psexec', ' "\\\\s" "@f"']]) {
     const g = growth(rep(`${command}${option.repeat(24)} ;\n`, 60_000), rep(`${command}${option.repeat(2)} ;\n`, 15_000), (text) => { redact(text); });
     assert.ok(g.ok, `${command}${option}…: ${g.detail}`);
   }
