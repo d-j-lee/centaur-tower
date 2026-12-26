@@ -43,6 +43,10 @@ test('escapes: a token or a command right after an escaped line break, tab, or a
   for (const before of ['\\n', '\\r\\n', '\\n\\t', '\\t', '\\b', '\\f', '\\r']) maskedAfter(before);
   for (const before of ['\\\\n', '\\\\r\\\\n\\\\t', '\\\\\\\\n']) maskedAfter(before);       // JSON inside JSON, once and twice more
   for (const before of ['\\u000a', '\\u000A', '\\u0009', '\\\\u000a', '\\u0020', '\\x0a', '\\\\x0A']) maskedAfter(before);
+  for (const before of ['\\u0026\\u0026', '\\\\u0026\\\\u0026']) maskedAfter(before);       // && as Go's JSON writes it
+  // They are no blanks: what a flag has after it here is the end of a tag, not a value.
+  const html = '\\u003ccode\\u003e--token\\u003c/code\\u003e takes one';
+  assert.equal(redact(html), html);
 });
 
 test('escapes: a token or a command right after a colour code of a terminal is masked as at the start of a word', () => {
@@ -85,6 +89,16 @@ test('escapes: a flag that starts a continued line of a command is read there to
     'mysql -u root \\\n\t-p▮ shop', 'curl h.local/x \\\n\t-u me:▮ -s', 'http h.local/x \\\n\t-a me:▮ -v', 'curl https://h.example/x \\\n--user me:▮ -s', 'deploy \\\n\t--token ▮ --force', 'deploy \\\n--api-key ▮ --force', 'vault login \\\n-token ▮ -no-print',
     'sshpass \\\n  -p ▮ ssh h', 'docker login -u me \\\r\n  -p ▮ r.example', 'aws configure set \\\n  aws_secret_access_key ▮ --profile x', 'sqlcmd -S db \\\n  -U sa \\\n  -P ▮ -Q x', 'sqlcmd -S db ^\r\n  -P ▮ -Q x', 'sqlcmd -S db `\n  -P ▮ -Q x',
   ]) {
+    let text = command;
+    for (let depth = 0; depth < 3; depth += 1) {
+      assert.equal(redact(text.replace('▮', S)), text.replace('▮', MASK), text);
+      text = JSON.stringify([text]);
+    }
+  }
+});
+
+test('escapes: the words of a command may stand apart by an escaped tab', () => {
+  for (const command of ['net\tuser\tbob\t▮\t/add', 'az\tlogin\t-u\tapp\t-p\t▮\t--tenant t', 'docker\tlogin -u me -p ▮ r.example', 'sqlcmd\t-S\tdb\t-P\t▮\t-Q x', 'mysql\t-u root\t-p▮\tshop']) {
     let text = command;
     for (let depth = 0; depth < 3; depth += 1) {
       assert.equal(redact(text.replace('▮', S)), text.replace('▮', MASK), text);

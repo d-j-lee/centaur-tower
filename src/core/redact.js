@@ -912,7 +912,7 @@ const STEPS_WITH_EMAILS = [...FIRST, EMAILS, ...LAST];
 // written as the blanks or the line break it stands for, as long as it was: what is found there stands at the same place
 // of the text as written, and is masked as well. That reading only adds to the others: in a path (C:\new\…) it takes a few
 // letters for escapes, which may mask more and never less.
-const COLOUR = String.raw`(?:\x1b|(?<!\\)\\+(?:u001[Bb]|x1[Bb]|e|0?33))\[[\d;:?]{0,64}[A-Za-z]`;
+const COLOUR = String.raw`(?:\x1b|(?<!\\)\\+(?:u001[Bb]|x1[Bb]|e|0?33))\[[\d;:?]*[A-Za-z]`;
 const CODE = new RegExp(String.raw`${COLOUR}|(?<!\\)\\+(?:(?:r\\+)?n|[bfrt]|u([\dA-Fa-f]{4})|x([\dA-Fa-f]{2}))`, 'g');
 /** @param {string} code an escape or a colour code @returns {string} what it stands for, as long as the code */
 function spelled(code, wide, narrow, at, text) {
@@ -925,8 +925,7 @@ function spelled(code, wide, narrow, at, text) {
     if (/[\^`]/.test(text[at - 1] ?? '')) return '\n'.padEnd(code.length);
   }
   if (/\s/.test(char)) return char.padStart(code.length);
-  // Any other character keeps its code but for the end, or blanks would part the words around it.
-  return /[A-Za-z0-9]/.test(char) ? code : code.slice(0, -1) + char;
+  return code.slice(0, -1) + char;      // any other character: blanks before it would part the words around it
 }
 
 /** What the steps find in a text read that way. @param {(text:string)=>Step[]} reading the steps a text is read by */
