@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyzeCommand, splitCommand, splitReadings, assignments, launchers, splitOut, lineOf, cutShort } from '../../src/core/shell.js';
 import { gateCheck, isGatedTool } from '../../src/core/gate.js';
+import { setLang, t } from '../../web/js/i18n.js';
 import { growth } from '../helpers.js';
 
 const cat = (cmd) => analyzeCommand(cmd, '/work/app').category;
@@ -1746,6 +1747,8 @@ test('gate: the PowerShell cmdlets that wipe a disk, a volume, an Azure resource
   assert.deepEqual(shown('cd x; Remove-AzResourceGroup -Name rg1 -Force'), ['Remove-AzResourceGroup -Name rg1 -Force', 'Deletes live infrastructure.']);
   assert.deepEqual(shown('cd x; Remove-S3Bucket -BucketName b -Force'), ['Remove-S3Bucket -BucketName b -Force', 'Deletes files in a way that cannot be undone.']);
   assert.deepEqual(shown('cd x; Invoke-Sqlcmd -Query "DROP TABLE users"'), ['Invoke-Sqlcmd -Query "DROP TABLE users"', 'Deletes data.']);
+  // … while the approval card has one sentence for the rule id, so it is true of a disk as well as of files
+  for (const [lang, files, disk] of [['ko', /파일/, /디스크 · 볼륨/], ['en', /files/, /disk or volume/]]) { setLang(lang); assert.match(t('gate.why.recursive-delete'), files); assert.match(t('gate.why.recursive-delete'), disk); }
   // a long run of words before the one that decides: read in time linear in the length
   const shapes = (n) => ({ dry: `Clear-Disk ${'-Number 1 '.repeat(n / 10)}-WhatIf`, spaced: `Format-Volume ${'-X: y '.repeat(n / 6)}-WhatIf`, query: `Invoke-Sqlcmd -Query:"${'SELECT 1; '.repeat(n / 10)}"` });
   for (const [name, command] of Object.entries(shapes(200_000))) {
