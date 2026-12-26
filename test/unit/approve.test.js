@@ -135,14 +135,11 @@ test('the card says who asks, which rule, why, where and how long is left; the m
 });
 
 test('in a terminal of 80 columns the card\'s one row for the rule holds the whole reason, in both languages', () => {
-  // These two reasons are longer than such a row and are cut there; what the gate read stands whole in the command below it.
-  const longer = new Set(['terminal-input', 'mcp-destructive']);
   for (const lang of ['ko', 'en']) {
     setLang(lang);
     for (const rule of GATE_RULE_IDS) {
       const why = tOr(`gate.why.${rule}`, '');
       assert.ok(why, `${lang}: ${rule} has no reason of its own`);
-      if (longer.has(rule)) continue;
       const shown = renderApproval(card({ rule }), { offset: 0, now: T0 }, { cols: 80, rows: 20 }).rows.map(textOf).find((row) => row.includes(rule));
       assert.ok(shown.endsWith(why), `${lang}: ${shown}`);
     }

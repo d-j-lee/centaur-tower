@@ -48,7 +48,7 @@ export const ko = {
   'arm.was.withdrawn.headless': '세션이 기다리기를 멈췄습니다. 헤드리스라 Claude Code가 거부합니다.',
   // A request settled before this window's decision, by why (the 409 contract, K2; its session ended first: ENDED).
   'arm.settled': '더 기다리지 않음 · {why}',
-  'gate.why.terminal-input': '터미널에 키를 넣으면 사람 대신 권한 확인이나 승인에 답할 수 있습니다.',
+  'gate.why.terminal-input': '터미널에 키를 넣어 사람 대신 승인할 수 있습니다.',
 };
 export const en = {
   'key.focus.next': 'Next session', 'key.focus.prev': 'Previous session', 'key.focus.badge': 'Session by its number', 'key.focus.urgent': 'Most urgent session', 'key.filter': 'Filter',
@@ -95,5 +95,5 @@ export const en = {
   'arm.over.headless': 'Time is up — denied (headless)', 'arm.why.expired.headless': 'The wait is over — headless, so Claude Code denies it',
   'arm.was.withdrawn.headless': 'The session stopped waiting; headless, so Claude Code denies it.',
   'arm.settled': 'No longer waiting · {why}',
-  'gate.why.terminal-input': "Typing into a terminal can answer a permission prompt or an approval on the user's behalf.",
+  'gate.why.terminal-input': 'Typing into a terminal can approve things in your name.',
 };
