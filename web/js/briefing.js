@@ -18,9 +18,9 @@ function headline(sessions) {
   const count = (state) => sessions.filter((s) => s.status.state === state).length;
   const needs = count('needs_you');
   if (needs) return t('brief.h.needs', { n: needs });
-  // A turn that was cut, ended on an error or was stopped by a usage limit left no report.
+  // A turn that was cut, ended on an error or with no text, or was stopped by a usage limit left no report.
   const unread = sessions.filter((s) => s.unread);
-  if (unread.length) return t(unread.every((s) => s.status.reason === 'turn_done') ? 'brief.h.turn' : 'brief.h.look', { n: unread.length });
+  if (unread.length) return t(unread.every((s) => s.status.reason === 'turn_done' && s.status.noReport !== true) ? 'brief.h.turn' : 'brief.h.look', { n: unread.length });
   const working = count('working');
   if (working) return t('brief.h.work', { n: working });
   return t('brief.h.calm');
@@ -161,8 +161,9 @@ function Health({ health, sessions }) {
 
 /** One session of the queue: who, what it needs and for how long, and the way in. `member`: it stands under the folded row it is of. */
 function QueueItem({ s, a, now, member = false }) {
-  // What is to be looked at of a turn the human cut is the cut: no report arrived.
-  const tag = a.code === 'review' && s.status.reason === 'interrupted' ? t('reason.interrupted') : signalWords(a, now);
+  // What is to be looked at of a turn the human cut is the cut, and of one that ended with no text, its end: no report arrived.
+  const none = a.code !== 'review' ? null : s.status.reason === 'interrupted' ? 'reason.interrupted' : s.status.noReport === true ? 'w.noReport' : null;
+  const tag = none ? t(none) : signalWords(a, now);
   return html`<div class=${`queue-item st-${s.status.state} lv-${a.level}${member ? ' is-member' : ''}`}>
       <i></i>
       <div class="queue-body">

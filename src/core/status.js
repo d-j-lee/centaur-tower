@@ -3,6 +3,7 @@
 //   your_turn — it finished a turn; review/respond  idle    — nothing is happening
 // `basis` says whether the state was observed (registry, hook, pending question) or inferred from the tail.
 import { AGENT_TOOLS, askKind } from './tools.js';
+import { headline } from './text.js';
 
 export const TIMING = { activeMs: 120_000, parkMs: 12 * 3_600_000, blockedMs: 6 * 3_600_000 };
 /**
@@ -91,6 +92,70 @@ export const tailOpenOf = (s) => {
 };
 
 /**
+ * Whether the records leave the last turn unfinished: its tail is open, the human cut it, or its last message gives no
+ * stop reason (written while the model was still answering).
+ */
+export const unfinishedOf = (s) => tailOpenOf(s) || s.last?.stop === null;
+
+/**
+ * Whether this directive (session.js `D`) was handed over at a turn's end: a Stop hook sent the session on, so the turn had
+ * ended, and what it said last was its report. One handed over anywhere else joined a turn at work, and says no such thing.
+ */
+export const handedAtEnd = (ev) => ev.k === 'D' && ev.hook === 'Stop';
+
+/**
+ * The text a finished session tells as its report — the last turn's, or an earlier one's that the human has not looked at
+ * and only turns nobody typed came after (a background task's notice, a schedule, a message from elsewhere, a directive a
+ * hook handed over): saying nothing, those hide no report. Null: none.
+ *
+ * What a turn's report is, is the story's rule (src/core/story.js `final`), read from the newest event back so that a row
+ * needs no story: the last thing said, unless a call came after it, or it was said to go on (tool_use) and the last turn
+ * is unfinished. A call that only keeps the task list is passed over as there, though a text that had closed the turn
+ * (end_turn, an API error) before one is no longer its end. Before a directive that joined the turn at work (handedAtEnd
+ * says which did not), and before the human's cut, it is only a text that had closed it. The API error an earlier turn died
+ * on is no report: that turn left none, and the search goes on. A compaction changes none of it: the story files a report
+ * before one ahead of it, here it is still the turn's. A prompt the human typed, or words of theirs mid-turn, ends the
+ * search: what came of those is what they ask about.
+ * @param {number} seenTs up to when the human has looked at the session
+ * @returns {object|null} the text's event (session.js `A`)
+ */
+export function reportTold(s, seenTs) {
+  let last = true;          // still in the last turn, after the last directive in it
+  let sentOn = false;       // a directive joined the turn next, or the human's cut: only a text that had closed it was a report
+  let after = null;         // what the turn did after the text now looked for: kept its task list, or worked (said more, a call)
+  for (let i = s.events.length - 1; i >= 0; i -= 1) {
+    const ev = s.events[i];
+    const directive = ev.k === 'D' || (ev.k === 'P' && ev.woke === true && ev.queued === true);
+    if (directive || ev.k === 'W' || (ev.k === 'P' && ev.woke === true)) { last = false; sentOn = directive && !handedAtEnd(ev); after = null; }
+    else if (ev.k === 'I') sentOn = true;
+    else if (ev.k === 'P' && !ev.local) return null;
+    else if (ev.k === 'U') after = ev.cls === 'plan' ? after ?? 'listed' : 'worked';
+    else if (ev.k === 'A' && ev.apiError && !last) after = 'worked';
+    else if (ev.k === 'A' && after !== 'worked') {
+      const closed = ev.stop === 'end_turn' || ev.apiError === true;
+      if (closed ? after === null : !sentOn && !(last && ev.stop === 'tool_use' && unfinishedOf(s))) return last || ev.t > seenTs ? ev : null;
+      after = 'worked';
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether a turn read as finished may still get its closing text, by its records: the tail is open, the last message gives
+ * no stop reason (written while the model was still answering), or the human's words went in after it (a message typed
+ * mid-turn, a directive a hook handed over). Not once the session came to rest after the last of these: a registry can
+ * still say idle when the next prompt is already written. A thought whose message did finish is no sign of more: a
+ * message that held nothing else reads the same.
+ * @param {number} restedAt since when it is known to rest: Infinity with its process gone, 0 when nothing says so
+ */
+function textMayCome(s, restedAt) {
+  const newest = s.events.findLast((ev) => ev.l <= s.last.line || ev.k === 'D' || (ev.k === 'P' && ev.queued));
+  const words = newest && newest.l > s.last.line ? newest : null;
+  if (!words && !unfinishedOf(s)) return false;
+  return restedAt <= Math.max(s.last.ts, words?.t ?? 0);
+}
+
+/**
  * The session as inferStatus() reads it: with a cut only the Interrupt report says, as though Claude Code had recorded it
  * (cutRecorded); else `s` itself. The attention signals and what the human saw (Index#markSeen) read this too (G-N3), so
  * that there the report and the Esc record say the same. The story and the row's current tool still read the transcript.
@@ -123,10 +188,13 @@ export function asRead(s, ctx) {
  *   autoContinue: whether Claude Code's settings let it wait for a usage limit and continue on its own — true, false, or
  *   null when not known (src/store/claudeSettings.js reads them; the caller passes what it read). An estimate: a
  *   --settings flag or server-managed settings are not seen.
- * @returns {{state:string, reason:string, basis:string, since:number|null, until?:number|null, delegating?:true, auto?:true}}
+ * @returns {{state:string, reason:string, basis:string, since:number|null, until?:number|null, delegating?:true, auto?:true, noReport?:true, report?:string}}
  *   until: when a rate limit that stopped the turn lifts (reason rate_limited) · delegating: working, and every call the
  *   main transcript waits on is a subagent's — a directive goes in only after that call returns (web/js/delivery.js, D84) ·
- *   auto: stopped by a usage limit that Claude Code is expected to wait for and continue past on its own (D87)
+ *   auto: stopped by a usage limit that Claude Code is expected to wait for and continue past on its own (D87) ·
+ *   noReport: a finished turn (reason turn_done) that left no text at its end, with none still to come and no report
+ *   before it the human has yet to look at (reportTold): the human's to look at, and no report · report: the words of the
+ *   report they have yet to look at, only where the session said something since: elsewhere its last words are the report
  */
 export function inferStatus(s, ctx) {
   const now = ctx?.now;
@@ -193,7 +261,12 @@ export function inferStatus(s, ctx) {
       return out('your_turn', 'limit_lifted', b);
     }
     if (s.last.kind === 'interrupt') return interrupted();
-    return out('your_turn', s.last.apiError ? 'turn_failed' : 'turn_done', b);
+    if (s.last.apiError) return out('your_turn', 'turn_failed', b);
+    const restedAt = processGone ? Infinity : reg?.status === 'idle' ? reg.updatedAt ?? 0 : 0;
+    const done = out('your_turn', 'turn_done', b);
+    const report = reportTold(s, ctx.seenTs ?? 0);
+    if (!report) return textMayCome(s, restedAt) ? done : { ...done, noReport: true };
+    return report.l === s.lastText?.line ? done : { ...done, report: headline(report.text, 120) };
   };
   // An MCP server's input dialog still open (Notification elicitation_dialog / elicitation_url_dialog, D86).
   const elicit = finite(ctx.hook?.elicitSince) ? ctx.hook.elicitSince : null;

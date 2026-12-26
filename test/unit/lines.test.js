@@ -250,6 +250,17 @@ test('viewOf hands the feed the hook\'s last Answered line, as the index\'s deta
   assert.equal(viewOf({ id: 'x', status: { state: 'working' }, story: { turns: [] }, hook: { answered: [lastAnswered] } }).answered, null);
 });
 
+test('a turn\'s end line says a report only of a turn that left one, and once that it left none', () => {
+  const end = (over = {}) => ({ kind: 'end', sid: 'x', turn: 1, ts: T, state: 'done', report: null, failed: false, yourTurn: false, stats: {}, ms: null, evidence: null, at: 1, ...over });
+  const says = { ko: ['◆ 보고  고쳤습니다.', '◆ 보고 없이 끝났습니다', '◆ 중단됨  보고 없이 끝났습니다'], en: ['◆ Report  고쳤습니다.', '◆ Ended without a report', '◆ interrupted  Ended without a report'] };
+  for (const [lang, want] of Object.entries(says)) {
+    setLang(lang);
+    const said = [end({ report: '고쳤습니다.' }), end(), end({ state: 'interrupted' })].map((beat) => text(linesOf(beat)).split('\n')[0].replace(/^\S+ /, ''));
+    assert.deepEqual(said, want);
+  }
+  setLang('ko');
+});
+
 // The seam with the answer server (P7a, same wave), through the index's detail rather than a detail built by hand: the
 // hook writes an `Answered` line `unwatched` when nobody watched the tower, the desk keeps no record of it (design-answer
 // §3.5), and the watch says it went to the terminal only if the detail carries the line. Once the answer server is in

@@ -5,7 +5,7 @@ import { evidenceFor, namedRun } from './evidence.js';
 import { contextInfo, contextLevel } from './metrics.js';
 import { excerpt } from './text.js';
 import { askKind } from './tools.js';
-import { asRead } from './status.js';
+import { asRead, reportTold } from './status.js';
 
 const LOOP_LENGTH = 3;
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -92,7 +92,10 @@ export function attentionFor(given, status, ctx = {}) {
     // Nothing changed, yet the latest run of a kind of check failed: it is not a failure this session made,
     // and it is not news to file under an ordinary report either.
     else if (ev.state === 'na' && Object.values(ev.checks ?? {}).includes('fail')) add('check_failed', 2, { text: latestRun('fail') });
-    if ((ctx.seenTs ?? 0) < (s.lastTs ?? 0)) add('review', 1, { text: s.lastText ? excerpt(s.lastText.text, 140) : '' });
+    // A turn that ended with no text is to be looked at too: the last words are an earlier moment's, not its report.
+    // Where the session said something after a report still unread, the report is what there is to look at.
+    const said = status.report === undefined ? s.lastText : reportTold(s, ctx.seenTs ?? 0);
+    if ((ctx.seenTs ?? 0) < (s.lastTs ?? 0)) add('review', 1, { text: said && status.noReport !== true ? excerpt(said.text, 140) : '' });
     if (ev.state === 'none' || ev.state === 'stale') add('unverified', 0, { n: ev.editsAfter });
     else if (ev.state === 'unclear') add('unclear', 0, { text: latestRun('masked') });
   }

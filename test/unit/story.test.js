@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fake, load } from '../helpers.js';
+import { fake, load, endWithNoText } from '../helpers.js';
 import { buildStory, wakeKeyOf } from '../../src/core/story.js';
 import { wakeText, WAKE_HEADER, isWakeText } from '../../src/core/wake.js';
 import { createSession, ingestLine } from '../../src/core/session.js';
@@ -49,6 +49,19 @@ test('tools without any narration fall into one untitled phase', () => {
   const f = fake().prompt('go').tool('Read', { file_path: `${P}a.js` }, { text: 'x' }).tool('Bash', { command: 'ls' }, { text: 'x' }).end('끝');
   const [turn] = buildStory(load(f)).turns;
   assert.deepEqual(turn.phases.map((p) => [p.title, p.src, p.steps.length]), [[null, 'auto', 2]]);
+});
+
+test('words said beside a call that only keeps the task list are the last turn\'s report once it is over, as they are after the next prompt; not while it is open, nor where the human cut it', () => {
+  const said = '고쳤고 테스트도 통과합니다.';
+  const listed = () => fake().prompt('go').say(said).tool('TodoWrite', { todos: [{ content: 'a', status: 'completed' }] }, { text: 'ok' });
+  const lastOf = (f) => { const t = buildStory(load(f)).turns[0]; return [t.state, t.final?.text ?? null, t.phases.map((p) => [p.src, p.title])]; };
+  assert.deepEqual(lastOf(listed()), ['open', null, [['narration', said]]], 'the call\'s result not answered yet');
+  assert.deepEqual(lastOf(endWithNoText(listed())), ['done', said, []], 'the turn over');
+  assert.deepEqual(lastOf(endWithNoText(listed()).prompt('다음')), ['done', said, []], 'the next prompt in');
+  const read = () => fake().prompt('go').say(said).tool('Read', { file_path: `${P}a.js` }, { text: 'x' });
+  assert.equal(lastOf(endWithNoText(read()))[1], null, 'any other call: the words are its intention');
+  const cut = listed().raw({ type: 'user', message: { role: 'user', content: '[Request interrupted by user]' } });
+  assert.deepEqual(lastOf(cut), ['interrupted', null, [['narration', said]]], 'cut before the model went on: words said to go on');
 });
 
 test('the last turn is open while a tool is running and waiting when a question is pending', () => {
@@ -137,6 +150,16 @@ test('a directive delivered at a turn end opens a phase in the human\'s words in
   assert.deepEqual(turn.phases.map((p) => [p.src, p.title, p.note]), [['narration', '고칩니다.', null], ['report', 'ALPHA', null], ['directive', '반올림은 원 단위 버림으로 해', '반올림을 바꿉니다.']]);
   assert.deepEqual([turn.phases[2].text, turn.phases[2].directives, turn.phases[2].hook, turn.phases[2].steps.map((st) => st.cls)], ['반올림은 원 단위 버림으로 해\n세금은 따로', ['d1'], 'Stop', ['edit']]);
   assert.equal(turn.final.text, 'BRAVO');
+});
+
+test('a directive a Stop hook handed over files what the turn said last as its report, words beside a call that only keeps the task list too, for that turn had ended; one that joined a turn at work files none', () => {
+  const said = '고쳤고 테스트도 통과합니다.';
+  const listed = () => fake().prompt('go').say(said).tool('TodoWrite', { todos: [{ content: 'a', status: 'completed' }] }, { text: 'ok' });
+  const d = [{ id: 'd_1', text: '문서도 고쳐줘' }];
+  const phases = (f) => { const { turns } = buildStory(load(f)); return [turns.length, turns[0].final, turns[0].phases.map((p) => [p.src, p.title, p.text])]; };
+  const handed = ['directive', '문서도 고쳐줘', '문서도 고쳐줘'];
+  assert.deepEqual(phases(endWithNoText(endWithNoText(listed()).stopFeedback(d[0].id, d[0].text))), [1, null, [['report', said, said], handed]]);
+  assert.deepEqual(phases(endWithNoText(listed().directivesIn(d))), [1, null, [handed]]);
 });
 
 test('a continuation that hands over two directives opens a phase for each, in order; the answer belongs to the last', () => {

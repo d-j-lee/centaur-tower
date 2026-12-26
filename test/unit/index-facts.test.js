@@ -6,7 +6,7 @@ import { writeTree } from '../../src/demo/fabricate.js';
 import { State } from '../../src/store/state.js';
 import { Desk, WAKE_SETTLE_MS } from '../../src/store/desk.js';
 import { Index, SYNTHETIC_EVENTS } from '../../src/store/index.js';
-import { glanceEntries } from '../../src/core/fleet.js';
+import { glanceEntries } from '../../src/core/glance.js';
 import { viewOf } from '../../src/cli/lines.js';
 import { MASK, redactDeep } from '../../src/core/redact.js';
 import { placeFiles, touched } from '../../src/store/workspace.js';

@@ -11,7 +11,7 @@ import { tmpDir } from '../helpers.js';
 import { running, leftovers } from '../procs.js';
 import { locateClaude } from '../../src/assist/locate.js';
 import { assistArgv, runAssist, assistOnce, liveRuns, killAll, commandFor, previewOf } from '../../src/assist/run.js';
-import { CREDENTIAL_VARS } from '../../src/core/pilot/env.js';
+import { CREDENTIAL_VARS, allowListEnv, credentialNames, subtractEnv } from '../../src/core/pilot/env.js';
 import { DEFAULT_CONFIG } from '../../src/store/state.js';
 import { procStartOf, pidNamespace } from '../../src/store/index.js';
 
@@ -296,6 +296,13 @@ test('one run: the assisting session is told which state directory is in use (CE
 
 /** What a preview says of a run started with `env`. */
 const previewWith = (env, roots = []) => previewOf({ detail: { sessions: [], approvals: [] }, kind: 'fleet', now: 0, policy: policy(), env, roots });
+/** The variables it names: what may sign the run in, and what changes where its requests go; and those it names on another platform. */
+const named = (env) => { const p = previewWith(env); return [p.credentials, p.gateway]; };
+function namedOn(value, env) {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { ...platform, value });
+  try { return named(env); } finally { Object.defineProperty(process, 'platform', platform); }
+}
 
 test('a relative CLAUDE_CONFIG_DIR is the folder beside where this process runs: the preview names that one, and the run, which starts in a directory of its own, is given its whole path; an absolute one, an empty one and none are left as they are', async () => {
   const configDir = async (given) => {
@@ -317,9 +324,17 @@ test('a relative CLAUDE_CONFIG_DIR is the folder beside where this process runs:
   assert.equal(await configDir(undefined), null);
 });
 
-test('a preview names the variables of the run\'s environment that hold a login Claude Code takes before the folder\'s: their names and no value; and apart from them those that change where its requests go or what they carry. An empty one is not set', () => {
-  const gateway = ['ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS'];
-  for (const name of CREDENTIAL_VARS) {
+// A provider's own key, and the switches that choose that provider (GROUND-TRUTH §8).
+const PROVIDER_KEYS = {
+  AWS_BEARER_TOKEN_BEDROCK: ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_MANTLE'],
+  ANTHROPIC_FOUNDRY_API_KEY: ['CLAUDE_CODE_USE_FOUNDRY'], ANTHROPIC_FOUNDRY_AUTH_TOKEN: ['CLAUDE_CODE_USE_FOUNDRY'],
+  ANTHROPIC_AWS_API_KEY: ['CLAUDE_CODE_USE_ANTHROPIC_AWS'],
+};
+// A variable that signs nothing in alone, and the one it counts with (the same section).
+const PARTNERS = { ANTHROPIC_FEDERATION_RULE_ID: 'ANTHROPIC_ORGANIZATION_ID', CLAUDE_CODE_USE_GATEWAY: 'ANTHROPIC_BASE_URL' };
+test('a preview names the variables of the run\'s environment that may sign it in before the folder\'s login does: their names and no value; and apart from them those that change where its requests go or what they carry. An empty one is not set', () => {
+  const gateway = ['ANTHROPIC_BASE_URL', 'ANTHROPIC_UNIX_SOCKET', 'ANTHROPIC_CUSTOM_HEADERS'];
+  for (const name of CREDENTIAL_VARS.filter((n) => !Object.hasOwn(PROVIDER_KEYS, n) && !Object.hasOwn(PARTNERS, n))) {
     const p = previewWith({ CLAUDE_CONFIG_DIR: '/home/me/.claude-work', [name]: 'the-value-of-it' });
     assert.deepEqual([p.credentials, p.gateway], gateway.includes(name) ? [[], [name]] : [[name], []], name);
     assert.ok(!JSON.stringify(p).includes('the-value-of-it'), name);
@@ -328,6 +343,83 @@ test('a preview names the variables of the run\'s environment that hold a login 
   }
   assert.deepEqual(previewWith({ ANTHROPIC_API_KEY: 'a', PATH: '/bin', ANTHROPIC_AUTH_TOKEN: 'b' }).credentials, ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'], 'in the order Claude Code takes them');
   assert.deepEqual([previewWith({}).credentials, previewWith({}).gateway], [[], []]);
+});
+
+test('a preview names a provider\'s own key only where the run\'s environment chooses that provider: by the documentation, without its switch the key signs nothing in', () => {
+  const switches = CREDENTIAL_VARS.filter((name) => name.startsWith('CLAUDE_CODE_USE_') && !Object.hasOwn(PARTNERS, name));
+  for (const [key, own] of Object.entries(PROVIDER_KEYS)) {
+    const named = (env) => previewWith({ [key]: 'the-value-of-it', ...env }).credentials;
+    assert.deepEqual(named({}), [], `${key} alone`);
+    assert.deepEqual(named({ ANTHROPIC_API_KEY: 'a' }), ['ANTHROPIC_API_KEY'], `${key} beside another login`);
+    for (const on of switches) assert.deepEqual(named({ [on]: '1' }), own.includes(on) ? [on, key] : [on], `${key} with ${on}`);
+    assert.deepEqual(named({ [own[0]]: '' }), [], `${key}, its switch empty`);
+  }
+});
+
+test('a preview names the federation rule only beside the organization, and the gateway switch only beside the gateway\'s address: alone Claude Code does not use either', () => {
+  for (const [name, partner] of Object.entries(PARTNERS)) {
+    const named = (env) => previewWith({ [name]: 'the-value-of-it', ...env }).credentials;
+    assert.deepEqual(named({}), [], `${name} alone`);
+    assert.deepEqual(named({ [partner]: '' }), [], `${name}, ${partner} empty`);
+    assert.deepEqual(named({ [partner]: 'x' }), [name], `${name} with ${partner}`);
+    for (const other of Object.values(PARTNERS).filter((p) => p !== partner)) assert.deepEqual(named({ [other]: 'x' }), [], `${name} with ${other}`);
+  }
+  // On Windows a variable's name has no case, whichever way the shell spelled it; elsewhere it is another variable.
+  const mixed = { ANTHROPIC_FEDERATION_RULE_ID: 'x', Anthropic_Organization_Id: 'x' };
+  assert.deepEqual(['win32', 'linux'].map((platform) => namedOn(platform, mixed)[0]), [['ANTHROPIC_FEDERATION_RULE_ID'], []]);
+});
+
+// What says where a provider's requests go, its own address or the name its address is built from, and the switch that
+// chooses that provider (GROUND-TRUTH §8).
+const PROVIDER_ENDPOINTS = {
+  ANTHROPIC_BEDROCK_BASE_URL: 'CLAUDE_CODE_USE_BEDROCK', ANTHROPIC_BEDROCK_MANTLE_BASE_URL: 'CLAUDE_CODE_USE_MANTLE',
+  ANTHROPIC_VERTEX_BASE_URL: 'CLAUDE_CODE_USE_VERTEX',
+  ANTHROPIC_FOUNDRY_BASE_URL: 'CLAUDE_CODE_USE_FOUNDRY', ANTHROPIC_FOUNDRY_RESOURCE: 'CLAUDE_CODE_USE_FOUNDRY',
+  ANTHROPIC_AWS_BASE_URL: 'CLAUDE_CODE_USE_ANTHROPIC_AWS', ANTHROPIC_GOOGLE_CLOUD_BASE_URL: 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
+};
+test('a preview names a cloud provider\'s own address, or the resource its address is built from, among those that change where a run\'s requests go, only where the run\'s environment chooses that provider', () => {
+  for (const [address, own] of Object.entries(PROVIDER_ENDPOINTS)) {
+    const env = { [address]: 'https://the-value-of-it.example' };
+    assert.deepEqual(named(env), [[], []], `${address} alone`);
+    assert.deepEqual(named({ ...env, [own]: '1' }), [[own], [address]], `${address} with ${own}`);
+    assert.ok(!JSON.stringify(previewWith({ ...env, [own]: '1' })).includes('the-value-of-it'), `${address}: its name and no value`);
+    for (const other of Object.values(PROVIDER_ENDPOINTS).filter((s) => s !== own)) assert.deepEqual(named({ ...env, [other]: '1' }), [[other], []], `${address} with ${other}`);
+    assert.deepEqual([named({ ...env, [own]: '' }), named({ [address]: '', [own]: '1' })], [[[], []], [[own], []]], `${address}, one of the two empty`);
+  }
+  // Every one at once, after the gateway's, and as Windows spells them.
+  const all = { ...Object.fromEntries(Object.entries(PROVIDER_ENDPOINTS).flatMap(([address, own]) => [[address, 'x'], [own, '1']])), ANTHROPIC_BASE_URL: 'x' };
+  assert.deepEqual(named(all)[1], ['ANTHROPIC_BASE_URL', ...Object.keys(PROVIDER_ENDPOINTS)]);
+  // A project or a workspace is no part of the host, and a region only picks among the provider's own: none is named.
+  assert.deepEqual(named({ CLAUDE_CODE_USE_VERTEX: '1', CLAUDE_CODE_USE_ANTHROPIC_AWS: '1', ANTHROPIC_VERTEX_PROJECT_ID: 'x', ANTHROPIC_AWS_WORKSPACE_ID: 'x', CLOUD_ML_REGION: 'x', AWS_REGION: 'x' })[1], []);
+  const mixed = { Anthropic_Vertex_Base_Url: 'x', Claude_Code_Use_Vertex: '1' };
+  assert.deepEqual(['win32', 'linux'].map((platform) => namedOn(platform, mixed)), [[['CLAUDE_CODE_USE_VERTEX'], ['ANTHROPIC_VERTEX_BASE_URL']], [[], []]]);
+});
+
+// The off values, in any letter case, are Claude Code's (GROUND-TRUTH §8). That blanks around one change nothing is not
+// documented: it is read so here.
+test('a provider switched off by its value is not named, nor its key or its address; whatever sets a variable for a program still sees it by its name', () => {
+  const switches = CREDENTIAL_VARS.filter((name) => name.startsWith('CLAUDE_CODE_USE_'));
+  const beside = (own) => Object.fromEntries([...Object.keys(PROVIDER_KEYS).filter((key) => PROVIDER_KEYS[key].includes(own)), ...Object.keys(PROVIDER_ENDPOINTS).filter((a) => PROVIDER_ENDPOINTS[a] === own)].map((name) => [name, 'x']));
+  const partner = { ANTHROPIC_BASE_URL: 'x' };        // the gateway switch counts beside it alone
+  for (const own of switches) {
+    const env = { ...beside(own), ...partner };
+    for (const off of ['0', 'false', 'no', 'off', 'FALSE', 'Off', 'nO', ' 0 ', '\tfalse', 'off ']) {
+      assert.deepEqual(named({ ...env, [own]: off }), [[], ['ANTHROPIC_BASE_URL']], `${own}=${JSON.stringify(off)}`);
+    }
+    for (const on of ['1', 'true', 'yes', 'on', '00', 'none', 'false?']) assert.ok(named({ ...env, [own]: on })[0].includes(own), `${own}=${on}`);
+  }
+  // Another switch of the same key still counts, and only a switch is read by its value: a key may be any text.
+  assert.deepEqual(named({ AWS_BEARER_TOKEN_BEDROCK: 'x', ANTHROPIC_BEDROCK_BASE_URL: 'x', CLAUDE_CODE_USE_BEDROCK: '0', CLAUDE_CODE_USE_MANTLE: '1' }), [['CLAUDE_CODE_USE_MANTLE', 'AWS_BEARER_TOKEN_BEDROCK'], []]);
+  assert.deepEqual(named({ ANTHROPIC_API_KEY: '0', ANTHROPIC_BASE_URL: 'no' }), [['ANTHROPIC_API_KEY'], ['ANTHROPIC_BASE_URL']]);
+  const mixed = { claude_code_use_foundry: 'False', ANTHROPIC_FOUNDRY_API_KEY: 'x', ANTHROPIC_FOUNDRY_BASE_URL: 'x' };
+  assert.deepEqual(namedOn('win32', mixed), [[], []]);
+  // What a run is given and what is kept from one go by the name, whatever the value (GROUND-TRUTH §8).
+  const contract = { platform: 'linux', configDir: '/home/me/.claude-work', centaurHome: '/home/me/.centaur' };
+  for (const own of switches) {
+    assert.deepEqual(credentialNames({ [own]: '0' }, contract), [own]);
+    assert.deepEqual(allowListEnv({ [own]: '0' }, contract), { refused: 'pilot_env_credential', names: [own] });
+    assert.ok(!Object.hasOwn(subtractEnv({ [own]: '0' }, contract), own), own);
+  }
 });
 
 test('one run: its owner\'s pid file lies beside its directory, never in it, and the record is kept once', async () => {

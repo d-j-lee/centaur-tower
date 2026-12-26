@@ -168,7 +168,7 @@ function consoleKeys(input, { page, terminal, say, hint, clock, foreground }) {
  * kit's data and rules (web/cast: cast.json, cast.js classify) and the page's faceMaker (web/js/faces.js, D46) — so that
  * `centaur statusline --face` shows the character the page shows for the same session. A glance entry could not say it:
  * it has no north star, no shape of the work and keeps no short title, and the page reads the kind from all of them. Only
- * the kind and the character go into the glance (src/core/fleet.js glanceOf), never the words they were read from. Like
+ * the kind and the character go into the glance (src/core/glance.js glanceOf), never the words they were read from. Like
  * the page, it keeps a kind read before through a moment with nothing to read, while this tower runs and the session
  * stays in its fleet: the status line agrees with a page whose faces were on and drew this session's face before such a
  * moment. Any other page (loaded after it, a strip that drew no face for a blank title, faces switched off and on again),

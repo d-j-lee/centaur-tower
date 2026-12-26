@@ -32,7 +32,7 @@ import { turnIndex, foldAuto } from '../../src/core/flow.js';
 import { buildStory } from '../../src/core/story.js';
 import { liveLine, toldSignal, STATE_GLYPH, WAKE_GLYPH, sinceWords, accountWords, metaWords, compactionWords, hookErrorsWords, wakeGlyph, wakeLabel } from '../../web/js/words.js';
 import { t, setLang, getLang } from '../../web/js/i18n.js';
-import { tmpDir, load } from '../helpers.js';
+import { tmpDir, load, endWithNoText } from '../helpers.js';
 
 const MIN = 60_000;
 const P = '/work/coherence';
@@ -208,6 +208,12 @@ export const FIXTURES = [
       for (let i = 0; i < 3; i += 1) s.tool('Bash', { command: 'git push origin main' }, { error: 'PreToolUse:Bash hook error: pushes are off here', denial: 'permission-rule' });
       return s.say('다시 해 봅니다.').pending('Read', { file_path: `${s.cwd}/a.js` }).live('busy', alive(now));
     },
+  },
+  // A turn after one that reported, ended with no text of its own: the human's to look at, and no report (the text before
+  // it is the turn's before).
+  {
+    name: 'no-text',
+    make: (s, now) => endWithNoText(s.prompt('원장 정리해').end('원장을 정리했습니다.').prompt('빈 줄도 지워').tool('Read', { file_path: `${s.cwd}/a.js` }, { text: 'x' })).live('idle', alive(now)),
   },
 ];
 

@@ -21,6 +21,7 @@ import { setLang } from '../../web/js/i18n.js';
 import { faceCharacter } from '../../web/js/faces.js';
 import { parseArgs, UsageError, OPTIONS } from '../../src/cli/args.js';
 import { useManagedSettingsDir } from '../../src/store/claudeSettings.js';
+import { staticImports } from '../../scripts/hook-closure.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BIN = path.join(ROOT, 'bin', 'centaur.js');
@@ -51,6 +52,13 @@ function intake(state, s, at, over = {}) {
   const info = intakeOf(JSON.stringify(statusLineInput(s, over)), { at });
   assert.equal(writeIntake(state, s.id, info.record, { now: at }), 'written');
 }
+
+test('the status line loads no masking: Claude Code starts it every few seconds, and what the glance keeps of a session was masked when it was made', () => {
+  const loads = staticImports(ROOT, 'src/cli/statusline.js');
+  assert.ok(loads.includes('src/core/fleet.js'), 'the modules are named as this test names them');
+  assert.ok(!loads.includes('src/core/redact.js'), 'src/core/redact.js is loaded');
+  assert.ok(staticImports(ROOT, 'src/core/glance.js').includes('src/core/redact.js'), 'the module that makes a glance masks');
+});
 
 test('glanceFileOf: the fleet in order with the desk\'s counts, approvals by rule only, the rate limits of the freshest report', async () => {
   const working = fake({ cwd: '/work/shop-api' }).prompt('결제 고쳐줘').say('원장 반올림 규칙을 맞춥니다.').pending('Edit', { file_path: '/work/shop-api/a.js' }).live('busy');

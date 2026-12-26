@@ -1,17 +1,12 @@
-// The fleet at a glance, computed once for every surface that shows it (D46): the cockpit's footer and title, the
-// status line, `centaur glance`, the page's rack. A glance entry is one session in numbers and short words — its state
-// and how that is known, its loudest signal, its own intention, the tool running, the evidence state, the desk's counts,
-// the ids of its face (D99), in the tower's glance file the stop the tower holds for it (D85, glanceStopOf) — and never a
-// command, a tool's input or anything a hook could take for the human's word: the glance is for display only (D44). What
-// it keeps of a transcript (a title, the session's own words, a tool's name) is masked before it is cut, as every text
-// that is persisted from a session is. No I/O and no clock: the time is the caller's.
-import { redact } from './redact.js';
+// The fleet, from the glances of its sessions (src/core/glance.js makes them), computed once for every surface that shows
+// it (D46): the cockpit's footer and title, the status line, `centaur glance`, the page's rack. Its order and badges, what
+// waits, the recap of a time away, the bell, the accounts' bands — and what a reader of the glance file holds an entry to
+// (faceOf, glanceKind, glanceStopOf: the file can be planted). Nothing here masks: a glance was masked when it was made, and
+// the status line, which Claude Code starts every few seconds, loads this module and not the masking.
+// No I/O and no clock: the time is the caller's.
 
 const ORDER = { needs_you: 0, your_turn: 1, working: 2, idle: 3 };
 const BADGES = 9;
-const TITLE_MAX = 80;
-const INTENT_MAX = 120;
-const RULE_MAX = 100;
 /**
  * The signals that call for the human (an MCP input dialog and a lifted limit waiting for Enter among them, D86, D87), and
  * the failures worth a bell (a turn that failed, a loop of failures or of refusals, a failing check) — with a turn a usage
@@ -19,19 +14,16 @@ const RULE_MAX = 100;
  */
 const NEEDS_YOU = new Set(['question', 'plan', 'permission', 'approval', 'waiting', 'maybe_blocked', 'elicitation', 'quota_enter']);
 const FAILURES = new Set(['turn_failed', 'rate_limited', 'limit_lifted', 'error_loop', 'blocked_loop', 'failing', 'check_failed']);
-const finite = (v) => typeof v === 'number' && Number.isFinite(v);
-const count = (v) => (finite(v) && v > 0 ? Math.floor(v) : 0);
+export const finite = (v) => typeof v === 'number' && Number.isFinite(v);
+export const count = (v) => (finite(v) && v > 0 ? Math.floor(v) : 0);
 /** Text cut to `max` UTF-16 units with "…", never through a surrogate pair. */
-function clip(text, max) {
+export function clip(text, max) {
   const s = typeof text === 'string' ? text : '';
   if (s.length <= max) return s;
   let out = '';
   for (const ch of s) { if (out.length + ch.length > max - 1) break; out += ch; }
   return `${out}…`;
 }
-const letters = (s) => (typeof s === 'string' ? (s.match(/\p{L}/gu) ?? []).length : 0);
-/** A session's text as the glance keeps it: masked first, then cut — a cut first could keep the head of a secret. */
-const shown = (text, max) => clip(typeof text === 'string' ? redact(text) : '', max);
 /** An id of the face kit (a kind of work, a character): a short word, nothing a reader could take for a path or a control. */
 const FACE_ID = /^[A-Za-z0-9][\w-]{0,31}$/;
 /**
@@ -93,70 +85,6 @@ export function glanceStopOf(s) {
     requestedAt: time(s.requestedAt), appliedAt: time(s.appliedAt), endedAt: time(s.endedAt), endedBy: word(s.endedBy), seenAt: time(s.seenAt),
     by: typeof s.by === 'string' && s.by ? clip(s.by, BY_MAX) : null,
   };
-}
-
-/**
- * One session at a glance, from an index row (src/store/index.js summary) and its waiting approval requests. Every number
- * is the row's: the context and the cost as the index decided them (Claude Code's own while its status line speaks for
- * the session), the directives queued (`directivesPending`) and the memos kept. So whoever builds a glance from the same
- * rows builds the same one: the glance file and the cockpit do it through glanceEntries().
- * @param {object} row
- * @param {{approvals?:object[]}} [ctx] approvals: this session's waiting requests (only their rule, times and `grants`, what its
- *   allow does as its hook filed it, are kept — and the kind of a request answered from the tower, as a word: glanceKind)
- */
-export function glanceOf(row, { approvals = [] } = {}) {
-  const status = row.status ?? {};
-  const top = (row.attention ?? [])[0] ?? null;
-  const tool = row.activity?.tool ?? null;
-  const title = typeof row.title === 'string' && row.title !== String(row.id ?? '').slice(0, 8) && letters(row.title) >= 4 ? row.title : null;
-  const context = { pct: finite(row.context?.pct) ? row.context.pct : null, window: finite(row.context?.window) ? row.context.window : null, exact: row.context?.windowInferred === false };
-  return {
-    id: String(row.id ?? ''),
-    // Whose usage limits the session spends: its account's key, only where the overview tells accounts apart (Index#manyAccounts).
-    ...(typeof row.account === 'string' ? { account: row.account } : {}),
-    // What the session is called in a row of sessions: the name the human gave it, else its repository, else its project.
-    label: shown(row.name || row.label || row.project || String(row.id ?? '').slice(0, 8), TITLE_MAX),
-    title: title ? shown(title, TITLE_MAX) : null,
-    state: status.state ?? 'idle', basis: status.basis === 'observed' ? 'observed' : 'inferred', reason: status.reason ?? null, since: finite(status.since) ? status.since : null,
-    // A count it carries (n), when a rate-limit stop lifts (until) and whether Claude Code is expected to continue then
-    // (auto, D87): numbers and a flag the surfaces word.
-    signal: top ? { code: String(top.code), level: finite(top.level) ? top.level : 0, ...(finite(top.n) ? { n: top.n } : {}), ...(finite(top.until) ? { until: top.until } : {}),
-      ...(top.auto === true ? { auto: true } : {}) } : null,
-    // The session's own words for what it is doing (its task, else what it said last), never the human's prompt.
-    intent: shown(row.activity?.task || row.activity?.said || '', INTENT_MAX) || null,
-    // A tool's name and how long it has run: its input (a command, a path) stays out.
-    tool: tool && typeof tool.name === 'string' ? { name: shown(tool.name, 64), since: finite(tool.since) ? tool.since : null } : null,
-    evidence: typeof row.evidence === 'string' ? row.evidence : 'na', editsAfter: count(row.editsAfter ?? row.evidenceDetail?.editsAfter),
-    context,
-    agents: { running: count(row.agents?.running), failed: count(row.agents?.failed) },
-    jobs: { running: count(row.jobs?.running), unknown: count(row.jobs?.unknown) },
-    approvals: (Array.isArray(approvals) ? approvals : []).filter((a) => a && (a.decision === null || a.decision === undefined)).slice(0, 8)
-      // What its allow does, as its hook filed it (`grants`, D7): true or false, null when the request does not say.
-      .map((a) => ({ rule: clip(String(a.rule ?? ''), RULE_MAX), since: finite(a.requestedAt) ? a.requestedAt : null, deadline: finite(a.deadline) ? a.deadline : null,
-        grants: a.grants === true || a.grants === false ? a.grants : null, ...(glanceKind(a) ? { kind: glanceKind(a) } : {}) })),
-    queued: count(row.directivesPending), memos: count(row.memos),
-    cost: { usd: finite(row.cost?.usd) ? row.cost.usd : null, live: finite(row.cost?.usd) && row.cost.live === true },
-    mode: typeof row.mode === 'string' ? clip(row.mode, 32) : null,
-    unread: row.unread === true, score: finite(row.score) ? row.score : 0, rank: 0,
-    // The face the glance writer read for the session (`centaur statusline --face` draws it): its kind and character only.
-    face: faceOf(row.face),
-  };
-}
-
-/**
- * The glance entries of an overview: one for each row (src/store/index.js overview().sessions), with the waiting requests
- * of its session. The tower's glance file and the cockpit, whichever way it reads the tower, build their fleets here.
- * @param {object[]} rows @param {object[]} [approvals] the requests waiting (the overview's, or the glance's), any session
- */
-export function glanceEntries(rows, approvals = []) {
-  const waiting = new Map();
-  for (const a of Array.isArray(approvals) ? approvals : []) {
-    if (!a || typeof a !== 'object') continue;
-    const sid = String(a.sessionId ?? '');
-    if (!waiting.has(sid)) waiting.set(sid, []);
-    waiting.get(sid).push(a);
-  }
-  return (Array.isArray(rows) ? rows : []).filter((row) => row && typeof row === 'object').map((row) => glanceOf(row, { approvals: waiting.get(String(row.id ?? '')) ?? [] }));
 }
 
 /** Who comes first: whoever waits for the human (the longest and loudest first), then unread turns, then work, then rest. */

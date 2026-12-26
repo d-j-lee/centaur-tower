@@ -361,20 +361,63 @@ function loginFolder(env, roots) {
 }
 
 /**
- * Of the credential and provider variables (CREDENTIAL_VARS), those that are no credential in the order Claude Code
- * picks one by (GROUND-TRUTH §8), and still change where its requests go or what they carry: a gateway's address, and
- * headers added to each request.
+ * Of the credential and provider variables (CREDENTIAL_VARS, GROUND-TRUTH §8), those that change where a run's requests
+ * go or what they carry: a gateway's address, a socket they go through, and headers added to each. The others choose what
+ * a run signs in with, or may.
  */
-const GATEWAY_VARS = Object.freeze(['ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS']);
+const GATEWAY_VARS = Object.freeze(['ANTHROPIC_BASE_URL', 'ANTHROPIC_UNIX_SOCKET', 'ANTHROPIC_CUSTOM_HEADERS']);
+/**
+ * The variables Claude Code does not use alone, each with those it counts beside, any one of them (GROUND-TRUTH §8): a
+ * provider's own key and the switches that choose that provider, the federation rule and the organization it signs in to,
+ * and the gateway switch and the gateway's address. People set a provider's key for other tools too, so each is named
+ * only beside one of its own. One set in a settings file is not seen here, as nothing a settings file sets is (GUIDE).
+ */
+const COUNTS_BESIDE = Object.freeze({
+  AWS_BEARER_TOKEN_BEDROCK: ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_MANTLE'],
+  ANTHROPIC_FOUNDRY_API_KEY: ['CLAUDE_CODE_USE_FOUNDRY'],
+  ANTHROPIC_FOUNDRY_AUTH_TOKEN: ['CLAUDE_CODE_USE_FOUNDRY'],
+  ANTHROPIC_AWS_API_KEY: ['CLAUDE_CODE_USE_ANTHROPIC_AWS'],
+  ANTHROPIC_FEDERATION_RULE_ID: ['ANTHROPIC_ORGANIZATION_ID'],
+  CLAUDE_CODE_USE_GATEWAY: ['ANTHROPIC_BASE_URL'],
+});
+/**
+ * What says where a cloud provider's requests go, each with the switch that chooses that provider (GROUND-TRUTH §8): the
+ * provider's own address, and for Foundry also the resource whose name Claude Code builds that address from (it takes one
+ * of the two). A project or a workspace is no part of the host and a region only picks among the provider's own, so none
+ * is here. That one of these alone is not used is inferred: the documentation gives each beside its switch and does not
+ * say what it does without. They sign nothing in, so they are no credential variables.
+ */
+const PROVIDER_ENDPOINT = Object.freeze({
+  ANTHROPIC_BEDROCK_BASE_URL: 'CLAUDE_CODE_USE_BEDROCK',
+  ANTHROPIC_BEDROCK_MANTLE_BASE_URL: 'CLAUDE_CODE_USE_MANTLE',
+  ANTHROPIC_VERTEX_BASE_URL: 'CLAUDE_CODE_USE_VERTEX',
+  ANTHROPIC_FOUNDRY_BASE_URL: 'CLAUDE_CODE_USE_FOUNDRY',
+  ANTHROPIC_FOUNDRY_RESOURCE: 'CLAUDE_CODE_USE_FOUNDRY',
+  ANTHROPIC_AWS_BASE_URL: 'CLAUDE_CODE_USE_ANTHROPIC_AWS',
+  ANTHROPIC_GOOGLE_CLOUD_BASE_URL: 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
+});
+/**
+ * The values that switch a provider off, in any letter case (GROUND-TRUTH §8). The documentation does not say whether
+ * Claude Code reads one with blanks around it as off: taking it so is this code's choice.
+ */
+const OFF = Object.freeze(['0', 'false', 'no', 'off']);
 /**
  * The variables set in `env` that a run may use before the folder's login, and those that change where its requests go or
- * what they carry, by name: an empty one is not set.
+ * what they carry, by name: an empty one is not set, nor is a switch whose value says off. The value is read here alone:
+ * what a program is given goes by the name (core/pilot/env.js).
  * @returns {{credentials:string[], gateway:string[]}}
  */
 function sendingVars(env) {
-  const set = Object.fromEntries(Object.entries(env).filter(([, value]) => value));
-  const names = credentialNames(set, { platform: process.platform === 'win32' ? 'win32' : 'linux' });
-  return { credentials: names.filter((name) => !GATEWAY_VARS.includes(name)), gateway: names.filter((name) => GATEWAY_VARS.includes(name)) };
+  const win = process.platform === 'win32';
+  const off = (key, value) => (win ? key.toUpperCase() : key).startsWith('CLAUDE_CODE_USE_') && OFF.includes(value.trim().toLowerCase());
+  const set = Object.fromEntries(Object.entries(env).filter(([key, value]) => value && !off(key, value)));
+  const names = credentialNames(set, { platform: win ? 'win32' : 'linux' });
+  // The organization and what says where a provider's requests go are no credential variables, so they are looked for by
+  // their own names: without case on Windows.
+  const held = Object.keys(set).map((key) => (win ? key.toUpperCase() : key));
+  const counts = (name) => !Object.hasOwn(COUNTS_BESIDE, name) || COUNTS_BESIDE[name].some((other) => held.includes(other));
+  const endpoints = Object.keys(PROVIDER_ENDPOINT).filter((name) => held.includes(name) && held.includes(PROVIDER_ENDPOINT[name]));
+  return { credentials: names.filter((name) => !GATEWAY_VARS.includes(name) && counts(name)), gateway: [...names.filter((name) => GATEWAY_VARS.includes(name)), ...endpoints] };
 }
 
 /**

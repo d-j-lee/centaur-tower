@@ -25,6 +25,17 @@ const PIN = 'API 호환 유지가 최우선';
 const ON = { northStar: { everyPrompts: 3, onCompact: true, onResume: true } };
 const events = (state) => { try { return fs.readFileSync(state.eventsFile(SID), 'utf8').trim().split('\n').map((l) => JSON.parse(l)); } catch { return []; } };
 const said = (out) => out?.hookSpecificOutput?.additionalContext ?? null;
+/** The entries of hook-errors.log, one a failure: its time, the event and the error's first line. */
+const logged = (home) => { try { return fs.readFileSync(path.join(home, 'hook-errors.log'), 'utf8').match(/^\d{4}-\d\d-\d\dT[^\n]*/gm) ?? []; } catch { return []; } };
+/**
+ * From here on this session's meta.json — or, `name` null, every file of the session, the desk's too — reads as it is and
+ * cannot be written, as on a full disk (root may write anywhere).
+ */
+function stuck(t, state, name = 'meta.json') {
+  const real = fs.writeFileSync;
+  const files = path.join(state.sessionDir(SID), name === null ? '' : `${name}.`);
+  t.mock.method(fs, 'writeFileSync', (f, ...rest) => { if (typeof f === 'string' && f.startsWith(files)) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); return real(f, ...rest); });
+}
 
 /** A hook environment: a state directory with `config`, and (unless `tower` is false) a live tower over a session that states its work. */
 async function env(t, { tower = true, config = null, plant = null } = {}) {
@@ -135,6 +146,82 @@ test('a compaction the human gave a focus gets nothing after it; the next one wi
   await e.run({ hook_event_name: 'PreCompact', trigger: 'manual', custom_instructions: 'x' });
   assert.equal(await e.run({ hook_event_name: 'SessionStart', source: 'compact' }), null);
   assert.match(said(await e.run({ hook_event_name: 'SessionStart', source: 'compact' })), new RegExp(PIN));
+});
+
+test('a prompt count that cannot be written stops nothing after it: the directive goes with the prompt, no star does however often it is asked, and the failure is logged once a prompt', async (t) => {
+  const e = await env(t, { config: { northStar: { everyPrompts: 2 } } });
+  e.desk.setNorthStar(SID, PIN);
+  await prompts(e, 1);
+  stuck(t, e.state);
+  const d = e.desk.queueDirective(SID, '테스트부터 돌려줘');
+  const out = await e.run({ hook_event_name: 'UserPromptSubmit', prompt: 'p2' });
+  assert.ok(said(out)?.includes(`[centaur:directive:${d.id}]`), `the directive goes: ${JSON.stringify(out)}`);
+  assert.ok(!said(out).includes(PIN) && out.systemMessage === undefined, 'the count still reads 1: this prompt would be the second for ever');
+  assert.equal(logged(e.home).length, 1);
+  assert.match(logged(e.home)[0], / UserPromptSubmit Error: ENOSPC/);
+  assert.equal(await e.run({ hook_event_name: 'UserPromptSubmit', prompt: 'p3' }), null, 'nor at the next');
+  assert.equal(logged(e.home).length, 2);
+});
+
+test('a directive the tower cannot note as handed out, on a full disk, goes with the first prompt after there is room, and with no other', async (t) => {
+  for (const everyPrompts of [0, 5]) {
+    const e = await env(t, { config: { northStar: { everyPrompts } } });
+    const d = e.desk.queueDirective(SID, '테스트부터 돌려줘');
+    stuck(t, e.state, null);
+    assert.equal(await e.run({ hook_event_name: 'UserPromptSubmit', prompt: 'p1' }), null, `${everyPrompts}: the disk is full`);
+    t.mock.restoreAll();
+    assert.ok(said(await e.run({ hook_event_name: 'UserPromptSubmit', prompt: 'p2' }))?.includes(`[centaur:directive:${d.id}]`), `${everyPrompts}: room again`);
+    assert.equal(await e.run({ hook_event_name: 'UserPromptSubmit', prompt: 'p3' }), null, `${everyPrompts}: once`);
+  }
+});
+
+test('while a hand-over cannot be written down, every prompt still gets the pinned goal and the directive waits; the failure stands in the tower\'s write health until the file is written, and the directive goes once', async (t) => {
+  const e = await env(t, { config: { northStar: { everyPrompts: 1 } } });
+  e.desk.setNorthStar(SID, PIN);
+  await prompts(e, 1);
+  const d = e.desk.queueDirective(SID, '테스트부터 돌려줘');
+  /** What a prompt is given: the goal, the directive. */
+  const given = async (prompt) => { const text = said(await e.run({ hook_event_name: 'UserPromptSubmit', prompt })) ?? ''; return [text.includes(PIN), text.includes(`[centaur:directive:${d.id}]`)]; };
+  const health = () => { const { writable, lastError } = e.state.writeHealth(); return [writable, lastError?.startsWith(`sessions/${SID}/directives.json: ENOSPC`) ?? null]; };
+  stuck(t, e.state, 'directives.json');
+  for (const p of ['p1', 'p2']) assert.deepEqual([await given(p), e.desk.getDirective(SID, d.id).status, health()], [[true, false], 'pending', [false, true]], p);
+  e.desk.own(1);
+  assert.deepEqual(health(), [false, true], 'the tower\'s next beat, still no room');
+  t.mock.restoreAll();
+  e.desk.own(1);
+  assert.deepEqual(health(), [true, null], 'the first beat with room writes it');
+  assert.deepEqual([await given('p3'), await given('p4')], [[true, true], [true, false]]);
+});
+
+test('the note of a compaction\'s focus that cannot be cleared stops nothing after it: what it says stands, and the failure is logged', async (t) => {
+  const e = await env(t, { config: { northStar: { onCompact: true } } });
+  e.desk.setNorthStar(SID, PIN);
+  for (const [focus, goes] of [[null, true], ['focus on the rollout', false]]) {
+    await e.run({ hook_event_name: 'PreCompact', trigger: 'manual', custom_instructions: focus });
+    const before = logged(e.home).length;
+    stuck(t, e.state);
+    const out = await e.run({ hook_event_name: 'SessionStart', source: 'compact' });
+    assert.equal(said(out)?.includes(PIN) ?? false, goes, `${focus}: ${JSON.stringify(out)}`);
+    assert.deepEqual(logged(e.home).slice(before).map((l) => /SessionStart Error: ENOSPC/.test(l)), [true], String(focus));
+    t.mock.restoreAll();
+  }
+});
+
+test('as Claude Code runs it, with a directory where meta.json should be: the prompt carries the directive, exit 0, one entry in hook-errors.log', async (t) => {
+  const e = await env(t, { config: { northStar: { everyPrompts: 2 } } });
+  const d = e.desk.queueDirective(SID, '테스트부터 돌려줘');
+  fs.mkdirSync(path.join(e.state.sessionDir(SID), 'meta.json'));
+  const r = await new Promise((resolve) => {
+    const p = spawn(process.execPath, [path.join(ROOT, 'bin', 'centaur.js'), 'hook', 'UserPromptSubmit'], { env: { ...process.env, CENTAUR_HOME: e.home, WT_SESSION: '' } });
+    let stdout = ''; let stderr = '';
+    p.stdout.on('data', (c) => { stdout += c; });
+    p.stderr.on('data', (c) => { stderr += c; });
+    p.on('close', (status) => resolve({ status, stdout, stderr }));
+    p.stdin.end(JSON.stringify({ session_id: SID, hook_event_name: 'UserPromptSubmit', prompt: 'x' }));
+  });
+  assert.deepEqual([r.status, r.stderr], [0, '']);
+  assert.ok(r.stdout.includes(`[centaur:directive:${d.id}]`), `it goes with this prompt: ${JSON.stringify(r.stdout)}`);
+  assert.deepEqual(logged(e.home).map((l) => l.split(' ')[1]), ['UserPromptSubmit']);
 });
 
 test('with a compaction reminder off, PreCompact writes nothing for the next start to read', async (t) => {

@@ -110,16 +110,62 @@ const TOKENS = [
   /(?<![A-Za-z0-9])AIza[A-Za-z0-9_-]{35,}/g,                          // Google API key
   /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])/g,
   /(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{10,}/g,
-  /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
+  // A JWT. A run that begins like one is taken whole, and is one when the two other parts follow it: looked for from
+  // every eyJ in it, a run of them would take time with the square of its length.
+  /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})?/g,
   /(?<![A-Za-z0-9])Bearer\s+[A-Za-z0-9._~+/-]{19,}[A-Za-z0-9_~+/-]=*/g,   // ends on a token character: the full stop after it is the sentence's
 ];
+
+// More tokens whose head says what they are: [head, what follows it]. A head alone, or with less after it than a token
+// has, is a mention of one ("starts with gsk_") or a name (pypi-publish, r8_mapping), so what follows is as long as the
+// issuer or the public rule sets say, or a little less, and holds a dash or "_" only where the token does.
+const HEADED = [
+  [String.raw`ya29\.(?:[A-Za-z0-9_-]{1,4}\.)?`, String.raw`[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*`],     // Google access token; a service account's: ya29.c.…
+  ['GOCSPX-', '[A-Za-z0-9_-]{20,}'],                                  // Google OAuth client secret
+  ['pypi-', 'AgE[A-Za-z0-9_-]{50,}'],                                 // PyPI and TestPyPI: AgE is how the macaroon in it begins
+  ['gsk_', '[A-Za-z0-9]{40,}'],                                       // Groq
+  ['xai-', '[A-Za-z0-9_]{60,}'],
+  ['pplx-', '[A-Za-z0-9]{40,}'],                                      // Perplexity
+  ['r8_', '[A-Za-z0-9]{37}(?![A-Za-z0-9])'],                          // Replicate; exactly so many: r8_ and a hash is a name
+  ['dckr_[po]at_', '[A-Za-z0-9_-]{27,}'],                             // Docker
+  [String.raw`hv[sbr]\.`, '[A-Za-z0-9_-]{24,}'],                      // Vault: service, batch, recovery
+  ['ntn_', '[A-Za-z0-9]{40,}'],                                       // Notion
+  ['figd_', '[A-Za-z0-9_-]{36,}'],                                    // Figma
+  ['sntry[su]_', '[A-Za-z0-9+/=_-]{40,}'],                            // Sentry
+  ['lin_api_', '[A-Za-z0-9]{40,}'],                                   // Linear
+  ['shp(?:at|ca|pa|ss)_', '[A-Fa-f0-9]{32,}'],                        // Shopify
+  ['sq0(?:atp|csp)-', '[A-Za-z0-9_-]{22,}'],                          // Square; sq0idp- is an application's id
+  ['glsa_', '[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}'],                        // Grafana service account
+  ['sbp_', '[a-z0-9]{40,}'],                                          // Supabase
+  ['vc[piark]_', '[A-Za-z0-9_-]{56}(?![A-Za-z0-9_-])'],               // Vercel; exactly so many: vcr_ begins names of recorded tests
+  [String.raw`dp\.(?:pt|ct|st|sa|scim|audit)\.(?:[a-z0-9_-]{2,35}\.)?`, '[A-Za-z0-9]{40,}'],                  // Doppler; a service token names its config
+  ['NRAK-', '[A-Z0-9]{27,}'],                                         // New Relic
+  ['AGE-SECRET-KEY-(?:PQ-)?', '1[A-Z0-9]{58,}'],
+  ['xapp-', String.raw`\d-[A-Za-z0-9]+-\d+-[A-Za-z0-9]{20,}`],        // Slack app-level token
+  [String.raw`SG\.`, String.raw`[A-Za-z0-9_-]{20,24}\.[A-Za-z0-9_-]{39,50}(?![A-Za-z0-9_-])`],                // SendGrid
+];
+// The same with no "_", "-" or "." at the end of the head.
+const HEADED_BARE = [
+  ['1//0', '[A-Za-z0-9_-]{40,}'],                                     // Google refresh token
+  ['dapi', String.raw`[a-f0-9]{32}(?:-\d+)?(?![A-Za-z0-9])`],         // Databricks
+  ['ATATT3', '[A-Za-z0-9_=-]{60,}'],                                  // Atlassian
+  ['ASIA', '(?!PACIFIC)[0-9A-Z]{16}(?![A-Za-z0-9])'],                 // AWS temporary key id; ASIAPACIFICSOUTHEAST is as long
+];
+// Telegram's is <bot id>:AA…, and its API is called at /bot<token>/.
+const TELEGRAM = String.raw`(?<=(?<![A-Za-z0-9])(?:bot)?)\d{6,16}:AA[A-Za-z0-9_-]{32,33}(?![A-Za-z0-9_-])`;
+const heads = (rows) => rows.map(([head]) => head).join('|');
+const HEADED_TOKEN = new RegExp(`(?<![A-Za-z0-9])(?:${[...HEADED, ...HEADED_BARE].map(([head, tail]) => head + tail).join('|')})|${TELEGRAM}`, 'g');
+// Tried at every character, so many heads cost as much as a quarter of all the other rules. Whether one of them stands
+// in the text at all, with a long run after it, is asked first: a text without one is not read.
+const HEAD_HINT = new RegExp(`[_.-](?=[A-Za-z0-9+/=_-]{16})(?<=${heads(HEADED)})|(?:${heads(HEADED_BARE)}|:AA)(?=[A-Za-z0-9=_-]{16})`);
 
 // Secrets recognisable by where they sit. Each keeps what is around the secret, so the text still reads.
 // They start as the tokens do: after anything but a letter or a digit.
 const SLACK_WEBHOOK = /(?<![A-Za-z0-9])(hooks\.slack\.com\/services\/)[A-Za-z0-9_/-]+/g;
 const BASIC_AUTH = /(?<![A-Za-z0-9])(Authorization\\*["']?\s*[:=]\s*\\*["']?Basic\s+)([A-Za-z0-9+/_-]{6,}={0,2})/gi;
-// scheme://user:password@host — the password runs to the last @ before the path.
-const URL_PASSWORD = /(?<![A-Za-z0-9])([a-z][a-z0-9+.-]{1,30}:\/\/[^\s:@/?#"']{0,256}:)([^\s/?#"']{1,512})(?=@)/gi;
+// scheme://user:password@host — the password runs to the last @ before the path. The match starts at "://" and looks back
+// for the scheme: started at every letter that could begin one, this rule took a quarter of the time of all of them.
+const URL_PASSWORD = /(:\/\/(?<=(?<![A-Za-z0-9])[a-z][a-z0-9+.-]{1,30}:\/\/)[^\s:@/?#"']{0,256}:)([^\s/?#"']{1,512})(?=@)/gi;
 // A .netrc entry written on one line: machine <host>, then login, account or port, then password
 // <password>. The host has a dot in it, or a login follows it: "machine learning password strength" is prose.
 const NETRC = /(\bmachine[ \t]+(?:[^\s.]*\.\S*|\S+(?=[ \t]+(?:login|account|port)[ \t]))(?:[ \t]+(?:login|account|port)[ \t]+\S+)*[ \t]+password[ \t]+["']?)([^\s"'`]+)/g;
@@ -136,6 +182,13 @@ const USER_FLAG = new RegExp(`((?:^|[\\s"'\`(])(?:--user(?:[ \\t]+|=)|-[0-9#aBfg
 const HTTPIE_LINE = /(?:^|[\s;&|(`"'])(?:https?|httpie)[ \t]/;
 const AUTH_FLAG = new RegExp(`((?:^|[\\s"'\`(])(?:--auth(?:[ \\t]+|=)|-a[ \\t]*))${USER_PASSWORD}`, 'gm');
 const NOT_A_PASSWORD = /^(?:\d+|\/\/.*)$/;            // a uid:gid pair; the rest of a URL
+// A quote glued to a flag closes a string that only names the command ("… sqlcmd -P" && …) when a blank, closing
+// punctuation, an operator or nothing comes after it, the end of a sentence and the quotes around it aside.
+const noClosingQuote = (after) => `(?!\\\\*["'](?:[.!?]|\\\\*["'\`])*(?:${after}))`;
+// The quote before a password, or the same as the text of a string writes it: \" in JSON, with more backslashes when that
+// string stands in another. Such a one is none when it closes a mention of the flag; a line of that text ends in an escape.
+const QUOTE = `["']`;
+const ANY_QUOTE = `${QUOTE}|(?:(?<=[ \\t])|${noClosingQuote('[\\s,;:)\\]}&|<>]|\\\\+[nrt]|$')})\\\\+["']`;
 // mysql -pSECRET: the password sits against the flag (-p followed by a space asks for it instead).
 // Other commands write other things that way (cp -pR, ssh -p2222, mkdir -p/tmp/x), so the flag is a
 // password only among the arguments of the mysql command itself: after its name, before the next
@@ -143,13 +196,13 @@ const NOT_A_PASSWORD = /^(?:\d+|\/\/.*)$/;            // a uid:gid pair; the res
 const MYSQL_LINE = /\b(?:mysql(?:dump|admin|import|check|sh)?|mariadb(?:-dump|-admin|-import|-check)?)\b/;
 // One walk along the line: (1) what ends a simple command, (2) the name of a mysql command, or -p:
 // (3) the flag, then (4) a quote, (5) what it holds and (6) its end — or (7) a bare word.
-const MYSQL_ARGV = new RegExp(`(&&|\\|\\|?|;)|(${MYSQL_LINE.source})|((?:^|[\\s"'\`(])-p)(?:(["'])([^"'\\n]{1,512})(\\4|$)|([^\\s"';|&]{1,512}))`, 'gm');
+const mysqlArgv = (quote) => new RegExp(`(&&|\\|\\|?|;)|(${MYSQL_LINE.source})|((?:^|[\\s"'\`(])-p)(?:(${quote})([^"'\\n]{1,512})(\\4|$)|([^\\s"';|&]{1,512}))`, 'gm');
 // Between the words of these commands: blanks, or a backslash that goes on in the next line.
 const GAP = '(?:[ \\t]|\\\\\\r?\\n)+';
 // sshpass -p <password> among its own options, before the command it runs (whose -p is that
-// command's: ssh -p 2222); and the -p of docker login, wherever it stands among the login's words.
+// command's: ssh -p 2222); and the -p of docker login and podman login, wherever it stands among the login's words.
 // sshpass -f and -e, and docker login --password-stdin, hold none.
-const LOGIN_PASSWORD = new RegExp(`(\\b(?:sshpass(?:${GAP}-[^\\sp]\\S*)*|docker${GAP}login(?:${GAP}[^\\s;&|]{1,512}){0,16}?)${GAP}-p[ \\t]*)(?:(["'])([^"'\\n]{1,512})(\\2|$)|([^\\s"'\`;|&]{1,512}))`, 'g');
+const loginPassword = (tool, quote) => new RegExp(`(\\b(?:sshpass(?:${GAP}-[^\\sp]\\S*){0,16}|(?:${tool})${GAP}login(?:${GAP}[^\\s;&|]{1,512}){0,16}?)${GAP}-p[ \\t]*)(?:(${quote})([^"'\\n]{1,512})(\\2|$)|([^\\s"'\`;|&]{1,512}))`, 'g');
 // vault login <token>: the first word after the command's flags. A word without a digit or a dot is
 // prose ("after vault login succeeds"); the other auth methods take key=value pairs, read as keys.
 const VAULT_LOGIN = new RegExp(`(\\bvault${GAP}login(?:${GAP}-\\S*)*${GAP}["']?)([^\\s"'\`=-][^\\s"'\`=]*)(?=["'\`\\s]|$)`, 'g');
@@ -163,15 +216,29 @@ const userPassword = (m) => {
   if (quote) return secretAt(m, lead.length + quote.length + quotedUser.length, quotedSecret);
   return NOT_A_PASSWORD.test(word) ? null : wordAt(m, lead.length + user.length, word);
 };
-/** A password after -p, quoted or not: groups lead, quote, quoted secret, close, word. */
-const flagPassword = (m) => {
-  const [, lead, quote, quotedSecret, , word] = m;
+/** A password after -p, quoted or not: groups lead, quote, quoted secret, close, word, from the group `first` on. */
+const flagPassword = (m, first = 1) => {
+  const [lead, quote, quotedSecret, , word] = m.slice(first);
   return quote ? secretAt(m, lead.length + quote.length, quotedSecret) : wordAt(m, lead.length, word);
 };
+/** The -p of the mysql commands. @param {RegExp} argv see mysqlArgv */
+const mysqlPasswords = (argv) => ({
+  on: MYSQL_LINE,
+  spans: (line) => {
+    let mysql = false;        // the simple command being read has named a mysql command
+    return spansOf(argv, line, (m) => {
+      const [, separator, command] = m;
+      if (separator || command) { mysql = !separator; return null; }
+      return mysql ? flagPassword(m, 3) : null;
+    });
+  },
+});
 
+const LOGIN_PASSWORD = loginPassword('docker', QUOTE);
 /**
  * The flag rules, in the order they are read along a line (see FLAGS); `on`: only on a line it matches.
- * @type {Array<{on?:RegExp, spans:(line:string)=>Array<[number, number]>}>}
+ * @typedef {{on?:RegExp, spans:(line:string)=>Array<[number, number]>}} FlagRule
+ * @type {FlagRule[]}
  */
 const FLAG_RULES = [
   { on: HTTP_LINE, spans: (line) => spansOf(USER_FLAG, line, userPassword) },
@@ -184,19 +251,21 @@ const FLAG_RULES = [
     }),
   },
   { spans: (line) => spansOf(AWS_SET, line, (m) => (/secret|token/i.test(m[2]) ? wordAt(m, m[1].length, m[3]) : null)) },
-  {
-    on: MYSQL_LINE,
-    spans: (line) => {
-      let mysql = false;        // the simple command being read has named a mysql command
-      return spansOf(MYSQL_ARGV, line, (m) => {
-        const [, separator, command, lead, quote, quotedSecret, , word] = m;
-        if (separator || command) { mysql = !separator; return null; }
-        if (!mysql) return null;
-        return quote ? secretAt(m, lead.length + quote.length, quotedSecret) : wordAt(m, lead.length, word);
-      });
-    },
-  },
+  mysqlPasswords(mysqlArgv(QUOTE)),
 ];
+const ANY_LOGIN_PASSWORD = loginPassword('docker|podman', ANY_QUOTE);
+/**
+ * The -p of these commands once more, podman's too and with the quotes of a string's text: read last (see LAST).
+ * @type {FlagRule[]}
+ */
+const LAST_FLAG_RULES = [
+  {
+    // What stands in a password's place is read on, for it may name the next command: "podman login -p/docker login -p …".
+    spans: (line) => merged(spansOf(ANY_LOGIN_PASSWORD, line, (m) => { ANY_LOGIN_PASSWORD.lastIndex = m.index + m[1].length; return flagPassword(m); })),
+  },
+  mysqlPasswords(mysqlArgv(ANY_QUOTE)),
+];
+const LAST_FLAG_HINT = /[\s"'`(]-p/;
 
 /**
  * The logical lines of a text, as [from, to) pairs without their line breaks — a line that ends in a
@@ -265,6 +334,8 @@ const AFTER_CODE = /[\s;,)]/;
 // Only a flag named for the credential itself: what follows --password-file, --secret-id or
 // --password-stdin is a path, a name, or the next argument.
 const FLAG_GAP = /[ \t]+()()(["']?)/y;
+const ESCAPED_FLAG_GAP = /[ \t]+()(\\+)(["'])/y;
+const ESCAPED_FLAG_HINT = /[ \t]\\+["'](?<=(?:api[_-]?key|secret|token|password|passwd|credentials?)[ \t]+\\+["'])/i;
 const VALUE_FLAG = /^-.*(?:api[_-]?key|secret|token|password|passwd|credentials?)$/i;
 const BARE_VALUE = /[^\s"'`]*/y;
 /** Words that stand where a value would be without being one: literals, and the type names of typed code. */
@@ -343,10 +414,10 @@ function codeChain(text, from) {
  * Where a quoted value stops: before its closing quote, or at the end of the line when the text
  * was cut off before one. `depth` is how many backslashes escaped the opening quote (JSON inside a
  * string): a quote written with more than that belongs to the value, unless the extra ones pair up
- * into backslashes of its own.
+ * into backslashes of its own. `limit`: how far the text is read for that quote; it is what is returned when none stands before it.
  */
-function quotedEnd(text, from, quote, depth) {
-  for (let i = from; i < text.length; i += 1) {
+function quotedEnd(text, from, quote, depth, limit = text.length) {
+  for (let i = from; i < limit; i += 1) {
     const ch = text[i];
     if (ch === '\n') return i;
     if (ch !== quote) continue;
@@ -356,7 +427,7 @@ function quotedEnd(text, from, quote, depth) {
     if (extra <= 0) return i - slashes;
     if (extra % (depth + 1) === 0 && (extra / (depth + 1)) % 2 === 0) return i - depth;
   }
-  return text.length;
+  return limit;
 }
 
 const MAX_QUOTE_DEPTH = 8;
@@ -416,9 +487,10 @@ function quoted(text, from, quote, depth) {
  * The value that follows the key ending at `at`, when the text holds one.
  * @param {(pos:number, quote:string, depth:number)=>boolean} closes see quoteTracker
  * @param {boolean} inner the key stands inside a stand-in that is being read
+ * @param {RegExp} [flagGap] what stands between a flag and its value
  * @returns {{from:number, to:number, standIn?:boolean}|null} standIn: a placeholder, or the names code starts with — left as it is
  */
-function valueAfter(text, key, at, closes, inner) {
+function valueAfter(text, key, at, closes, inner, flagGap = FLAG_GAP) {
   const start = at - key.length;
   const name = text.startsWith('${', start - 2) ? PARAM_NAME.exec(key)?.[0] : undefined;
   const brace = name && CREDENTIAL_NAME.test(name) && !COUNTER_KEY.test(name) ? closing(text, start - 1) : -1;
@@ -428,8 +500,8 @@ function valueAfter(text, key, at, closes, inner) {
   const flag = !sep;
   if (flag) {
     if (!VALUE_FLAG.test(key)) return null;
-    FLAG_GAP.lastIndex = at;
-    sep = FLAG_GAP.exec(text);
+    flagGap.lastIndex = at;
+    sep = flagGap.exec(text);
     if (!sep) return null;
   }
   const [, sign, escapes, quote] = sep;
@@ -512,6 +584,18 @@ function keyedValues(text) {
   return found;
 }
 
+/** What a flag has in quotes as the text of a string writes them (--token \"…\"): read last, see LAST. */
+function escapedFlagValues(text) {
+  const closes = quoteTracker(text);
+  return spansOf(KEY, text, (m) => {
+    if (!testAt(ESCAPED_FLAG_GAP, text, KEY.lastIndex)) return null;
+    const value = valueAfter(text, m[1], KEY.lastIndex, closes, false, ESCAPED_FLAG_GAP);
+    if (!value) return null;
+    KEY.lastIndex = value.to;
+    return value.standIn ? null : [value.from, value.to];
+  });
+}
+
 // A mail address, and whatever has its shape (user@host.tld: an SSH remote, a deploy target), masked all the same.
 // - The name: letters, marks and digits of any script and every other character RFC 5322 lets a name hold (. _ % + -
 //   and ' # = ! & * / ? ^ ` { | } ~ $: a VERP or SRS address, bounce+kim.lee=corp.com@lists…, is a name too), starting
@@ -558,6 +642,174 @@ const emailRule = () => (email ??= new RegExp(String.raw`(?:${MAIL_QUOTED}${MAIL
 // with no @ in any of its spellings holds no address: it is not read at all.
 const mayHoldMail = (text) => text.includes('@') || text.includes('%40') || text.includes('＠') || text.includes('﹫');
 export const EMAIL_MASK = '‹email›';
+
+// ── passwords the commands of Windows take ──────────────────────────────────────────────────────
+// Each pattern runs from the name of the command through its own options to where the value starts; the value is read
+// from there. A command is followed as far as its own options go, so the -p of a program it starts is that program's.
+// Between two words: blanks, or what carries a line on — \ in a Unix shell, ^ in cmd, ` in PowerShell.
+const NEXT = '(?:[ \\t]|[\\\\^`]\\r?\\n)+';
+const ARG = `(?:[^\\s"'\`;|&]|"[^"\\n]*"|'[^'\\n]*')+`;
+const EXE = `(?:\\.exe)?\\\\*["']?`;                  // the rest of a command's name, and the quote after a path with a space in it
+const OPEN_QUOTE = /\\*["']/y;
+// An apostrophe inside an unquoted word is one of its characters (O'Brien2026!). One that closes a string around the
+// command is not: after it stands a blank, another quote, what ends a command or nothing, closing punctuation aside.
+const APOSTROPHE = `'(?![)\\]},.:]*(?:[\\s\`;|&<>]|\\\\*"|$)|[)\\]},.:]+')`;
+const BARE_ARG = new RegExp(`(?:\\^.|[^\\s"'\`;|&<>]|${APOSTROPHE})*`, 'y');      // ^ writes the next character as it is in cmd
+const SETX_VALUE = new RegExp(`(?:[^\\s"'\`]|${APOSTROPHE})*`, 'y');
+const NO_CLOSING_QUOTE = noClosingQuote('[\\s,;:)\\]}&|<>]|$');
+/** What a sentence has after a flag in place of a password: a word with no Latin letter or digit ("-P 값을 준다"), a sign ("-P:"). */
+const notTyped = (word) => !/[A-Za-z0-9]/.test(word) && (word.length < MIN_SECRET || /[^\x00-\x7f]/.test(word));
+/** What stands in for a password here: a placeholder, or a variable of the environment as PowerShell writes it. */
+const standsIn = (word) => isPlaceholder(word) || /^\$env:\w+$/i.test(word);
+const WORD_AFTER = /[ \t]+[A-Za-z]/y;
+/** A word of a sentence or a number of one, not a password: no digit or sign in it, digits with separators (and a counter after them: 1,200명에서), or an address. */
+const proseWord = (word) => /^[^\d!@#$%^&*+=?~|\\_]*$/.test(word) || (/^[\d.,:%+$-]+[가-힣]*$/.test(word) && /[^\d가-힣]/.test(word)) || /^\w+:\/\//.test(word);
+// What stands after "net user NAME" may be a word of a sentence although it holds a digit. It is one when no option of the
+// command follows and it is the name of a file (accounts_2026.csv로) — or a plain name in a sentence that goes on: a Hangul
+// particle is glued to it (Windows11에서) or a word follows, and the word in the account's place is the sentence's as well
+// (on, 명령이). Everything else is masked: the same name after an account, at the end of a line, or before an option.
+const FILE_NAME = /^[\w가-힣./\\:-]+\.(?:txt|[ct]sv|log|md|json|xml|html?|ya?ml|toml|ini|conf|cfg|env|reg|ps1|bat|cmd|vbs|sh|py|[cm]?[jt]sx?|cs|go|java|sql|xlsx?|docx?|pdf|zip|exe|msi)[가-힣]*$/i;
+const PLAIN_NAME = /^[\w./\\:-]+[가-힣]*$/;
+const SENTENCE_BEFORE = /^(?:in|on|at|to|of|by|for|from|with|and|or|as|is|was)$|(?:[을를은는이가에의로와과도]|대신|[가-힣]:)$/i;
+const SENTENCE_AFTER = /[.,;:)]*[ \t]+[A-Za-z가-힣]/y;
+const nameInSentence = (word, before, text, to) => FILE_NAME.test(word) || (SENTENCE_BEFORE.test(before) && PLAIN_NAME.test(word) && (/[가-힣]$/.test(word) || testAt(SENTENCE_AFTER, text, to)));
+const testAt = (re, text, at) => { re.lastIndex = at; return re.test(text); };
+
+/**
+ * Where the string that `open` (a quote, with its backslashes inside JSON) opened before `from` ends. Written twice a
+ * quote belongs to it ('it''s'), and so does a double quote after a backtick, in PowerShell, and the apostrophe a shell
+ * joins two strings in single quotes with ('it'\''s', 'it'"'"'s'). Every command of a line may open a string that runs on
+ * to the end of it, so each is followed only so far: a longer one ends at REST, and takes the rest of its line.
+ */
+const MAX_STRING = 1024;
+const REST = Infinity;
+const JOINT = /\\+''|\\*"'\\*"'/y;                    // what stands between the quote that ends the first and the second string
+function stringEnd(text, from, open) {
+  const quote = open.at(-1);
+  const limit = Math.min(text.length, from + MAX_STRING);
+  const next = (at) => { const end = quotedEnd(text, at, quote, open.length - 1, limit); return end === limit && limit < text.length ? REST : end; };
+  let to = next(from);
+  while (to < text.length && text[to] !== '\n') {
+    OPEN_QUOTE.lastIndex = to;
+    const close = OPEN_QUOTE.exec(text)[0];
+    const after = to + close.length;
+    let on = -1;            // where the string goes on, when this quote belongs to it
+    if (quote === '"' && text[to - 1] === '`') on = after;
+    else if (text.startsWith(close, after)) on = after + close.length;
+    else if (quote === "'" && testAt(JOINT, text, after)) on = JOINT.lastIndex;
+    if (on === -1) return to;
+    const further = next(on);
+    if (further === text.length || text[further] === '\n') return to;      // no quote after this one closes the string: it does
+    to = further;
+  }
+  return to;
+}
+/** The argument at `from`: [from, to, whether it stands in quotes]. The quotes may be escaped, as inside JSON. */
+function argument(text, from) {
+  OPEN_QUOTE.lastIndex = from;
+  const open = OPEN_QUOTE.exec(text)?.[0];
+  if (open) return [from + open.length, stringEnd(text, from + open.length, open), true];
+  BARE_ARG.lastIndex = from;
+  return [from, from + withoutTrailingPunctuation(BARE_ARG.exec(text)[0]).length, false];
+}
+/** A password given at `from`; `last`: no word follows it but the command's own options, so one that does is a sentence's. */
+function givenPassword(text, from, last = true) {
+  const [start, to, inQuotes] = argument(text, from);
+  if (to === REST) return [start, to];
+  const word = text.slice(start, to);
+  if (word === '' || standsIn(word)) return null;
+  if (!inQuotes && (word.startsWith('-') || FLAG_NOUN.test(word) || notTyped(word) || (last && /^[a-z]+$/.test(word) && testAt(WORD_AFTER, text, to)))) return null;
+  return [start, to];
+}
+/** The value at `from` that a command gives a name, by the judgement a value after NAME= gets. */
+function givenValue(text, name, from) {
+  if (!CREDENTIAL_NAME.test(name) || COUNTER_KEY.test(name)) return null;
+  const [start, to, inQuotes] = argument(text, from);
+  if (inQuotes) {
+    if (/[ \t]/.test(text[start] ?? '')) return null;      // as in quoted()
+    return to === REST || (to - start >= MIN_SECRET && !standsIn(text.slice(start, to))) ? [start, to] : null;
+  }
+  SETX_VALUE.lastIndex = from;
+  const value = withoutTrailingPunctuation(SETX_VALUE.exec(text)[0]);
+  return value.length < MIN_SECRET || standsIn(value) || NOT_A_VALUE.test(value) || FLAG_NOUN.test(value) ? null : [from, from + value.length];
+}
+const TRAILING = /[.,;)\]}]*/y;
+/**
+ * The password `given` when `after` matches where it ends. An unquoted one was cut before the punctuation that a sentence has
+ * after a word, and it may end in just that: when only the end of the whole word is followed so, the password is the whole word.
+ */
+function followedBy(after, text, given) {
+  if (testAt(after, text, given[1])) return given;
+  TRAILING.lastIndex = given[1];
+  TRAILING.test(text);
+  const end = TRAILING.lastIndex;
+  return testAt(after, text, end) ? [given[0], end] : null;
+}
+const SWITCHED_ON = '(?::\\\\*\\$true)?';                // -Force:$true is -Force
+const AS_PLAIN_TEXT = new RegExp(`\\\\*["']?(?:${NEXT}-Force${SWITCHED_ON})?${NEXT}-AsPlainText`, 'iy');
+/** The options that end a net user command: no word of a sentence comes after them. */
+const SWITCHES = new RegExp(`(?:${NEXT}/${ARG})+(?![^\\s"'\`;|&])(?!${NEXT}[A-Za-z])`, 'y');
+
+/**
+ * The name of a command, a pattern from there up to where the value starts, and what of the text is the value there.
+ * Git Bash makes a path of an argument that begins with one slash, so there a switch is written with two (//P, //pass:).
+ * That spelling has a row of its own, and every row of a command is read: one that has the switch in both loses neither value.
+ * @type {Array<[string, RegExp, (text:string, from:number, m:RegExpMatchArray)=>([number, number]|null)]>}
+ */
+const WINDOWS = [
+  // setx [/s host /u user /p password] [/m] NAME value
+  ['setx', new RegExp(`(?<![\\w-])setx${EXE}(?:${NEXT}(?://?|-)(?:m|[sup]${NEXT}${ARG})){0,4}${NEXT}\\\\*["']?([^\\s"'\\\\]+)\\\\*["']?${NEXT}`, 'iy'), (text, from, m) => givenValue(text, m[1], from)],
+  // [Environment]::SetEnvironmentVariable("NAME", "value"): what stands there without quotes is code
+  ['SetEnvironmentVariable', /SetEnvironmentVariable\(\s*\\*["']([^\s"'\\]+)\\*["']\s*,\s*(?=\\*["'])/iy, (text, from, m) => givenValue(text, m[1], from)],
+  // ConvertTo-SecureString "value" -AsPlainText: without that switch the string is an encrypted one
+  ['ConvertTo-SecureString', new RegExp(`ConvertTo-SecureString((?:${NEXT}-(?:AsPlainText|Force)${SWITCHED_ON}){0,2})${NEXT}(?:-String(?::|${NEXT}))?`, 'iy'), (text, from, m) => {
+    const given = /[$(@[]/.test(text[from] ?? '') ? null : givenPassword(text, from);
+    return given && (given[1] === REST || /plain/i.test(m[1]) ? given : followedBy(AS_PLAIN_TEXT, text, given));
+  }],
+  // sqlcmd and osql -P: their -p is another option. An option takes one word, -v also NAME=value after NAME=value.
+  ...[`-P${NO_CLOSING_QUOTE}(?:${NEXT})?|/P${NEXT}`, `//P${NEXT}`].map((flag) => ['sqlcmd|osql', new RegExp(`(?<![\\w-])(?:[Ss][Qq][Ll][Cc][Mm][Dd]|[Oo][Ss][Qq][Ll])(?:\\.[Ee][Xx][Ee])?\\\\*["']?(?:${NEXT}(?:[/-]${ARG}(?:${NEXT}(?![/-]|\\w+=)${ARG})?|\\w+=${ARG})){0,24}?${NEXT}(?:${flag})`, 'y'), (text, from) => givenPassword(text, from)]),
+  // cmdkey /pass:value, and the whole of it in quotes: "/pass:value"
+  ...['/', '(?://|-)'].map((slash) => ['cmdkey', new RegExp(`(?<![\\w-])cmdkey${EXE}(?:${NEXT}${ARG}){0,8}?${NEXT}(?:(\\\\*["'])${slash}pass:|${slash}pass:${NO_CLOSING_QUOTE})`, 'iy'), (text, from, m) => {
+    if (!m[1]) return givenPassword(text, from);
+    const to = stringEnd(text, from, m[1]);
+    return to === from || (to !== REST && standsIn(text.slice(from, to))) ? null : [from, to];
+  }]),
+  // net user NAME value [/options], or the value after them: from the name on, an option ends at a quote that closes the
+  // string around the command. The words are those of a sentence as well ("net user growth was strong"): one that
+  // could stand in it is a password only when the command's options, and no more words, come after it.
+  [String.raw`net(?:\.exe)?[\s"'^\u0060\\]+user`, new RegExp(`(?<![\\w.-])net${EXE}${NEXT}user(?:${NEXT}/${ARG}){0,8}${NEXT}(?![/<>])(${ARG})(?:${NEXT}/(?:\\w+:\\\\*"[^"\\n]*"|[^\\s"'\`;|&]+)){0,8}${NEXT}(?![/<>])`, 'iy'), (text, from, m) => {
+    const given = givenPassword(text, from, false);
+    if (!given || given[0] !== from) return given;          // nothing there, or in quotes
+    const word = text.slice(...given);
+    return followedBy(SWITCHES, text, given) ?? (word.length < MIN_SECRET || proseWord(word) || nameInSentence(word, m[1], text, given[1]) ? null : given);
+  }],
+  // PsExec [\\host | @file] [its options] -p value program …
+  ['psexec', new RegExp(`(?<![\\w-])psexec(?:64)?${EXE}(?:${NEXT}(?:(?=\\\\*["']?(?:\\\\\\\\|@))${ARG}|[/-](?:[uwrnag]${NEXT}(?![/-])${ARG}|i(?!\\S)(?:${NEXT}\\d+(?!\\S))?|(?![uwrnagip](?!\\S))${ARG}))){0,16}${NEXT}[/-]p${NEXT}`, 'iy'), (text, from) => givenPassword(text, from, false)],
+  [String.raw`az(?:\.cmd)?[\s^\u0060\\]+login`, new RegExp(`(?<![\\w.-])az(?:\\.cmd)?${NEXT}login(?:${NEXT}-${ARG}(?:${NEXT}(?!-)${ARG})?){0,16}?${NEXT}(?:-p${NO_CLOSING_QUOTE}(?:${NEXT})?|--password(?:=${NO_CLOSING_QUOTE}|${NEXT}))`, 'y'), (text, from) => givenPassword(text, from)],
+];
+// The names are looked for together, in one walk over the text, and a pattern is read only where its command stands.
+const COMMANDS = [...new Set(WINDOWS.map(([name]) => name))];
+const COMMAND = new RegExp(COMMANDS.map((name) => `(${name})`).join('|'), 'gi');
+const COMMAND_HINT = new RegExp(COMMAND.source, 'i');
+const LINE_END = /\n/g;
+/** The passwords given to the commands of Windows. @returns {Array<[number, number]>} see spansOf */
+function windowsPasswords(text) {
+  const found = [];
+  for (const named of text.matchAll(COMMAND)) {
+    const command = COMMANDS[named.findIndex((name, i) => i > 0 && name !== undefined) - 1];
+    for (const [name, pattern, read] of WINDOWS) {
+      if (name !== command) continue;
+      pattern.lastIndex = named.index;
+      const m = pattern.exec(text);
+      const span = m && read(text, pattern.lastIndex, m);
+      if (span) found.push(span);
+    }
+  }
+  found.sort((x, y) => x[0] - y[0]);
+  const lineEnd = following(LINE_END, text);
+  for (const span of found) if (span[1] === REST) span[1] = lineEnd(span[0])?.index ?? text.length;
+  return merged(found);
+}
 
 // ── reading the rules together ──────────────────────────────────────────────────────────────────
 // The rules are read one after another, each on the text the ones before it left: what a rule finds in a
@@ -616,25 +868,28 @@ function standIns(parts) {
 
 /**
  * A step of the masking. `read`: the edits it makes to the text as the steps before it left it. `every`: what
- * each of its rules finds in the text as written ([from, to), and true for an email).
- * @typedef {{read:(text:string)=>Array<[number, number, string]>, every:(text:string)=>Array<[number, number, boolean?]>}} Step
+ * each of its rules finds in the text as written ([from, to), and true for an email). `hint`: matches every text the
+ * step finds something in. It is asked once, of the text as written: a stand-in begins and ends with a character no hint
+ * matches (‹ ›), so masking makes no text a hint matches out of one it does not. `single`: one rule, which finds the same
+ * in the same text either way.
+ * @typedef {{read:(text:string)=>Array<[number, number, string]>, every:(text:string)=>Array<[number, number, boolean?]>, hint?:RegExp, single?:boolean}} Step
  */
 /** @param {(text:string)=>Array<[number, number]>} rule @returns {Step} */
-const step = (rule) => ({ read: (text) => rule(text).map(([from, to]) => [from, to, MASK]), every: rule });
+const step = (rule) => ({ read: (text) => rule(text).map(([from, to]) => [from, to, MASK]), every: rule, single: true });
 
 /**
  * The flags, line by line. Read one after another, each flag rule reads the line as the ones before it left it;
  * read on the text as written, each reads the line as written.
- * @type {Step}
+ * @param {FlagRule[]} rules @returns {Step}
  */
-const FLAGS = {
+const flags = (rules) => ({
   read(text) {
     if (!FLAG_HINT.test(text)) return [];
     const edits = [];
     for (const [start, end] of logicalLines(text)) {
       let line = text.slice(start, end);
       let parts = null;
-      for (const rule of FLAG_RULES) {
+      for (const rule of rules) {
         if (rule.on && !rule.on.test(line)) continue;
         const found = rule.spans(line);
         if (!found.length) continue;
@@ -650,23 +905,23 @@ const FLAGS = {
     const found = [];
     for (const [start, end] of logicalLines(text)) {
       const line = text.slice(start, end);
-      for (const rule of FLAG_RULES) {
+      for (const rule of rules) {
         if (!rule.on || rule.on.test(line)) for (const [from, to] of rule.spans(line)) found.push([start + from, start + to]);
       }
     }
     return found;
   },
-};
+});
 
 /** @type {Step[]} */
-const STEPS = [
+const FIRST = [
   step(keyBlocks),
-  ...TOKENS.map((re) => step((text) => spansOf(re, text))),
+  ...TOKENS.map((re) => step((text) => spansOf(re, text, (m) => (m.length > 1 && m[1] === undefined ? null : [m.index, m.index + m[0].length])))),
   step((text) => spansOf(SLACK_WEBHOOK, text, (m) => [m.index + m[1].length, m.index + m[0].length])),
   step((text) => spansOf(BASIC_AUTH, text, (m) => secretAt(m, m[1].length, m[2]))),
   step((text) => spansOf(URL_PASSWORD, text, (m) => secretAt(m, m[1].length, m[2]))),
   step((text) => spansOf(NETRC, text, (m) => wordAt(m, m[1].length, m[2]))),
-  FLAGS,
+  flags(FLAG_RULES),
   step(keyedValues),
 ];
 /** @type {Step} */
@@ -674,7 +929,57 @@ const EMAILS = {
   read: (text) => (mayHoldMail(text) ? spansOf(emailRule(), text).map(([from, to]) => [from, to, EMAIL_MASK]) : []),
   every: (text) => (mayHoldMail(text) ? spansOf(emailRule(), text).map(([from, to]) => [from, to, true]) : []),
 };
-const STEPS_WITH_EMAILS = [...STEPS, EMAILS];
+/**
+ * Read after everything above, emails too: a rule placed among those would change the text the ones after it read, and
+ * a match that only that text holds could be gone. Placed here, what the others mask stays masked.
+ * @type {Step[]}
+ */
+const LAST = [
+  { ...step((text) => spansOf(HEADED_TOKEN, text)), hint: HEAD_HINT },
+  { ...step(windowsPasswords), hint: COMMAND_HINT },
+  { ...flags(LAST_FLAG_RULES), hint: LAST_FLAG_HINT },
+  { ...step(escapedFlagValues), hint: ESCAPED_FLAG_HINT },
+];
+const STEPS = [...FIRST, ...LAST];
+const STEPS_WITH_EMAILS = [...FIRST, EMAILS, ...LAST];
+
+// ── the lines of a string ───────────────────────────────────────────────────────────────────────
+// In the text of a string (JSON, source code) a line starts right after an escape: \n as JSON writes a line break, \t,
+// \u000a, \x0a, with more backslashes when that string stands in another. The letter or digit an escape ends in is glued
+// to the word after it (\nghp_…, \ndocker login), and so is the letter that ends a terminal's colour code (ESC[33m, its ESC
+// as it is or written out); no rule starts inside a word. So a text with one of these in it is read once more with each
+// written as the blanks or the line break it stands for, as long as it was: what is found there stands at the same place
+// of the text as written, and is masked as well. That reading only adds to the others: in a path (C:\new\…) it takes a few
+// letters for escapes, which may mask more and never less.
+const COLOUR = String.raw`(?:\x1b|(?<!\\)\\+(?:u001[Bb]|x1[Bb]|e|0?33))\[[\d;:?]*[A-Za-z]`;
+const CODE = new RegExp(String.raw`${COLOUR}|(?<!\\)\\+(?:(?:r\\+)?n|[bfrt]|u([\dA-Fa-f]{4})|x([\dA-Fa-f]{2}))`, 'g');
+/** @param {string} code an escape or a colour code @returns {string} what it stands for, as long as the code */
+function spelled(code, wide, narrow, at, text) {
+  if (code.includes('[')) return ' '.repeat(code.length);
+  const hex = wide ?? narrow;
+  const char = hex ? String.fromCharCode(parseInt(hex, 16)) : code.endsWith('n') ? '\n' : ' ';
+  if (char === '\n') {
+    // A line that goes on in the next one: its own backslash is written twice, and so makes three of every one the escape has.
+    if (code.search(/[^\\]/) % 3 === 0) return '\\\n'.padStart(code.length);
+    if (/[\^`]/.test(text[at - 1] ?? '')) return '\n'.padEnd(code.length);
+  }
+  if (/\s/.test(char)) return char.padStart(code.length);
+  return code.slice(0, -1) + char;      // any other character: blanks before it would part the words around it
+}
+
+/** What the steps find in a text read that way. @param {(text:string)=>Step[]} reading the steps a text is read by */
+function inStrings(text, reading) {
+  const found = [];
+  const plain = text.replace(CODE, spelled);
+  if (plain === text) return found;
+  for (const { every } of reading(plain)) {
+    for (let [from, to, email] of every(plain)) {
+      while (to > from && plain[to - 1] === ' ' && text[to - 1] !== ' ') to -= 1;      // a value ends before an escape, not inside it
+      if (to > from) found.push([from, to, email]);
+    }
+  }
+  return found;
+}
 
 /** Ranges [from, to, email] in order, overlapping and touching ones made one; email only when all of them were. */
 function merged(ranges) {
@@ -690,28 +995,39 @@ const covered = (runs) => runs.reduce((n, [o, e]) => n + e - o, 0);
 /** @param {string} text @param {{emails?:boolean}} [opts] */
 export function redact(text, opts = {}) {
   if (typeof text !== 'string' || text === '') return text;
-  const steps = opts.emails ? STEPS_WITH_EMAILS : STEPS;
+  // V8 gives a pattern only so much room to go back over what it has matched, and throws where a run of millions of
+  // characters takes more. What could not be read is masked whole: nothing of it is shown, and no text throws.
+  try { return maskedBy(text, opts.emails ? STEPS_WITH_EMAILS : STEPS); } catch { return MASK; }
+}
+
+/** `text` as the steps leave it. @param {string} text @param {Step[]} all */
+function maskedBy(text, all) {
+  const reading = (written) => all.filter(({ hint }) => !hint || hint.test(written));
+  const steps = reading(text);
   let parts = null;
   let out = text;
   let first = -1;           // the first step that masked anything: it and those before it read the text as written
+  let seen = null;          // what it found there, unless it reads on in what it leaves (the flags)
   for (let k = 0; k < steps.length; k += 1) {
     const edits = steps[k].read(out);
     if (!edits.length) continue;
-    if (first === -1) first = k;
+    if (first === -1) { first = k; if (steps[k].single) seen = edits; }
     parts = splice(parts ?? [{ s: text, o: 0, e: text.length, cut: false }], edits);
     out = spell(parts);
   }
+  const found = inStrings(text, reading);
   // Where no rule finds anything, the text is as written, as before: a value is changed by masking exactly when it
   // was, and sealed() asks no more than that.
-  if (first === -1) return text;
-  // The steps before `first` found nothing in the text as written. `first` is read again: the flags read a line
-  // one rule after another. Where the text as written adds nothing, the reading one after another is shown as it is.
-  const masked = parts.filter((p) => p.cut && p.e > p.o).map((p) => [p.o, p.e, p.email]);
-  const found = [];
-  for (let k = first; k < steps.length; k += 1) for (const span of steps[k].every(text)) if (span[1] > span[0]) found.push(span);
+  if (first === -1 && !found.length) return text;
+  // The steps before `first` found nothing in the text as written. `first` is read again unless it is one rule: the flags read
+  // a line one rule after another. Where the text as written adds nothing, the reading one after another is shown as it is.
+  const masked = (parts ?? []).filter((p) => p.cut && p.e > p.o).map((p) => [p.o, p.e, p.email]);
+  if (first !== -1) for (let k = first; k < steps.length; k += 1) for (const span of (k === first && seen) || steps[k].every(text)) if (span[1] > span[0]) found.push(span);
+  // Backslashes alone before a quote are how a string writes that quote (-p \"…\"): a rule that takes them for the word there masks nothing by it.
+  const holds = ([o, e]) => !/^\\+$/.test(text.slice(o, e)) || !/["']/.test(text[e] ?? '');
   const before = merged(masked);
-  const after = merged([...masked, ...found]);
-  if (covered(after) === covered(before)) return out;
+  const after = merged([...masked, ...found].filter(holds));
+  if (masked.every(holds) && covered(after) === covered(before)) return out;
   let shown = '';
   let at = 0;
   for (const [o, e, email] of after) { shown += text.slice(at, o) + (email ? EMAIL_MASK : MASK); at = e; }

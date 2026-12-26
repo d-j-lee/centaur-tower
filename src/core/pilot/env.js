@@ -30,18 +30,18 @@
 
 /**
  * The credential and provider variables (GROUND-TRUTH §8): the switches that choose a provider, then the tokens, the key,
- * the profile, the federation rule (it signs in together with ANTHROPIC_ORGANIZATION_ID, which is no credential), the
- * gateway and the headers sent with every request, which can carry a gateway's token, then a provider's or the API's own
- * credentials: the Bedrock and Foundry keys and token, the Claude Platform on AWS key, the identity token file a
- * federation exchanges, and the descriptors an API key, an OAuth token or a gateway's token is read from. A name is here
- * when it can choose the credential or the provider a session runs with. Some are known from the executable's strings
- * alone, and what CLAUDE_CODE_USE_GATEWAY_AUTH does is not known: a name that turns out to choose nothing costs a
- * declaration, one that is missed lets a made session pick another account's credentials.
+ * the profile and the folder the profiles are in, the federation rule (it signs in together with ANTHROPIC_ORGANIZATION_ID,
+ * which is no credential), the gateway, the socket requests go through and the headers sent with every request, which can
+ * carry a gateway's token, then a provider's or the API's own credentials: the Bedrock and Foundry keys and token, the
+ * Claude Platform on AWS key, the identity token a federation exchanges and the file it is in, and the descriptors an API
+ * key, an OAuth token or a gateway's token is read from. A name is here when it can choose the credential or the provider
+ * a session runs with. Some are known from the executable's strings alone (GROUND-TRUTH §8 says which): a name that turns
+ * out to choose nothing costs a declaration, one that is missed lets a made session pick another account's credentials.
  */
 export const CREDENTIAL_VARS = Object.freeze([
-  'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'CLAUDE_CODE_USE_MANTLE', 'CLAUDE_CODE_USE_GATEWAY_AUTH',
-  'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_PROFILE', 'ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS',
-  'AWS_BEARER_TOKEN_BEDROCK', 'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_AUTH_TOKEN', 'ANTHROPIC_AWS_API_KEY', 'ANTHROPIC_IDENTITY_TOKEN_FILE',
+  'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'CLAUDE_CODE_USE_MANTLE', 'CLAUDE_CODE_USE_GATEWAY', 'CLAUDE_CODE_USE_GATEWAY_AUTH',
+  'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_PROFILE', 'ANTHROPIC_CONFIG_DIR', 'ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_UNIX_SOCKET', 'ANTHROPIC_CUSTOM_HEADERS',
+  'AWS_BEARER_TOKEN_BEDROCK', 'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_AUTH_TOKEN', 'ANTHROPIC_AWS_API_KEY', 'ANTHROPIC_IDENTITY_TOKEN', 'ANTHROPIC_IDENTITY_TOKEN_FILE',
   'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', 'CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR',
 ]);
 /** What the OS needs to run a program: Windows's, with where Claude Code finds Git Bash there, and every other platform's. */
@@ -96,7 +96,8 @@ export function credentialNames(env, options) {
 
 /**
  * The allow list for an account, or why there is none: a credential variable in `env` the account has not declared.
- * Refused, it has read no value.
+ * Refused, it has read no value. A caller passes on the plain variables a declared credential needs (a federation rule's
+ * ANTHROPIC_ORGANIZATION_ID, the Foundry resource), which this does not.
  * @param {object} env the tower's environment
  * @param {{platform:string, configDir:string, centaurHome:string, declared?:string[]}} options
  * @returns {{env:object}|{refused:'pilot_env_credential', names:string[]}}

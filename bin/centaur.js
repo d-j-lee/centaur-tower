@@ -127,11 +127,25 @@ function logHookLoadFailure(event, err) {
   } catch { /* nowhere to report to */ }
 }
 
+/**
+ * An output of this process for a text that ends it: help, the version, what is wrong with a command line. A reader that
+ * went away (`centaur --help | head -1`) has what it wanted; it is not an error. Windows can call it EOF, and a terminal
+ * that went away gives EIO, as a failing disk does: to a regular file it is the disk's. Any other failure still throws.
+ */
+function quietly(out) {
+  const gone = (code) => {
+    if (code !== 'EIO') return code === 'EPIPE' || code === 'EOF';
+    try { return !fs.fstatSync(out.fd).isFile(); } catch { return true; }
+  };
+  out.on('error', (err) => { if (!gone(err?.code)) throw err; });
+  return out;
+}
+
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
   // The hook entry point reads nothing but the event name: whatever else is on its line, it must not fail a session.
   // Help asked for in place of an event name (Claude Code always names one) is a person at a terminal: no stdin is read.
-  if (command === 'hook' && (rest[0] === '-h' || rest[0] === '--help')) { process.stdout.write(HELP); return; }
+  if (command === 'hook' && (rest[0] === '-h' || rest[0] === '--help')) { quietly(process.stdout).write(HELP); return; }
   // The wake waiter (D93): the second hook on Stop, in the background (asyncRewake). It reads the same Stop input, so it
   // must never reach the Stop hook's handler — the Stop would be handled twice (C1). It ends the process itself: 0, or 2
   // after a wake; a module that does not load ends it with 0, logged as the hook's are (CLAUDE.md rule 4).
@@ -148,16 +162,17 @@ async function main() {
     return;
   }
   const { parseArgs, UsageError, OPTIONS } = await import('../src/cli/args.js');
-  if (command === undefined || command === 'help' || command === '--help' || command === '-h') { process.stdout.write(HELP); return; }
-  if (command === '--version') { const { packageVersion } = await import('../src/cli/doctor.js'); process.stdout.write(`${packageVersion() ?? 'unknown version'}\n`); return; }
-  if (!Object.hasOwn(OPTIONS, command)) { process.stderr.write(`unknown command: ${command}\n\n${HELP}`); process.exitCode = 2; return; }
+  if (command === undefined || command === 'help' || command === '--help' || command === '-h') { quietly(process.stdout).write(HELP); return; }
+  if (command === '--version') { const { packageVersion } = await import('../src/cli/doctor.js'); quietly(process.stdout).write(`${packageVersion() ?? 'unknown version'}\n`); return; }
+  if (!Object.hasOwn(OPTIONS, command)) { quietly(process.stderr).write(`unknown command: ${command}\n\n${HELP}`); process.exitCode = 2; return; }
   // Asking for help never runs the command, wherever on the line it is asked.
-  if (rest.includes('-h') || rest.includes('--help')) { process.stdout.write(HELP); return; }
+  if (rest.includes('-h') || rest.includes('--help')) { quietly(process.stdout).write(HELP); return; }
   // `centaur brief <session>`: the session may come first, without its option name.
   const args = command === 'brief' && rest[0] && !rest[0].startsWith('-') ? ['--session', ...rest] : rest;
   let opts;
   try { opts = parseArgs(args, OPTIONS[command]); } catch (err) {
     if (!(err instanceof UsageError)) throw err;
+    quietly(process.stderr);
     // The status line's command line sits in settings.json, and Claude Code shows nothing of a command that fails:
     // its mistake is said in the line itself, and it exits 0. With --setup a person typed it: a usage error like any other.
     if (command === 'statusline') { const { refuseStatusline } = await import('../src/cli/statusline.js'); process.exitCode = refuseStatusline(err.message, { typed: args.includes('--setup') }); return; }
@@ -217,7 +232,7 @@ async function main() {
         setTimeout(() => process.exit(), 2000).unref();
       } catch (err) {
         if (!(err instanceof UsageError)) throw err;
-        process.stderr.write(`centaur cockpit: ${err.message} — see centaur --help\n`);
+        quietly(process.stderr).write(`centaur cockpit: ${err.message} — see centaur --help\n`);
         process.exitCode = 2;
       }
       break;

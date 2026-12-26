@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fake, load } from '../helpers.js';
+import { fake, load, endWithNoText } from '../helpers.js';
 import { buildStory } from '../../src/core/story.js';
 import { inferStatus } from '../../src/core/status.js';
 import { attentionFor } from '../../src/core/attention.js';
@@ -132,6 +132,16 @@ test('what the live line shows: where the session stands and what it is doing no
   assert.deepEqual([live.state, live.phase, live.tool.label], ['working', '빌드를 확인합니다.', 'npm run build']);
 });
 
+test('a finished session\'s live line says what its rows say: the report nobody has read, before any words a turn nobody typed said to go on; no words where the last turn left none', () => {
+  const f = fake().prompt('go').say('빌드를 확인합니다.').tool('Read', { file_path: `${P}a.js` }, { text: 'x' }).end('끝냈습니다. 배포할까요?').tick(SEC);
+  const own = liveOf(view(f));
+  assert.deepEqual([own.reason, own.phase], ['turn_done', '빌드를 확인합니다.'], 'its last turn\'s own report: the end line has it');
+  endWithNoText(f.wake('task', { taskId: 'w1', status: 'completed' }).say('결과를 봅니다.').tool('Read', { file_path: `${P}b.js` }, { text: 'x' }));
+  const at = (seenTs) => { const { reason, phase } = liveOf(view(f, { registry: { alive: true, status: 'idle', updatedAt: load(f).lastTs + 1 }, ctx: { seenTs } })); return [reason, phase]; };
+  assert.deepEqual(at(0), ['turn_done', '끝냈습니다. 배포할까요?']);
+  assert.deepEqual(at(Infinity), ['turn_done', null]);
+});
+
 test('a check that passed is named by its own command; one that hid its result by the line it was typed on, not the first line', () => {
   const f = fake().prompt('go').say('고칩니다.')
     .tool('Edit', { file_path: `${P}a.js`, old_string: 'a', new_string: 'b' })
@@ -226,6 +236,132 @@ test('a turn that ended without a closing text is told as ended once', () => {
   assert.ok(!observe(mem, view(f)).some((b) => b.kind === 'end'));
 });
 
+test('a report the session was compacted after is its turn\'s end once: the next turn does not end it again, nor say it left none', () => {
+  const ends = (beats) => beats.filter((b) => b.kind === 'end').map((b) => [b.turn, b.state, b.report]);
+  const tasks = (f) => f.tool('TodoWrite', { todos: [{ content: 'a', status: 'pending' }] }, { text: 'ok' });
+  for (const depth of ['phase', 'turn']) {
+    const look = (mem, f) => observe(mem, view(f), { depth });
+    const f = read(fake().prompt('go'), 'a.js').end('고쳤습니다.');
+    const mem = newMemory();
+    assert.deepEqual(ends(look(mem, f)), [[1, 'done', '고쳤습니다.']]);
+    f.compact();
+    assert.deepEqual(ends(look(mem, f)), [], 'the compaction is no end');
+    f.compact().prompt('다음').end('했습니다.');
+    const next = look(mem, f);
+    assert.deepEqual(ends(next), [[2, 'done', '했습니다.']], `${depth}: only the new turn's`);
+    // First seen after the compaction: the turn is told as ended at once, with the report it had.
+    const late = newMemory();
+    const g = read(fake().prompt('go'), 'a.js').end('고쳤습니다.').compact();
+    assert.deepEqual(ends(look(late, g)), [[1, 'done', '고쳤습니다.']], `${depth}: at rest after the compaction`);
+    g.prompt('다음');
+    assert.deepEqual(look(late, g).map((b) => [b.kind, b.turn]), [['turn', 2]], `${depth}: only the new turn`);
+    assert.deepEqual(look(newMemory(), g).map((b) => [b.kind, b.turn]), [['hello', undefined], ['turn', 2]], `${depth}: history to a first look at the next turn`);
+    // Work after the report is the turn's too, a call that only keeps the task list among it, and so is a compaction of a
+    // turn at work: with no text after it, the turn ends without a report.
+    const quiet = {
+      'a call after the compaction': read(fake().prompt('go').end('고쳤습니다.').compact(), 'b.js'),
+      'the task list after the report': tasks(fake().prompt('go').end('고쳤습니다.')),
+      'no report before the compaction': read(fake().prompt('go'), 'b.js').compact(),
+    };
+    for (const [what, h] of Object.entries(quiet)) {
+      const on = newMemory();
+      look(on, h);
+      h.prompt('다음');
+      assert.deepEqual(ends(look(on, h)), [[1, 'done', null]], `${depth}: ${what}`);
+    }
+    // With a compaction as well, the story the feed reads shows no such call: here the report is told as the end, though the
+    // page, which reads the events, says the turn left none (status.js reportTold).
+    const listed = { 'the task list, then a compaction': tasks(fake().prompt('go').end('고쳤습니다.')).compact(), 'a compaction, then the task list': tasks(fake().prompt('go').end('고쳤습니다.').compact()) };
+    for (const [what, h] of Object.entries(listed)) {
+      const v = view(h, { registry: { alive: true, status: 'idle', updatedAt: load(h).lastTs + 1 } });
+      assert.equal(v.status.noReport, true, what);
+      const on = newMemory();
+      assert.deepEqual(ends(observe(on, v, { depth })), [[1, 'done', '고쳤습니다.']], `${depth}: ${what}`);
+      h.prompt('다음');
+      assert.deepEqual(ends(look(on, h)), [], `${depth}: ${what}, once`);
+    }
+    // Where the feed saw the call come after the report before the compaction did, it knows, as the page does: the report is
+    // not told again as the end.
+    for (const seen of [false, true]) {
+      const on = newMemory();
+      const h = fake().prompt('go').end('고쳤습니다.');
+      if (seen) look(on, h);
+      look(on, tasks(h));
+      assert.deepEqual(ends(look(on, h.compact())), [], `${depth}: quiet alone is no end`);
+      assert.deepEqual(ends(look(on, h.prompt('다음'))), [[1, 'done', null]], `${depth}: the report told ${seen ? 'as an end' : 'as a phase'} before the call`);
+    }
+    // Cut after the compaction: that is told, as any cut is.
+    const cut = newMemory();
+    const c = fake().prompt('go').end('고쳤습니다.');
+    look(cut, c);
+    c.compact().raw({ type: 'user', message: { role: 'user', content: '[Request interrupted by user]' } });
+    assert.deepEqual(ends(look(cut, c)).map((x) => x[1]), ['interrupted'], depth);
+  }
+});
+
+test('a report said beside a call that only keeps the task list is told as its turn\'s end once, when the turn ends: not while the model may go on, nor again with the next prompt', () => {
+  const said = '고쳤고 테스트도 통과합니다.';
+  const at = (f, status) => view(f, { registry: { alive: true, status, updatedAt: load(f).lastTs + 1 } });
+  for (const depth of ['phase', 'turn']) {
+    const mem = newMemory();
+    const f = read(fake().prompt('고쳐 줘'), 'a.js').say(said);
+    /** What a look tells of these words, and of any end. */
+    const look = (status) => observe(mem, at(f, status), { depth }).filter((b) => b.kind === 'end' || b.title === said).map((b) => [b.kind, b.turn, b.report ?? b.title]);
+    assert.deepEqual(look('busy'), [], `${depth}: said, the call beside it not there yet`);
+    f.tool('TodoWrite', { todos: [{ content: 'a', status: 'completed' }] }, { text: 'ok' });
+    assert.deepEqual(look('busy'), [], `${depth}: the list kept, the turn still open`);
+    assert.deepEqual([look('idle'), endWithNoText(f) && look('idle')], [[], [['end', 1, said]]], `${depth}: over`);
+    assert.deepEqual(look('idle'), [], `${depth}: once`);
+    f.prompt('다음');
+    assert.deepEqual(look('busy'), [], `${depth}: not again with the next prompt`);
+    // No registry says whether the session is at work: a message with no stop reason yet is one still being written.
+    const alone = newMemory();
+    const g = fake().prompt('고쳐 줘').say(said).tool('TodoWrite', { todos: [{ content: 'a', status: 'completed' }] }, { text: 'ok' });
+    const ends = () => observe(alone, view(g), { depth }).filter((b) => b.kind === 'end').map((b) => b.report);
+    g.openMsg = null;
+    g.block({ type: 'thinking', thinking: '…', signature: 'sig' }, null);
+    g.tick(20 * SEC);
+    assert.deepEqual(ends(), [], `${depth}: the closing message's thought is in, its text is not`);
+    g.block({ type: 'text', text: '모두 끝났습니다.' }, 'end_turn');
+    assert.deepEqual(ends(), ['모두 끝났습니다.'], `${depth}: one end, the text's`);
+  }
+});
+
+test('a report the session was compacted after is told by its turn\'s end alone, before the compaction; only a turn that goes on tells it as a phase', () => {
+  const told = (beats) => beats.filter((b) => b.kind !== 'hello' && b.kind !== 'done').map((b) => (b.kind === 'phase' ? `${b.src} ${b.title ?? ''}`.trim() : b.kind === 'turn' ? `turn ${b.turn}` : `${b.kind} ${b.report}`));
+  const busy = (f) => view(f, { registry: { alive: true, status: 'busy', updatedAt: load(f).lastTs } });
+  const worked = () => read(fake().prompt('go'), 'a.js');
+  const opened = (f) => { const mem = newMemory(); observe(mem, busy(f)); return mem; };
+  // The report, the compaction and the next prompt all between two looks.
+  const one = worked();
+  let mem = opened(one);
+  one.end('고쳤습니다.').compact().prompt('다음');
+  assert.deepEqual(told(observe(mem, busy(one))), ['end 고쳤습니다.', 'compact', 'turn 2']);
+  // Watch started after the compaction: at rest the end is told at once, handing the turn back.
+  const late = worked().end('고쳤습니다.').compact();
+  const first = observe(newMemory(), view(late));
+  assert.deepEqual(told(first), ['turn 1', 'end 고쳤습니다.', 'compact']);
+  assert.equal(first.find((b) => b.kind === 'end').yourTurn, true);
+  // While the session is at work, the report waits for what comes, as a closing text does.
+  for (const [what, on, want] of [
+    ['the turn ends', (f) => f.prompt('다음'), ['end 고쳤습니다.', 'compact', 'turn 2']],
+    ['the turn goes on', (f) => read(f, 'b.js'), ['report 고쳤습니다.', 'compact']],
+  ]) {
+    const f = worked();
+    mem = opened(f);
+    f.end('고쳤습니다.').compact();
+    assert.deepEqual(told(observe(mem, busy(f))), [], what);
+    on(f);
+    assert.deepEqual(told(observe(mem, busy(f))), want, what);
+  }
+  // A turn already told as cut has no second end to tell the report: the phase does.
+  const esc = (f) => f.raw({ type: 'user', message: { role: 'user', content: '[Request interrupted by user]' } });
+  const cut = esc(worked());
+  mem = opened(cut);
+  esc(cut.end('고쳤습니다.').compact());
+  assert.deepEqual(told(observe(mem, view(cut))), ['report 고쳤습니다.', 'compact']);
+});
+
 // ── what 0.5.0 adds to the feed: the states of D86–D87, the stop of D85, a headless session's denials (H8) ───────────
 const MIN = 60 * SEC;
 const HOUR = 60 * MIN;
@@ -248,7 +384,7 @@ test('a turn a usage limit stopped ends saying whether Claude Code will continue
 
 test('the live line of a turn a usage limit stopped says Claude Code continues on its own where it is expected to, as the glance and the strip do (D87, D46)', async () => {
   const { liveLine, glanceLine } = await import('../../web/js/words.js');
-  const { glanceOf } = await import('../../src/core/fleet.js');
+  const { glanceOf } = await import('../../src/core/glance.js');
   const { setLang } = await import('../../web/js/i18n.js');
   setLang('en');
   try {
@@ -275,6 +411,20 @@ test('the live line of a turn a usage limit stopped says Claude Code continues o
     assert.equal(Object.hasOwn(liveSignalOf({ code: 'rate_limited', level: 2, until: 1 }), 'auto'), false);
     assert.match(said(liveLine(plain, now)), /lifts at (?:\d{1,2}\/\d{1,2} )?\d\d:\d\d/);
   } finally { setLang('ko'); }
+});
+
+test('an earlier turn that died on an API error is told as a failed turn, not as a report, when its end is first seen with the next turn open', () => {
+  const ways = {
+    'API Error: 529': (f, text) => { f.openMsg = null; f.block({ type: 'text', text }, 'stop_sequence').isApiErrorMessage = true; f.openMsg = null; return f.tick(500); },
+    'You have hit your limit.': (f) => f.rateLimited(), '끝냈습니다.': (f, text) => f.end(text),
+  };
+  for (const [text, end] of Object.entries(ways)) {
+    const f = read(fake().prompt('go'), 'a.js');
+    const mem = newMemory();
+    observe(mem, view(f));
+    const ends = observe(mem, view(end(f, text).prompt('이어서'))).filter((b) => b.kind === 'end').map((b) => [b.turn, b.failed, b.report]);
+    assert.deepEqual(ends, [[1, text !== '끝냈습니다.', text]]);
+  }
 });
 
 test('a wake turn whose limit lifted with nobody continuing is told in full, as a failed one is: never folded into a line', () => {

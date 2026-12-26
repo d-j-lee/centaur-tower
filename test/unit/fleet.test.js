@@ -7,7 +7,8 @@ import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { attentionScore } from '../../src/core/attention.js';
-import { glanceOf, glanceEntries, fleetOf, awayDigest, chime, accountBand, accountBands, accountRate } from '../../src/core/fleet.js';
+import { fleetOf, awayDigest, chime, accountBand, accountBands, accountRate } from '../../src/core/fleet.js';
+import { glanceOf, glanceEntries } from '../../src/core/glance.js';
 
 const P = '/work/shop-api/';
 const NOW = T0 + 10 * 60_000;
@@ -55,6 +56,17 @@ test('a glance entry says each state with its basis, the top signal by urgency, 
   const bare = await rowsOf([fake({ cwd: '/work/web' }).prompt('대시보드').say('살펴봅니다.').tool('Read', { file_path: '/work/web/a.js' }, { text: 'x' })], { registry: false });
   assert.deepEqual([glanceOf(bare[0], { now: NOW }).basis, bare[0].status.basis], ['inferred', 'inferred']);
   assert.equal(glanceOf({ ...bare[0], status: { ...bare[0].status, basis: 'made up' } }, { now: NOW }).basis, 'inferred', 'anything but observed is inferred');
+});
+
+test('a glance entry of a turn that left no text says none of the words said before its end as the session\'s own; its task stays', () => {
+  const row = (noReport, activity) => ({ id: 'a1', label: 'shop-api', status: { state: 'your_turn', reason: 'turn_done', basis: 'observed', ...(noReport ? { noReport } : {}) }, activity });
+  const intent = (...a) => glanceOf(row(...a)).intent;
+  assert.equal(intent(true, { task: null, said: '원장을 정리했습니다.' }), null);
+  assert.equal(intent(true, { task: '배포 스크립트 고치기', said: '원장을 정리했습니다.' }), '배포 스크립트 고치기');
+  assert.equal(intent(false, { task: null, said: '원장을 정리했습니다.' }), '원장을 정리했습니다.');
+  // A report still unread, with words said since: the report is what it says.
+  const unread = row(false, { task: null, said: '결과를 봅니다.' });
+  assert.equal(glanceOf({ ...unread, status: { ...unread.status, report: '원장을 정리했습니다.' } }).intent, '원장을 정리했습니다.');
 });
 
 test('a glance entry carries the desk\'s counts and the approvals by rule, time and what allow does only; it clips titles at 80 and intentions at 120', async () => {

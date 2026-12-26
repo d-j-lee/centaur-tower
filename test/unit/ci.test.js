@@ -25,6 +25,8 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const YML = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
 const LAB = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'win-probe.yml'), 'utf8');
 
+/** The line that names a job, with a comment after the name or without one. */
+const JOB = /^ {2}([A-Za-z0-9_-]+):(?: +#.*)?\s*$/;
 /** The jobs of the workflow, each with its steps as written: the lines of each `- ` item under `steps:`. */
 function jobsOf(yml) {
   const jobs = {};
@@ -32,8 +34,8 @@ function jobsOf(yml) {
   let steps = null;
   for (const line of yml.split('\n')) {
     if (/^jobs:\s*$/.test(line)) { inJobs = true; continue; }
-    if (/^\S/.test(line)) inJobs = false;
-    const job = inJobs && /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
+    if (/^[^\s#]/.test(line)) inJobs = false;
+    const job = inJobs && JOB.exec(line);
     if (job) { steps = []; jobs[job[1]] = steps; continue; }
     if (!steps) continue;
     if (/^ {6}- /.test(line)) steps.push([line.slice(8)]);
@@ -41,15 +43,16 @@ function jobsOf(yml) {
   }
   return jobs;
 }
-/** A step's `run: |` block, dedented; null when it has none. */
+/** A step's `run: |` block (a comment may follow the bar), dedented; null when it has none. */
 function runOf(step) {
-  const at = step.findIndex((l) => /^run: \|\s*$/.test(l));
+  const at = step.findIndex((l) => /^run: \|(?: +#.*)?\s*$/.test(l));
   if (at < 0) return null;
   const body = [];
   for (const l of step.slice(at + 1)) { if (l.trim() && !/^ {2}/.test(l)) break; body.push(l.slice(2)); }
   return `${body.join('\n').replace(/\n+$/, '')}\n`;
 }
-const field = (step, key) => step.map((l) => new RegExp(`^(?:- )?${key}: (.*)$`).exec(l)?.[1]).find((v) => v !== undefined) ?? null;
+/** A step's own value for a key, without the blanks and the comment after it; null when it has none. */
+const field = (step, key) => step.map((l) => new RegExp(`^(?:- )?${key}: (.*?)(?: +#.*)?\\s*$`).exec(l)?.[1]).find((v) => v !== undefined) ?? null;
 /** Each job's own time limit, in minutes (its `timeout-minutes`); null when it has none. */
 function jobLimits(yml) {
   const out = {};
@@ -57,8 +60,8 @@ function jobLimits(yml) {
   let job = null;
   for (const line of yml.split('\n')) {
     if (/^jobs:\s*$/.test(line)) { inJobs = true; continue; }
-    if (/^\S/.test(line)) inJobs = false;
-    const named = inJobs && /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
+    if (/^[^\s#]/.test(line)) inJobs = false;
+    const named = inJobs && JOB.exec(line);
     if (named) { job = named[1]; out[job] = null; continue; }
     const limit = job && /^ {4}timeout-minutes: (\d+)\b/.exec(line);
     if (limit) out[job] = Number(limit[1]);
@@ -86,8 +89,8 @@ function jobKeys(yml) {
   let job = null;
   for (const line of yml.split('\n')) {
     if (/^jobs:\s*$/.test(line)) { inJobs = true; continue; }
-    if (/^\S/.test(line)) inJobs = false;
-    const named = inJobs && /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
+    if (/^[^\s#]/.test(line)) inJobs = false;
+    const named = inJobs && JOB.exec(line);
     if (named) { job = named[1]; out[job] = {}; continue; }
     const kv = job && inJobs && /^ {4}([a-z-]+):(?: (.*?))?\s*(?:#.*)?$/.exec(line);
     if (kv) out[job][kv[1]] = kv[2] ?? '';
@@ -100,11 +103,11 @@ function jobKeys(yml) {
  */
 function jobText(yml, name) {
   const lines = yml.split('\n');
-  const at = lines.findIndex((l) => l === `  ${name}:`);
+  const at = lines.findIndex((l) => JOB.exec(l)?.[1] === name);
   if (at < 0) return '';
   let start = at;
   while (start > 0 && /^ {2}#/.test(lines[start - 1])) start--;
-  const end = lines.findIndex((l, i) => i > at && (/^ {2}[A-Za-z0-9_-]+:\s*$/.test(l) || /^\S/.test(l)));
+  const end = lines.findIndex((l, i) => i > at && (JOB.test(l) || /^[^\s#]/.test(l)));
   let stop = end < 0 ? lines.length : end;
   while (stop > at + 1 && /^ {2}#/.test(lines[stop - 1])) stop--;
   return lines.slice(start, stop).join('\n');
@@ -120,6 +123,49 @@ function blockOf(yml, name) {
     if (kv) out[kv[1]] = kv[2];
   }
   return out;
+}
+/**
+ * A workflow's keys outside its scripts, in order, each with the keys above it (an item of a list by its number) and its
+ * value. This is no YAML parser: it reads the one way ci.yml is written, and what it cannot read so is in `unread` rather
+ * than passed over, for YAML might find a key there. That way is `key: value` on one line, `key:` over the lines under it,
+ * `- ` before an item's first key, and `run: |` over a script: so not a quoted key, a blank before the colon, a value on
+ * the next line, a {…} or an alias, nor any character outside printable ASCII, since YAML ends a line at some of them.
+ */
+const PLAIN = /^ *(- )?([A-Za-z][\w-]*):(?: ([^\s#&*!|>'"%@`{[?-].*?|\{\}|\[[\w., -]*\]|\|))?(?: +#.*)?$/;
+function keysOf(yml) {
+  const keys = [];
+  const unread = [];
+  let above = [];        // the keys and items this line may stand under, each with its column
+  let script = null;     // the column of the key whose script (`run: |`) these lines are
+  let items = 0;
+  for (const line of yml.split('\n')) {
+    if (/[^ -~]/.test(line)) { unread.push(line); continue; }
+    const col = line.search(/\S/);
+    if (col < 0 || (script !== null && col > script)) continue;
+    script = null;
+    if (line[col] === '#') continue;
+    const [, item, key, value = ''] = PLAIN.exec(line) ?? [];
+    if (!key) { unread.push(line); continue; }
+    above = above.filter((a) => a.col < col);
+    if (item) above.push({ col, is: items++ });
+    keys.push({ above: above.map((a) => a.is), key, value });
+    above.push({ col: item ? col + 2 : col, is: key });
+    if (value === '|') script = item ? col + 2 : col;
+  }
+  return { keys, unread };
+}
+/**
+ * What could keep a job or a step from deciding, each as `where > key: value`: every `if`, `continue-on-error`, `shell`
+ * and `defaults` of the workflow, a step's by its name (or by what it runs), and every line keysOf could not read.
+ */
+function waysOut(yml) {
+  const { keys, unread } = keysOf(yml);
+  const nameOf = (item) => ['name', 'run', 'uses'].map((key) => keys.find((k) => k.key === key && k.above.at(-1) === item)?.value).find(Boolean) ?? 'a step with no name';
+  const found = keys.filter(({ key }) => /^(?:if|continue-on-error|shell|defaults)$/i.test(key)).map(({ above, key, value }) => {
+    const where = above.filter((a) => a !== 'jobs' && a !== 'steps').map((a) => (typeof a === 'number' ? nameOf(a) : a));
+    return [...where, `${key}: ${value}`.trimEnd()].join(' > ');
+  });
+  return [...found, ...unread.map((line) => `not read (printable ASCII only, one key a line; no quoted, flow or folded value), write it plainly: ${line.trim()}`)];
 }
 /** An `if:` as GitHub reads it: without the ${{ }} that YAML needs around an expression starting with `!`. */
 const condOf = (step) => (field(step, 'if') ?? '').replace(/^\$\{\{\s*(.*?)\s*\}\}$/, '$1');
@@ -223,7 +269,7 @@ test('CI runs on Windows runners only (D101): check and render on Node 22 and 26
   const matrices = {};
   let job = null;
   for (const line of YML.split('\n')) {
-    const named = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
+    const named = JOB.exec(line);
     if (named) { job = named[1]; matrices[job] = {}; continue; }
     const kv = job && /^ {8}(os|node): \[(.*)\]\s*$/.exec(line);
     if (kv) matrices[job][kv[1]] = kv[2].split(',').map((v) => v.trim());
@@ -231,6 +277,12 @@ test('CI runs on Windows runners only (D101): check and render on Node 22 and 26
   assert.deepEqual(matrices.check, { os: ['windows-latest'], node: ['22', '26'] });
   assert.deepEqual(matrices.render, { os: ['windows-latest'], node: ['22', '26'] });
   assert.deepEqual(matrices.e2e, { os: ['windows-latest'] });
+  // Nothing else in a matrix: an `exclude:` would drop one of those runs, an `include:` add or change one.
+  const { keys } = keysOf(YML);
+  const inMatrix = (name) => keys.filter((k) => k.above.join(' > ') === `jobs > ${name} > strategy > matrix`).map((k) => k.key);
+  assert.deepEqual(['check', 'render', 'e2e'].map(inMatrix), [['os', 'node'], ['os', 'node'], ['os']]);
+  const nodeOf = (name) => keys.filter((k) => k.above[1] === name && k.key === 'node-version').map((k) => [k.above.at(-1), k.value]);
+  for (const name of ['check', 'render']) assert.deepEqual(nodeOf(name), [['with', '${{ matrix.node }}']], `${name} on its matrix's Node`);
   const setup = JOBS.e2e.find((st) => /actions\/setup-node/.test(st[0]));
   assert.equal(setup && setup.map((l) => /^\s*node-version: (.*)$/.exec(l)?.[1]).find(Boolean), '26', 'e2e on Node 26');
   // The install walk: one Windows runner, no matrix, on the lowest Node the README admits (package.json's engines).
@@ -242,21 +294,71 @@ test('CI runs on Windows runners only (D101): check and render on Node 22 and 26
   assert.doesNotMatch(YML, /ubuntu|macos/i, 'no other runner anywhere in the workflow');
 });
 
-test('every job of the workflow but ci quality and the push-only ones has a report step that posts its failure on the pull request', () => {
-  assert.deepEqual(Object.keys(JOBS), ['check', 'render', 'e2e', 'install', 'quality', 'ledger']);
+// A comment may follow a job's name. Read past, the job would count as more steps of the one above it, and nothing below
+// would ask whether ci quality waits for it. Nor does a comment at the left margin end the jobs: YAML passes over it, and
+// a job below it runs as any other does.
+test('a comment after a job\'s name, or at the left margin under it, hides no job: its steps, its keys, its limit and its text are read as without it', () => {
+  for (const [yml, jobs] of [[YML, JOBS], [LAB, LAB_JOBS]]) {
+    for (const job of Object.keys(jobs)) {
+      for (const note of ['   # a note: on it', '\n# a note: at the margin']) {
+        const noted = yml.replace(new RegExp(`^  ${job}:.*$`, 'm'), () => `  ${job}:${note}`);
+        assert.notEqual(noted, yml, job);
+        assert.deepEqual([jobsOf(noted), jobKeys(noted), jobLimits(noted)], [jobs, jobKeys(yml), jobLimits(yml)], `${job}:${note}`);
+        const below = (text) => text.split('\n').filter((l) => !l.startsWith(`  ${job}:`) && !l.startsWith('# a note'));
+        for (const name of Object.keys(jobs)) assert.deepEqual(below(jobText(noted, name)), below(jobText(yml, name)), `${job}:${note}, ${name}'s text`);
+      }
+    }
+  }
+  // A job after the last one, under such a comment, is one more.
+  const more = `${YML}\n# One more.\n  one-more:\n    timeout-minutes: 5\n    uses: ./.github/workflows/one-more.yml\n`;
+  for (const read of [jobsOf, jobKeys, jobLimits]) assert.deepEqual(Object.keys(read(more)), [...Object.keys(JOBS), 'one-more'], read.name);
+});
+
+/** The reporting jobs whose last step is not the one that posts the report. */
+const notReportLast = (jobs) => REPORTING.filter((job) => !runOf(jobs[job].at(-1))?.includes('gh pr comment'));
+test('every job of the workflow but ci quality and the push-only ones has a report step that posts its failure on the pull request, as its last step', () => {
+  const names = Object.keys(JOBS);
+  assert.deepEqual(names, ['check', 'render', 'e2e', 'install', 'quality', 'ledger'], `ci.yml's jobs are ${names.join(', ')}: name a new one here. One that runs on a pull request goes in ci quality's needs (left out, its failure blocks nothing) and gets a time limit and a last step that posts its failure; one that runs on a push to main alone goes in PUSH_ONLY`);
   assert.deepEqual(Object.keys(REPORTS), ['check', 'render', 'e2e', 'install']);
   for (const [job, script] of Object.entries(REPORTS)) assert.ok(script, `${job}: no step runs gh pr comment`);
+  const early = notReportLast(JOBS);
+  assert.deepEqual(early, [], `${early.join(', ')}: move the step that posts the failure to the end of the job. Its if: is failure(), which is false until a step above it has failed, so a failure below it is never posted`);
+  // The rule on the same steps with each job's last one first: the report is there, and not last.
+  assert.deepEqual(notReportLast(Object.fromEntries(REPORTING.map((job) => [job, [JOBS[job].at(-1), ...JOBS[job].slice(0, -1)]]))), REPORTING);
   // ci quality fails only when a job it waits for did not succeed, and that job's report is already on the pull request.
   assert.deepEqual((JOBS[GATHER] ?? []).map(runOf).filter((r) => r?.includes('gh pr comment')), [], 'ci quality posts no report');
   for (const job of PUSH_ONLY) assert.ok(!JOBS[job].some((s) => /gh pr comment/.test(s.join('\n'))), `${job}: runs on a push to main, where there is no pull request to post on`);
 });
 
-// On a pull request, a newer push makes the older run useless, so it is cancelled. Nothing else is: a run on main is
-// the record that the merged tree passed (0.6.0's push run started 55 s after 0.5.3's rerun on main had ended), and
-// the merge queue runs each group once. A group per ref is not enough even with cancelling off for main: a group holds
-// one waiting run, and the next push to main would replace it. So the group is the pull request's number, or else the
-// run's own id. The merge queue (merge_group) runs CI as a pull request does, so a ruleset can require it there.
-test('CI runs on a push to main, a pull request and the merge queue, and only a newer push to a pull request cancels a run', () => {
+const setsNode = (step) => /^actions\/setup-node@/.test(field(step, 'uses') ?? '');
+/**
+ * The steps that run something before the job's setup-node step has, by name or by what they run; every one when the job
+ * has no such step. They run on whatever Node the runner has.
+ */
+const beforeNode = (steps) => {
+  const at = steps.findIndex(setsNode);
+  return steps.slice(0, at < 0 ? steps.length : at).filter((s) => field(s, 'run') !== null).map((s) => field(s, 'name') ?? field(s, 'run'));
+};
+// The install and ledger jobs have the order of all their steps in tests of their own, below.
+test('the check, render and e2e jobs run nothing before their setup-node step: a suite above it would test the runner\'s own Node, the same one in both runs of a matrix', () => {
+  for (const job of ['check', 'render', 'e2e']) {
+    const steps = JOBS[job];
+    assert.deepEqual(beforeNode(steps), [], `${job}: move the setup-node step above these, which run on whatever Node the runner has`);
+    // The rule on the steps in another order, and without that step: every step that runs something is found.
+    const others = steps.filter((s) => !setsNode(s));
+    const running = others.filter((s) => s.some((l) => /^run: /.test(l)));
+    assert.ok(running.length >= 2, `${job}: its suite and its report`);
+    for (const order of [[...others, ...steps.filter(setsNode)], others]) assert.equal(beforeNode(order).length, running.length, job);
+  }
+});
+
+// On a pull request, a newer push makes the older run useless, so it is cancelled. The group is the pull request's, so
+// any other run of it does the same: a reopening, or a re-run of an older run. Outside a pull request the group cancels
+// nothing: a run on main is the record that the merged tree passed (0.6.0's push run started 55 s after 0.5.3's rerun on
+// main had ended). A group per ref is not enough even with cancelling off for main: by default a group holds one waiting
+// run, and the next push to main would replace it. So the group is the pull request's number, or else the run's own id.
+// A merge queue (merge_group) would run CI as a pull request does, so a ruleset could require it there.
+test('CI runs on a push to main, a pull request and the merge queue, and its concurrency group cancels a run only for another run of the same pull request', () => {
   assert.deepEqual(triggersOf(YML), { push: ['branches: [main]'], pull_request: [], merge_group: [] });
   assert.deepEqual(blockOf(YML, 'concurrency'), {
     group: 'ci-${{ github.event.pull_request.number || github.run_id }}',
@@ -281,12 +383,87 @@ test('ci quality waits for every job that runs on a pull request, runs whatever 
   assert.equal(keys.strategy, undefined, 'no matrix: one name');
   assert.ok(Number.isInteger(jobLimits(YML)[GATHER]), 'a time limit of its own');
   const needs = /^\[(.*)\]$/.exec(keys.needs ?? '')?.[1].split(',').map((s) => s.trim());
-  assert.deepEqual(needs, REPORTING, 'every job that runs on a pull request');
+  assert.deepEqual(needs, REPORTING, `every job that runs on a pull request, since one left out blocks nothing when it fails: write needs: [${REPORTING.join(', ')}], on one line`);
   const steps = JOBS[GATHER];
   assert.equal(steps.length, 1, 'one step');
   assert.deepEqual(steps.flat().filter((l) => /^\s*(?:- )?uses:/.test(l)), [], 'no action: nothing checked out or set up');
   assert.equal(field(steps[0], 'shell'), 'bash');
   assert.ok(steps[0].includes(RESULTS_LINE), `the results of every job it needs, in RESULTS: ${steps[0].join('\n')}`);
+});
+
+// A step whose `if:` is false is skipped, and a step under continue-on-error counts as passed when it fails: either way
+// its job succeeds, and ci quality reads that success. A bash step under another `shell:` than `bash` (its own, or one
+// from a `defaults:` over it) loses the -e and pipefail that end it at a failing line. So each such line the workflow has
+// is named here with its reason, and a new or a changed one is a decision to take, not something to find out later.
+const AFTER_CHECK = "!cancelled() && (steps.check.outcome == 'success' || steps.check.outcome == 'failure')";
+const under = (place, ...lines) => lines.map((line) => `${place} > ${line}`);
+const WAYS_OUT = [
+  // The suites. The unit tests run whether the static checks passed or failed, but not when the job failed before those ran.
+  ...under('check > check', 'shell: bash'),
+  ...under('check > unit tests', `if: \${{ ${AFTER_CHECK} }}`, 'shell: bash'),
+  ...under('check > unit tests in far time zones', `if: \${{ runner.os == 'Windows' && ${AFTER_CHECK} }}`, 'shell: bash'),
+  ...under('render > render', 'shell: bash'),
+  // The socket tables are measurements of a Windows runner, around the e2e that decides.
+  ...under('e2e > socket table before e2e (Windows)', "if: runner.os == 'Windows'", 'continue-on-error: true', 'shell: pwsh'),
+  ...under('e2e > e2e', 'shell: bash'),
+  ...under('e2e > socket table (Windows)', "if: ${{ !cancelled() && runner.os == 'Windows' }}", 'continue-on-error: true', 'shell: pwsh'),
+  // The install walk is PowerShell 7, and Windows PowerShell 5.1 where a step is about that one.
+  ...under('install', 'defaults:', 'defaults > run > shell: pwsh', 'help in Windows PowerShell 5.1 > shell: powershell', 'doctor in Windows PowerShell 5.1 > shell: powershell'),
+  // A report is posted only for a failure on a pull request, and a fork's token cannot comment: the job has failed either way.
+  ...['check', 'render', 'e2e', 'install'].flatMap((job) => under(`${job} > report the failure on the pull request`, "if: failure() && github.event_name == 'pull_request'", 'continue-on-error: true', 'shell: bash')),
+  // ci quality runs whatever the others did; the ledger runs on a push to main alone.
+  ...under('quality', 'if: always()', 'every other job succeeded > shell: bash'),
+  ...under('ledger', "if: github.event_name == 'push' && github.ref == 'refs/heads/main'", 'release ledger > shell: bash'),
+];
+test('nothing that decides CI can be switched off or fail without failing its job: every if, continue-on-error, shell and defaults of the workflow is one of those named, and every line of it is written so that one would be seen', () => {
+  assert.deepEqual(waysOut(YML).sort(), [...WAYS_OUT].sort());
+});
+
+test('a line that switches a step or a job off, or could hide one that does, is found in whatever way YAML lets it be written', () => {
+  const now = waysOut(YML).join('\n');
+  const missed = [];
+  const added = (what, from, to) => {
+    const yml = YML.replace(from, () => to);
+    assert.notEqual(yml, YML, `${what}: this test edits a copy of ci.yml, and what the edit replaces is not there: ${from}. Write that line as it was, or change it here too`);
+    if (waysOut(yml).join('\n') === now) missed.push(what);
+  };
+  const step = '      - name: e2e\n';
+  const col = ' '.repeat(8);
+  for (const line of [
+    'if: false', '"if": false', "'if': false", 'if : false', 'if:   false', 'if:\n          false', 'if: >-\n          false', 'IF: false', '!!str if: false', '? if\n        : false',
+    'continue-on-error: true', '"continue-on-error": true', "'continue-on-error' : true", 'continue-on-error:\n          true',
+    'shell: bash {0}', '"shell": bash {0}', '<<: { if: false }', '<<: *off', 'env: { A: b }', 'env: &off',
+    // YAML ends a line at a CR too, and its 1.1 at these.
+    ...['\r', '\u0085', '\u2028', '\u2029'].flatMap((end) => [`id: e2e${end}${col}if: false`, `# a comment${end}${col}if: false`]),
+  ]) added(`a step's ${JSON.stringify(line)}`, step, `${step}${col}${line}\n`);
+  // After a step's script, whose own lines are not keys: a key of the step, and a line under one.
+  const script = '          exit $status\n      # The sampler';
+  for (const line of ['if: false', 'env:\n          <<: *off']) added(`after a script, ${JSON.stringify(line)}`, script, script.replace('\n', () => `\n${col}${line}\n`));
+  added('after a script that is its step\'s first key', step, `      - run: |\n          exit 1\n${col}if: false\n${step}`);
+  added('a step in flow style', step, `      - { name: x, if: false, run: exit 1 }\n${step}`);
+  added('a job\'s quoted key', '    name: ci quality\n', '    name: ci quality\n    "continue-on-error": true\n');
+  added('a job\'s own shell', '    name: render (', '    defaults:\n      run:\n        shell: bash {0}\n    name: render (');
+  added('a job in flow style', '\njobs:\n', '\njobs:\n  x: { if: false }\n');
+  added('the workflow\'s shell', '\njobs:\n', '\ndefaults:\n  run:\n    shell: bash {0}\njobs:\n');
+  added('the workflow\'s shell in flow style', '\njobs:\n', '\ndefaults: { run: { shell: "bash {0}" } }\njobs:\n');
+  added('another value of one that is named', /^ {4}if: always\(\) *(?: #.*)?$/m, '    if: success()');
+  assert.deepEqual(missed, []);
+  // An ordinary line may be refused too, by its letters or its quotes alone, so the finding says why.
+  for (const line of ['# 정적 검사', "id: 'e2e'"]) {
+    const found = waysOut(YML.replace(step, () => `${step}${col}${line}\n`)).filter((l) => !WAYS_OUT.includes(l));
+    assert.deepEqual(found, [`not read (printable ASCII only, one key a line; no quoted, flow or folded value), write it plainly: ${line}`]);
+  }
+});
+
+// ci quality reads whether a job succeeded, and a job that runs a suite succeeds when the suite's step does. So that step
+// runs its own suite and ends with the suite's exit status, not cat's or tee's. The e2e step, the far zones, the install
+// walk and the ledger have tests of their own below.
+test('the check, unit test and render steps run their suite and end with its exit status', () => {
+  const kept = (suite) => `status=0\nnode scripts/${suite} > ci-report.log 2>&1 || status=$?\ncat ci-report.log\nexit $status\n`;
+  const scriptOf = (job, name) => runOf(JOBS[job].find((s) => field(s, 'name') === name) ?? []);
+  assert.equal(scriptOf('check', 'check'), kept('check.js --no-tests'));
+  assert.equal(scriptOf('check', 'unit tests'), 'set +e\nnode scripts/test.js unit 2>&1 | tee ci-unit.log\nexit "${PIPESTATUS[0]}"\n');
+  assert.equal(scriptOf('render', 'render'), kept('test.js render'));
 });
 
 /** The quality step's script run as GitHub runs a bash step, given the RESULTS GitHub would give it. */
@@ -317,11 +494,13 @@ test('ci quality passes only when every job it waits for succeeded: a failed, ca
   assert.match(failed.out, /^not every job succeeded\b/m);
 });
 
+/** The line of a checkout that keeps no token, with a comment after the value or without one. */
+const KEEPS_NO_TOKEN = /^\s+persist-credentials: false(?: +#.*)?\s*$/;
 /** Where a workflow leaves its token to more than the report steps: a checkout that keeps it, or a mention of it anywhere else (a job's env, the workflow's). */
 function tokenLeaks(yml) {
   const TOKEN = /github\s*(?:\.\s*token|\[\s*['"]token)|\btojson\(\s*github\s*\)|\bsecrets\b/gi;
   const steps = Object.entries(jobsOf(yml)).flatMap(([job, list]) => list.map((lines) => ({ job, lines })));
-  const kept = steps.filter(({ lines }) => lines.some((l) => /^\s*(?:- )?uses: ['"]?actions\/checkout@/i.test(l)) && !lines.some((l) => /^\s+persist-credentials: false$/.test(l))).map(({ job }) => `${job}: a checkout keeps it`);
+  const kept = steps.filter(({ lines }) => lines.some((l) => /^\s*(?:- )?uses: ['"]?actions\/checkout@/i.test(l)) && !lines.some((l) => KEEPS_NO_TOKEN.test(l))).map(({ job }) => `${job}: a checkout keeps it`);
   const mentions = (text) => (text.match(TOKEN) ?? []).length;
   const reports = steps.filter(({ lines }) => lines.some((l) => /gh pr comment/.test(l))).reduce((n, { lines }) => n + mentions(lines.join('\n')), 0);
   return mentions(yml) === reports ? kept : [...kept, `${mentions(yml) - reports} mention(s) outside the report steps`];
@@ -329,10 +508,12 @@ function tokenLeaks(yml) {
 
 test('no job leaves the workflow\'s token in its checkout, where npm ci and the tests could read it: only the report step is given one', () => {
   assert.deepEqual([tokenLeaks(YML), tokenLeaks(LAB)], [[], []]);
+  assert.deepEqual(tokenLeaks(YML.replaceAll('persist-credentials: false', () => 'persist-credentials: false   # no token')), [], 'a comment after the value');
   // What the rule sees, by the ways it could be broken.
   const broken = (from, to) => { const yml = YML.replace(from, to); assert.notEqual(yml, YML, String(from)); return tokenLeaks(yml).length; };
-  const E2E = /\n  e2e:\n/;
+  const E2E = /\n  e2e:(?: +#.*)?\n/;
   assert.equal(broken('persist-credentials: false', 'fetch-depth: 1'), 1, 'a checkout without the key');
+  assert.equal(broken('persist-credentials: false', 'persist-credentials: false#x'), 1, 'another value: YAML starts a comment only after a blank');
   assert.equal(broken(/- uses: (actions\/checkout@v\d+)\n\s+with:\n\s+persist-credentials: false/, '- name: checkout\n        uses: $1'), 1, 'a named one');
   assert.equal(broken(/- uses: (actions\/checkout@v\d+)\n\s+with:\n\s+persist-credentials: false/, "- uses: '$1'"), 1, 'a quoted one');
   assert.equal(broken(/run: npm ci\b/, 'env:\n          T: ${{ toJSON(github) }}\n        run: npm ci'), 1, 'the whole context');
@@ -420,17 +601,31 @@ test('every step that writes a log a report quotes has a time limit of its own, 
   assert.deepEqual(wrong, []);
 });
 
+/**
+ * The steps whose `if:` reads a step (`steps.<id>.…`) that is not above them, each with what to do about it. A step's
+ * result is there only once it has run: read earlier it is empty, so a suite that runs when it is 'success' or 'failure'
+ * is skipped on every run, and its job succeeds with no test run.
+ */
+const readsAhead = (steps) => steps.flatMap((s, i) => [...new Set([...condOf(s).matchAll(/\bsteps\.([\w-]+)/g)].map((m) => m[1]))]
+  .filter((id) => !steps.slice(0, i).some((above) => field(above, 'id') === id))
+  .map((id) => `${field(s, 'name')}: its if: reads steps.${id}, and no step above it has id: ${id}. Until that step has run its outcome is empty, neither 'success' nor 'failure': move this step below it, or write the id it has now`));
 test('the unit tests run after the static checks whether those passed or failed, and not when the job failed before them', () => {
   const steps = JOBS.check;
+  assert.deepEqual(Object.values(JOBS).flatMap(readsAhead), []);
   const check = steps.find((s) => field(s, 'name') === 'check');
   const unit = steps.find((s) => field(s, 'name') === 'unit tests');
   assert.ok(check && unit, 'the check job has a check step and a unit tests step');
+  // A comment or a blank after a value is no part of it.
+  assert.deepEqual(['id: check   # read below', 'id: check ', 'id: a#b'].map((line) => field([line], 'id')), ['check', 'check', 'a#b']);
+  assert.deepEqual(['run: |   # streamed', 'run: | ', 'run: |'].map((line) => runOf([line, '  exit 1'])), Array(3).fill('exit 1\n'));
   const id = field(check, 'id');
   assert.ok(id, 'the check step has an id the unit tests step can name');
   const cond = field(unit, 'if') ?? '';
   // `!cancelled()` alone also runs them after a failed checkout or setup-node, on whatever Node the runner has.
-  assert.match(cond, new RegExp(`steps\\.${id}\\.outcome == 'success'`), cond);
-  assert.match(cond, new RegExp(`steps\\.${id}\\.outcome == 'failure'`), cond);
+  for (const outcome of ['success', 'failure']) assert.ok(cond.includes(`steps.${id}.outcome == '${outcome}'`), `the check step's id reads "${id}", so the unit tests step's if: needs steps.${id}.outcome == '${outcome}': ${cond}`);
+  // The rule on the steps in another order: with the static checks last, both suites read them too early.
+  const late = readsAhead([...steps.filter((s) => s !== check), check]);
+  assert.deepEqual(late.map((l) => l.split(':')[0]), ['unit tests', 'unit tests in far time zones']);
 });
 
 // A test that expects a bare "01:00" where the code rightly prints "12/14 01:00" fails only where local midnight falls
@@ -622,13 +817,12 @@ test('on Windows the e2e job samples the socket table around the e2e step, and n
 // report 6 s in the first: it is given a minute and a half. ci quality has no step with a limit and no checkout or
 // setup-node: setting up the job and one bash step that compares a few words. It took 4 to 7 s in its first two runs on
 // pull requests (51565604714, 51604138547): it is given a minute as the check and render jobs are for their checkout and
-// setup-node. The release ledger's checkout
-// fetches the whole history and the tags (fetch-depth 0, about 50 MiB of packs), and it has setup-node and no report: a
-// minute and a half, until a run on main says how long it takes.
-const UNLIMITED = { check: 1, render: 1, e2e: 4.5, install: 1.5, quality: 1, ledger: 1.5 };
+// setup-node. The release ledger's checkout fetches the whole history and the tags (fetch-depth 0), and it has setup-node
+// and no report: in its first run on main (51798559177) those two took 16 s and the whole job 22 s. A minute too.
+const UNLIMITED = { check: 1, render: 1, e2e: 4.5, install: 1.5, quality: 1, ledger: 1 };
 test('in every job, the steps\' own limits, used up one after another, and the steps without one, as long as they have taken, end before the job\'s own limit', () => {
   const limits = jobLimits(YML);
-  assert.deepEqual(Object.keys(UNLIMITED), Object.keys(JOBS), 'a time for the steps without a limit, in every job');
+  assert.deepEqual(Object.keys(UNLIMITED), Object.keys(JOBS), 'a time for the steps without a limit, in every job: UNLIMITED names them in ci.yml\'s order');
   const wrong = [];
   for (const [job, steps] of Object.entries(JOBS)) {
     const total = UNLIMITED[job] + steps.reduce((sum, s) => sum + (parseInt(field(s, 'timeout-minutes') ?? '0', 10) || 0), 0);
@@ -641,8 +835,8 @@ test('in every job, the steps\' own limits, used up one after another, and the s
 // history since the script's baseline is matched with its v<version> tag. A job of its own, so that it stays out of the
 // jobs a pull request runs: on Windows like every job (D101), with the README's lowest Node, a checkout of the whole
 // history and the tags, no token left in it, and nothing beyond the workflow's contents: read. It calls no GitHub API.
-// The script's exit status decides the job: 1 when a version before the current one has no tag, 0 with a warning when
-// the current one has none yet (its merge is pushed before it can be tagged), 2 when it cannot read the history.
+// The script's exit status decides the job: 1 when a version other than the current one has no tag, 0 with a warning when
+// the current one has none yet (its merge is pushed before it can be tagged), 2 when it could not judge the history.
 test('the release ledger runs on a push to main alone: the whole history and the tags, read-only, the script\'s exit status deciding the job', () => {
   const keys = jobKeys(YML).ledger;
   assert.ok(keys, 'a ledger job');
@@ -658,7 +852,7 @@ test('the release ledger runs on a push to main alone: the whole history and the
   assert.deepEqual(steps.map((s) => field(s, 'uses') ?? field(s, 'name')), ['actions/checkout@v7', 'actions/setup-node@v7', 'release ledger']);
   const [checkout, setup, run] = steps;
   assert.ok(checkout.some((l) => /^\s+fetch-depth: 0$/.test(l)), 'the whole history, and with it the tags');
-  assert.ok(checkout.some((l) => /^\s+persist-credentials: false$/.test(l)), 'no token left in the checkout');
+  assert.ok(checkout.some((l) => KEEPS_NO_TOKEN.test(l)), 'no token left in the checkout');
   const min = /^>=(\d+)$/.exec(JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).engines.node)?.[1];
   assert.equal(setup.map((l) => /^\s*node-version: (.*)$/.exec(l)?.[1]).find(Boolean), min, `on Node ${min}`);
   // The script alone, with its own baseline (no --since here): nothing that would turn its exit status into a pass.
