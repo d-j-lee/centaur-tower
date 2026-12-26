@@ -4,7 +4,7 @@ import { AGENT_TOOLS, askKind } from './tools.js';
 import { headline } from './text.js';
 import { DIRECTIVE_MARK } from './normalize.js';
 import { cwdAt } from './session.js';
-import { unfinishedOf } from './status.js';
+import { unfinishedOf, handedAtEnd } from './status.js';
 
 /** Phases that hold the human's words, not the session's: a message typed mid-turn, a queued prompt a hook delivered. */
 export const HUMAN_SOURCES = new Set(['steer', 'directive']);
@@ -144,10 +144,10 @@ export function buildStory(session) {
    * A text that closed a turn (stop reason end_turn, or the API error a turn died on) is that turn's
    * report. If the session went on without a new turn being recorded — a Stop hook sent it back to
    * work, a retry got through, an old wake record — the report is filed where it was said. It never
-   * becomes the title of what came after it.
+   * becomes the title of what came after it. `ended`: the turn is known to have ended, so whatever it said last is one.
    */
-  const fileReport = () => {
-    if (!turn._text || (turn._text.stop !== 'end_turn' && !turn._text.apiError)) return;
+  const fileReport = (ended = false) => {
+    if (!turn._text || (!ended && turn._text.stop !== 'end_turn' && !turn._text.apiError)) return;
     turn.phases.push(reportPhase(turn._text));
     turn._text = null; phase = null;
   };
@@ -155,10 +155,11 @@ export function buildStory(session) {
   /**
    * What the human queued, handed over by a hook (`hook`: the hook point) or a wake (`Wake`): the session goes on in the
    * same turn — but these are the human's words, not a report or an intention: each directive is a phase of its own, in
-   * the order handed over, and what the session says next answers the last.
+   * the order handed over, and what the session says next answers the last. Handed over at the turn's end, they come after
+   * its report, words said beside a call that only keeps the task list included, as in close().
    */
   const handOver = (directives, ev, hook) => {
-    fileReport();
+    fileReport(handedAtEnd(ev));
     const list = (Array.isArray(directives) ? directives : []).filter((d) => d !== null && typeof d === 'object').slice(0, DIRECTIVES_KEPT);
     for (const d of list) {
       const text = directiveText(d.text);

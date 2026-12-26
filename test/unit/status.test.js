@@ -160,8 +160,8 @@ test('whether a finished turn left a report is said as the story says it, whatev
 
 /**
  * The report a session whose human has looked at nothing still has to tell, by its story: the last turn's own; else the
- * one before the turns nobody typed, back to the first. A directive a hook handed over opens no turn in the story: the
- * report there is the text that had closed the turn right before it. A turn the human typed ends the search.
+ * one before the turns nobody typed, back to the first. A directive a Stop hook handed over opens no turn in the story: the
+ * report there is the last thing said before it, as at any turn's end. A turn the human typed ends the search.
  */
 function unreadReport(order, turns) {
   const parts = [{ typed: true, steps: [] }];
@@ -171,8 +171,11 @@ function unreadReport(order, turns) {
     if (turns[p].final) return turns[p].final.text;
     const { typed, steps } = parts[p];
     for (let b = steps.length - 1; b > 0; b -= 1) {
-      const [name, i] = steps[b - 1];
-      if (steps[b][0] === 'back' && (name === 'end' || name === 'failed')) return name === 'end' ? `끝났습니다 ${i}` : `API Error: 529 ${i}`;
+      if (steps[b][0] !== 'back') continue;
+      const before = steps.slice(0, b);
+      const [name, i] = before.findLast(([n]) => n !== 'tasks') ?? [];
+      const words = { say: '봅니다', unsaid: '정리했습니다', ...(before.at(-1)[0] === 'tasks' ? {} : { end: '끝났습니다', failed: 'API Error: 529' }) }[name];
+      if (words) return `${words} ${i}`;
     }
     if (typed) return null;
   }
@@ -252,6 +255,19 @@ test('an unread report is told on through any number of wakes that said nothing,
     'a message typed into the wake\'s turn': (f) => { const w = read(task(f)); const a = w.base('attachment'); a.attachment = { type: 'queued_command', prompt: '하나 더', origin: { kind: 'human' } }; w.records.push(a); return endWithNoText(w.tick(100)); },
   };
   for (const [what, go] of Object.entries(typed)) assert.deepEqual(review(go(reported())), ['none', ''], what);
+});
+
+test('what a turn said last beside a call that only keeps the task list is its report once a Stop hook hands a directive over, for that turn had ended; not where the directive joined a turn at work', () => {
+  const said = '고쳤고 테스트도 통과합니다. 배포할까요?';
+  const listed = (f) => STEPS.tasks(f.wake('task', { taskId: 'w1', status: 'completed' }).say(said));
+  const d = [{ id: 'd_1', text: '테스트도 돌려 줘' }];
+  for (const attachment of [true, false]) {
+    const f = endWithNoText(endWithNoText(listed(reported())).stopFeedback(d[0].id, d[0].text, { attachment }));
+    const s = load(f);
+    assert.deepEqual(review(f), ['report', said], `the newest, the hand-over told in ${attachment ? 'both records' : 'the one'}`);
+    assert.deepEqual(review(f, s.events.filter((ev) => ev.k === 'A')[1].t), ['none', ''], 'looked at, the one before it is not dug up');
+  }
+  assert.deepEqual(review(endWithNoText(listed(reported()).directivesIn(d))), ['report', REPORT], 'handed over at a tool call');
 });
 
 test('words the human cut a turn at are no report for a wake after it to leave unread; the report before them is', () => {

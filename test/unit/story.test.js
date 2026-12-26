@@ -152,6 +152,16 @@ test('a directive delivered at a turn end opens a phase in the human\'s words in
   assert.equal(turn.final.text, 'BRAVO');
 });
 
+test('a directive a Stop hook handed over files what the turn said last as its report, words beside a call that only keeps the task list too, for that turn had ended; one that joined a turn at work files none', () => {
+  const said = '고쳤고 테스트도 통과합니다.';
+  const listed = () => fake().prompt('go').say(said).tool('TodoWrite', { todos: [{ content: 'a', status: 'completed' }] }, { text: 'ok' });
+  const d = [{ id: 'd_1', text: '문서도 고쳐줘' }];
+  const phases = (f) => { const { turns } = buildStory(load(f)); return [turns.length, turns[0].final, turns[0].phases.map((p) => [p.src, p.title, p.text])]; };
+  const handed = ['directive', '문서도 고쳐줘', '문서도 고쳐줘'];
+  assert.deepEqual(phases(endWithNoText(endWithNoText(listed()).stopFeedback(d[0].id, d[0].text))), [1, null, [['report', said, said], handed]]);
+  assert.deepEqual(phases(endWithNoText(listed().directivesIn(d))), [1, null, [handed]]);
+});
+
 test('a continuation that hands over two directives opens a phase for each, in order; the answer belongs to the last', () => {
   const { turns: [turn] } = continued([{ id: 'd1', text: '[centaur:directive:d1] 테스트도 같이 돌려줘' }, { id: 'd2', text: '문서도 고쳐줘\n README만' }]);
   assert.deepEqual(turn.phases.slice(2).map((p) => [p.src, p.title, p.text, p.directives, p.note]), [

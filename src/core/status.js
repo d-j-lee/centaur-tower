@@ -98,6 +98,12 @@ export const tailOpenOf = (s) => {
 export const unfinishedOf = (s) => tailOpenOf(s) || s.last?.stop === null;
 
 /**
+ * Whether this directive (session.js `D`) was handed over at a turn's end: a Stop hook sent the session on, so the turn had
+ * ended, and what it said last was its report. One handed over anywhere else joined a turn at work, and says no such thing.
+ */
+export const handedAtEnd = (ev) => ev.k === 'D' && ev.hook === 'Stop';
+
+/**
  * The text a finished session tells as its report — the last turn's, or an earlier one's that the human has not looked at
  * and only turns nobody typed came after (a background task's notice, a schedule, a message from elsewhere, a directive a
  * hook handed over): saying nothing, those hide no report. Null: none.
@@ -105,21 +111,21 @@ export const unfinishedOf = (s) => tailOpenOf(s) || s.last?.stop === null;
  * What a turn's report is, is the story's rule (src/core/story.js `final`), read from the newest event back so that a row
  * needs no story: the last thing said, unless a call came after it, or it was said to go on (tool_use) and the last turn
  * is unfinished. A call that only keeps the task list is passed over as there, though a text that had closed the turn
- * (end_turn, an API error) before one is no longer its end. Before a directive, which goes on with the same turn, and
- * before the human's cut it is only a text that had closed it. A compaction changes none of it: the story files a report
- * before one ahead of it, here it is still the turn's. A prompt the human typed, or words of theirs mid-turn, ends the
- * search: what came of those is what they ask about.
+ * (end_turn, an API error) before one is no longer its end. Before a directive that joined the turn at work (handedAtEnd
+ * says which did not), and before the human's cut, it is only a text that had closed it. A compaction changes none of it: the
+ * story files a report before one ahead of it, here it is still the turn's. A prompt the human typed, or words of theirs
+ * mid-turn, ends the search: what came of those is what they ask about.
  * @param {number} seenTs up to when the human has looked at the session
  * @returns {object|null} the text's event (session.js `A`)
  */
 export function reportTold(s, seenTs) {
   let last = true;          // still in the last turn, after the last directive in it
-  let sentOn = false;       // a directive came next, or the human's cut: only a text that had closed the turn was a report
+  let sentOn = false;       // a directive joined the turn next, or the human's cut: only a text that had closed it was a report
   let after = null;         // what the turn did after the text now looked for: kept its task list, or worked (said more, a call)
   for (let i = s.events.length - 1; i >= 0; i -= 1) {
     const ev = s.events[i];
     const directive = ev.k === 'D' || (ev.k === 'P' && ev.woke === true && ev.queued === true);
-    if (directive || ev.k === 'W' || (ev.k === 'P' && ev.woke === true)) { last = false; sentOn = directive; after = null; }
+    if (directive || ev.k === 'W' || (ev.k === 'P' && ev.woke === true)) { last = false; sentOn = directive && !handedAtEnd(ev); after = null; }
     else if (ev.k === 'I') sentOn = true;
     else if (ev.k === 'P' && !ev.local) return null;
     else if (ev.k === 'U') after = ev.cls === 'plan' ? after ?? 'listed' : 'worked';
