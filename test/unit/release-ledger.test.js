@@ -158,11 +158,13 @@ test('a version that reached main and was never released passes once it is liste
   const listed = report(withdrawn, { known: { '0.8.0': 'reverted before it was released' } });
   assert.equal(listed.failed, false);
   assert.deepEqual(listed.entries.map((e) => e.level), ['ok', 'note', 'ok']);
-  // While it is still the current version too: the same line with its reason, and nobody is told to tag it.
+  assert.equal(listed.entries[1].text, 'v0.8.0 has no tag, a known gap: reverted before it was released');
+  // While it is still the current version too: the same line with its reason, and no warning. That number may also be
+  // released after all, and no later run warns of it while it is listed, so the line says what to do then.
   const current = ledger(history(['0.7.0', 'a'], ['0.8.0', 'b']), { 'v0.7.0': 'a' }, { since: SINCE });
   assert.deepEqual(brief(current), [['0.7.0', 'tagged', 1], ['0.8.0', 'pending', 1]]);
   const early = report(current, { known: { '0.8.0': 'withdrawn before it was released' } });
-  assert.deepEqual(early.entries[1], { version: '0.8.0', verdict: 'pending', level: 'note', text: 'v0.8.0 has no tag, a known gap: withdrawn before it was released' });
+  assert.deepEqual(early.entries[1], { version: '0.8.0', verdict: 'pending', level: 'note', text: 'v0.8.0 has no tag, a known gap: withdrawn before it was released; if it is being released now, take it off the list (KNOWN_UNTAGGED in scripts/release-ledger.js) and tag it' });
   assert.equal(report(current, { known: {} }).entries[1].level, 'warn', 'not listed, it is waiting for its tag');
 });
 

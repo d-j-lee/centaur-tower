@@ -36,7 +36,7 @@ export const SINCE = '0.6.0';
  * for the current one's tag. 0.5.2 and 0.5.3 are older than SINCE, so only a run from further back (--since 0.5.0) meets
  * them. A version from SINCE on belongs here when it was never released (withdrawn, or renumbered before its tag): there
  * is no release to tag, and it stays in the history, so without its line every later push to main would fail. When the
- * owner tags one late, its line comes off.
+ * owner tags one late, or releases that number after all, its line comes off.
  */
 export const KNOWN_UNTAGGED = Object.freeze({
   '0.5.2': 'merged into main on 2026-12-19 UTC (#21) while the tag rule was written down alone; no v0.5.2 tag was made',
@@ -96,6 +96,8 @@ export function report(rows, { known = KNOWN_UNTAGGED } = {}) {
     if (why && (verdict === 'missing' || verdict === 'pending')) {
       level = 'note';
       text = `${v} has no tag, a known gap: ${why}`;
+      // Still the current version: its number may be the one that is released now, and no later run warns while it is listed.
+      if (verdict === 'pending') text += '; if it is being released now, take it off the list (KNOWN_UNTAGGED in scripts/release-ledger.js) and tag it';
     } else if (verdict === 'missing') {
       level = 'fail';
       text = `${v} is missing: ${version} is not the current version and has no tag. Tag ${target} (CLAUDE.md, 판을 낼 때), then run this job again; or, if ${version} was never released, list it with the reason in KNOWN_UNTAGGED (scripts/release-ledger.js)`;
