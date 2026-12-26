@@ -13,16 +13,17 @@
 //   tagged-one-of-n  the tag is on one of the version's n commits                    passes
 //   tag-off-history  the tag is on none of them: a branch commit, another version's   warns
 //                    commit, or not a commit. Whether the code there differs is not looked at
+// A commit whose package.json is not JSON has a version nobody can read here, so it is no version's: it warns, by name.
 // The pure core (ledger, report) and a thin layer that reads git: the first-parent history, package.json at the commits
 // that changed it, and the tags. No GitHub API: a checkout with its history and tags (fetch-depth 0) is all it reads.
 //
 // Usage: node scripts/release-ledger.js [--ref <ref>] [--since <version>] [--json]
 //   --ref     the branch tip to read (default HEAD: in CI, the commit pushed to main)
 //   --since   the first version judged (default SINCE)
-//   --json    the rows as JSON, with whether the run failed
+//   --json    the rows as JSON, with whether the run failed (and unread: the commits whose package.json is not JSON, if any)
 // Exit status: 0 nothing missing, 1 a version other than the current one has no tag and is no known gap, 2 the history
-// could not be judged (not a checkout, a shallow one, no version in it, an argument it does not know). In GitHub Actions
-// each failure and warning is also an annotation on the run.
+// could not be judged (not a checkout, a shallow one, no version from --since on in it, an argument it does not know). In
+// GitHub Actions each failure and warning is also an annotation on the run.
 import { execFileSync } from 'node:child_process';
 import { compareVersions } from '../src/core/version.js';
 import { startedItself } from './started.js';
@@ -123,6 +124,9 @@ export function report(rows, { known = KNOWN_UNTAGGED } = {}) {
   return { entries, failed: entries.some((e) => e.level === 'fail') };
 }
 
+/** What a commit whose package.json is not JSON (`unread`) means for the ledger, and what to do about it. */
+const unreadText = (sha) => `package.json at ${short(sha)} is not JSON, so whatever version came in there was not matched with its tag. See what it was to carry (git show ${short(sha)}:package.json), and if that version was released, tag that commit (CLAUDE.md, 판을 낼 때)`;
+
 // The git layer. Every call reads; nothing is written.
 const MAX_BUFFER = 256 * 1024 * 1024;
 class Unreadable extends Error {}
@@ -136,7 +140,10 @@ function git(repo, args, options = {}) {
 }
 const lines = (text) => text.split('\n').map((l) => l.trim()).filter(Boolean);
 
-/** The version in package.json at each of these commits (null where there is none, or it is not JSON). One git process. */
+/**
+ * The version in package.json at each of these commits: null where it has none, or there is no such file. One that is
+ * there and is not JSON is `unread`, its version unknown; a byte order mark before the JSON is no part of it. One git process.
+ */
 function versionsAt(repo, shas) {
   const out = new Map();
   if (!shas.length) return out;
@@ -144,25 +151,26 @@ function versionsAt(repo, shas) {
   let at = 0;
   for (const sha of shas) {
     const end = bytes.indexOf(0x0a, at);
-    if (end < 0) { out.set(sha, null); continue; }
+    if (end < 0) { out.set(sha, { version: null }); continue; }
     const head = /^\S+ (\S+) (\d+)$/.exec(bytes.subarray(at, end).toString('utf8'));   // "<oid> missing" has no size
     at = end + 1;
-    if (!head) { out.set(sha, null); continue; }
+    if (!head) { out.set(sha, { version: null }); continue; }
     const size = Number(head[2]);
     const body = bytes.subarray(at, at + size).toString('utf8');
     at += size + 1;
-    let version = null;
+    let found = { version: null };
     if (head[1] === 'blob') {
-      try { const v = JSON.parse(body)?.version; version = typeof v === 'string' ? v : null; } catch { /* not JSON: no version */ }
+      try { const v = JSON.parse(body.replace(/^\ufeff/, ''))?.version; if (typeof v === 'string') found = { version: v }; } catch { found = { version: null, unread: true }; }
     }
-    out.set(sha, version);
+    out.set(sha, found);
   }
   return out;
 }
 
 /**
  * The first-parent history from `ref`, newest first, with the version package.json carries at each commit. A merge is
- * compared with its first parent alone, so the merge that brings a new version in is the commit where it starts.
+ * compared with its first parent alone, so the merge that brings a new version in is the commit where it starts. The
+ * commit that brought in a package.json that is not JSON is `unread`; the ones after it that left the file alone are not.
  */
 export function readHistory(repo, ref = 'HEAD') {
   if (git(repo, ['rev-parse', '--is-shallow-repository']).trim() === 'true') {
@@ -174,8 +182,9 @@ export function readHistory(repo, ref = 'HEAD') {
   const commits = [];
   let version = null;
   for (let i = shas.length - 1; i >= 0; i -= 1) {
-    if (changed.has(shas[i])) version = changed.get(shas[i]);
-    commits.push({ sha: shas[i], version });
+    const here = changed.get(shas[i]);
+    if (here) version = here.version;
+    commits.push({ sha: shas[i], version, ...(here?.unread && { unread: true }) });
   }
   return commits.reverse();
 }
@@ -216,26 +225,31 @@ function main(argv, env) {
     console.error(`release ledger: could not read the history: ${err.message}`);
     return 2;
   }
-  if (commits.every((c) => c.version === null)) {
-    console.error(`release ledger: could not judge the history: no first-parent commit of ${opts.ref} has a package.json with a version in it`);
-    return 2;
-  }
   const { version: current, sha: head } = commits[0];
   const rows = ledger(commits, tags, { since: opts.since, current });
+  // Oldest first, as the rows are.
+  const unread = commits.filter((c) => c.unread).map((c) => c.sha).reverse();
+  // Nothing was matched with a tag, so nothing passed.
+  if (!rows.length) {
+    console.error(`release ledger: could not judge the history: no first-parent commit of ${opts.ref} has a package.json with a version from ${opts.since} on in it`);
+    for (const sha of unread) console.error(`  ${unreadText(sha)}`);
+    return 2;
+  }
   const { entries, failed } = report(rows);
   if (opts.json) {
-    process.stdout.write(`${JSON.stringify({ ref: opts.ref, head, since: opts.since, current, rows, failed }, null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ ref: opts.ref, head, since: opts.since, current, rows, failed, ...(unread.length && { unread }) }, null, 2)}\n`);
     return failed ? 1 : 0;
   }
   console.log(`release ledger: the first-parent history of ${opts.ref} (${short(head)}), versions from ${opts.since}, current ${current ?? 'none'}`);
   const width = Math.max(0, ...entries.map((e) => e.version.length));
   for (const e of entries) console.log(`${{ fail: ' FAIL ', warn: ' warn ', note: ' note ', ok: '  ok  ' }[e.level]} ${e.version.padEnd(width)}  ${e.verdict}  ${e.text}`);
-  if (!entries.length) console.log(`  (no version from ${opts.since} on)`);
+  for (const sha of unread) console.log(` warn  ${unreadText(sha)}`);
   if (env.GITHUB_ACTIONS === 'true') {
     for (const e of entries) if (e.level === 'fail' || e.level === 'warn') console.log(`::${e.level === 'fail' ? 'error' : 'warning'} title=release ledger::${annotation(e.text)}`);
+    for (const sha of unread) console.log(`::warning title=release ledger::${annotation(unreadText(sha))}`);
   }
   const count = (level) => entries.filter((e) => e.level === level).length;
-  console.log(`${failed ? 'FAIL' : 'ok'}: ${entries.length} version(s), ${count('fail')} missing, ${count('warn')} warning(s), ${count('note')} known gap(s)`);
+  console.log(`${failed ? 'FAIL' : 'ok'}: ${entries.length} version(s), ${count('fail')} missing, ${count('warn') + unread.length} warning(s), ${count('note')} known gap(s)`);
   return failed ? 1 : 0;
 }
 

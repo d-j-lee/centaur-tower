@@ -287,6 +287,20 @@ test('the command: a version other than the current one with no tag fails (1), a
   assert.equal(json.since, SINCE);
   assert.equal(json.current, '1.5.0');
   assert.deepEqual(json.rows.map((row) => row.verdict), ['tagged', 'tagged-one-of-n', 'missing', 'tagged-one-of-n', 'tag-off-history', 'pending']);
+  assert.deepEqual(Object.keys(json), ['ref', 'head', 'since', 'current', 'rows', 'failed'], 'and nothing about a package.json it could not read, where it read them all');
+});
+
+test('the command on a history whose every package.json reads prints a header, a line for each version and the counts, and nothing else', { skip: !hasGit && 'git is not installed' }, () => {
+  const { repo, m } = repoOnce();
+  const at = Object.fromEntries(Object.entries(m).map(([k, sha]) => [k, sha.slice(0, 7)]));
+  assert.equal(command(repo, ['--since', '1.3.0']).stdout, [
+    `release ledger: the first-parent history of HEAD (${at.v150}), versions from 1.3.0, current 1.5.0`,
+    `  ok   1.3.0  tagged-one-of-n  v1.3.0 is on ${at.v130b}, one of the 2 first-parent commits that carry 1.3.0 (${at.v130}, ${at.v130b})`,
+    ` warn  1.4.0  tag-off-history  v1.4.0 is on ${at.tip140}, not on ${at.v140}, the first-parent commit that carries 1.4.0. Nothing to do if ${at.tip140} is what was released`,
+    ` warn  1.5.0  pending  v1.5.0 is pending: 1.5.0 is the current version and has no tag yet. Tag ${at.v150}, the first-parent commit that carries 1.5.0, before the next version reaches the history`,
+    'ok: 3 version(s), 0 missing, 2 warning(s), 0 known gap(s)',
+    '',
+  ].join('\n'));
 });
 
 /** main in straight commits: 1.0.0 (an annotated tag on an annotated tag), a package.json that is not JSON, 1.1.0 with
@@ -324,6 +338,56 @@ test('a package.json that is not JSON or not there has no version at its commit,
   assert.deepEqual(readHistory(repo).map((c) => [c.sha, c.version]), [
     [m.v130, '1.3.0'], [m.odd, '1.2.0 50%\nnext'], [m.gone, null], [m.v110, '1.1.0'], [m.broken, null], [m.v100, '1.0.0'],
   ]);
+});
+
+/** main in straight commits, each with this package.json (text or bytes) and this tag, if any: the repository, and the commits oldest first. */
+function repoOf(...commits) {
+  const repo = tmpDir('centaur-ledger-of-');
+  git(repo, 'init', '-q');
+  const shas = commits.map(([text, tag], i) => {
+    fs.writeFileSync(path.join(repo, 'package.json'), text);
+    fs.writeFileSync(path.join(repo, 'n'), String(i));
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', `commit ${i}`);
+    if (tag) git(repo, 'tag', tag);
+    return git(repo, 'rev-parse', 'HEAD');
+  });
+  return { repo, shas };
+}
+const carries = (version) => JSON.stringify({ version });
+/** As Windows PowerShell 5.1 writes it: `>` and Out-File in UTF-16, `-Encoding utf8` with a byte order mark. */
+const utf16 = (text) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
+const marked = (text) => Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(text)]);
+
+test('a package.json with a byte order mark is read as without it, so its version needs its tag too', { skip: !hasGit && 'git is not installed' }, () => {
+  const { repo, shas } = repoOf([carries('1.0.0'), 'v1.0.0'], [marked(carries('1.1.0'))], [carries('1.2.0'), 'v1.2.0']);
+  assert.deepEqual(readHistory(repo).map((c) => c.version), ['1.2.0', '1.1.0', '1.0.0']);
+  const r = command(repo);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, new RegExp(`FAIL\\s+1\\.1\\.0\\s+missing .*${shas[1].slice(0, 7)}`));
+});
+
+test('a commit whose package.json is not JSON is a warning that names it and says what to do, in the counts, the annotations and --json, and fails nothing', { skip: !hasGit && 'git is not installed' }, () => {
+  // UTF-16; the same bytes at the next commit, which did not change them; and, as the newest commit, a file left in conflict.
+  const { repo, shas } = repoOf([carries('1.0.0'), 'v1.0.0'], [utf16(carries('1.1.0'))], [utf16(carries('1.1.0'))], [carries('1.2.0'), 'v1.2.0'], [`<<<<<<< HEAD\n${carries('1.3.0')}`]);
+  const unread = [shas[1], shas[4]];
+  const gh = command(repo, [], { GITHUB_ACTIONS: 'true' });
+  assert.equal(gh.status, 0, gh.stdout + gh.stderr);
+  const said = gh.stdout.split('\n').filter((l) => /^ warn /.test(l));
+  assert.equal(said.length, 2, gh.stdout);
+  unread.forEach((sha, i) => {
+    assert.ok(said[i].includes(`package.json at ${sha.slice(0, 7)} is not JSON`), said[i]);
+    assert.match(said[i], new RegExp(`git show ${sha.slice(0, 7)}:package\\.json`), 'how to see the version it was to carry');
+  });
+  assert.match(said[0], /tag that commit/);
+  assert.deepEqual(gh.stdout.split('\n').filter((l) => l.startsWith('::')), said.map((l) => `::warning title=release ledger::${l.replace(/^ warn +/, '')}`));
+  assert.match(gh.stdout, /ok: 2 version\(s\), 0 missing, 2 warning\(s\), 0 known gap\(s\)/);
+  const json = JSON.parse(command(repo, ['--json']).stdout);
+  assert.deepEqual([json.unread, json.failed, json.current], [unread, false, null]);
+  // One that is JSON and has no version, and one that is not there, are no such commit.
+  const plain = repoOf([carries('1.0.0'), 'v1.0.0'], ['{"name":"x"}'], ['null'], [carries('1.1.0'), 'v1.1.0']);
+  assert.doesNotMatch(command(plain.repo).stdout, /not JSON/);
+  assert.equal(command(oddOnce().repo).stdout.split('\n').filter((l) => /is not JSON/.test(l)).length, 1, 'the broken one alone, not the commit without the file');
 });
 
 test('a tag on an annotated tag reads as its commit, and a tag on something that is not a commit as none', { skip: !hasGit && 'git is not installed' }, () => {
@@ -366,7 +430,7 @@ function emptyRepo() {
   return repo;
 }
 
-test('the command cannot judge a shallow checkout, a folder that is not one, a history with no version in it, or arguments it does not know (2)', { skip: !hasGit && 'git is not installed' }, () => {
+test('the command cannot judge a shallow checkout, a folder that is not one, a history with no version in it or none from the baseline on, or arguments it does not know (2)', { skip: !hasGit && 'git is not installed' }, () => {
   const { repo } = repoOnce();
   // A shallow clone would show the current version alone, pending, and pass: it is refused instead.
   const shallow = path.join(tmpDir('centaur-ledger-shallow-'), 'c');
@@ -381,6 +445,19 @@ test('the command cannot judge a shallow checkout, a folder that is not one, a h
   const empty = command(emptyRepo());
   assert.equal(empty.status, 2, empty.stdout + empty.stderr);
   assert.match(empty.stderr, /no .*version/);
+  // As much when every version is below the first one judged: a baseline above them all, or a history that ends before it.
+  const old = repoOf([carries('0.5.0'), 'v0.5.0'], [carries('0.5.1')]).repo;
+  for (const [cwd, args, since] of [[repo, ['--since', '9.9.9'], '9.9.9'], [repo, ['--since', '9.9.9', '--json'], '9.9.9'], [old, [], SINCE]]) {
+    const r = command(cwd, args);
+    assert.equal(r.status, 2, `${args.join(' ')}: ${r.stdout}${r.stderr}`);
+    assert.equal(r.stdout, '', 'no line that reads as a pass');
+    assert.ok(r.stderr.includes(`no first-parent commit of HEAD has a package.json with a version from ${since} on in it`), r.stderr);
+  }
+  // Where the one that may carry such a version did not read, it is named there.
+  const lost = repoOf([carries('0.5.0'), 'v0.5.0'], [utf16(carries('0.7.0'))]);
+  const l = command(lost.repo);
+  assert.equal(l.status, 2, l.stdout + l.stderr);
+  assert.ok(l.stderr.includes(`package.json at ${lost.shas[1].slice(0, 7)} is not JSON`), l.stderr);
   for (const args of [['--nope'], ['--since'], ['--since', 'one'], ['--ref'], ['extra']]) {
     const u = command(repo, args);
     assert.equal(u.status, 2, `${args.join(' ')}: ${u.stdout}${u.stderr}`);
