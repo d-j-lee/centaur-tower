@@ -17,6 +17,7 @@ const upper = (n) => of('Q7JK2VWZ4BXLM3RT', n);
 const TOKENS = {
   'Google access token': glue('ya', '29.', mixed(120)),
   'Google access token of a service account': glue('ya', '29.c.', mixed(90)),
+  'Google access token in parts': glue('ya', '29.', mixed(40), '.', mixed(30), '.', mixed(8)),
   'Google refresh token': glue('1/', '/0', mixed(100)),
   'Google client secret': glue('GOC', 'SPX-', mixed(28)),
   'PyPI': glue('py', 'pi-AgE', 'IcHlwaS5vcmc', mixed(150)),
@@ -96,11 +97,11 @@ test('named tokens: prose, code, names and hashes that begin like one are left a
   const kept = [
     'tokens that start with ya29., GOCSPX-, 1//0, pypi-, gsk_, xai-, pplx-, r8_, dckr_pat_, dapi, hvs., ntn_, ATATT3, figd_, sntrys_, lin_api_, shpat_, sq0atp-, glsa_, sbp_, vcp_, dp.pt., NRAK-, AGE-SECRET-KEY-1, ASIA, xapp- and SG.',
     'pypi-publish-action-with-a-very-long-name-that-goes-on-and-on-and-on-for-a-while', 'gh-action-pypi-publish@release/v1', 'actions/pypi-attestations-verify-provenance-of-every-artifact',
-    'pplx-70b-online and pplx-embed-context-v1-0.6b', 'xai-grok-beta-with-a-long-model-name-2026-12-01-preview', 'XAI_BASE_URL=https://api.x.ai/v1',
+    'pplx-70b-online and pplx-embed-context-v1-0.6b', 'pplx-embed-context-v1-late-interaction-preview', 'xai-grok-beta-with-a-long-model-name-2026-12-01-preview', 'XAI_BASE_URL=https://api.x.ai/v1',
     `r8_${hex(40)}.txt`, `r8_${hex(32)}`, `r8_${hex(64)}`, 'r8_mapping_file_for_the_release_build_variant_2', 'gsk_theme_selector_changed_callback_handler_type_registration_v2',
     'await dapiDataGetTopLongShortPositionRatio(params)', 'hvs.close()', 'hvb.example.com', 'dp.st.x', 'dp.pt.example.com', 'dp.audit.log(entry)',
     'final x = 1//0;', 'x = 1//0  # ZeroDivisionError', '1//0----------------------------------------'.slice(0, 20), 'https://h.example/a/1//0/b',
-    'ASIAPACIFICSOUTHEAST', 'region ASIAPACIFICNORTHEAST_1', 'ASIA-PACIFIC-SOUTHEAST-REGION', 'EURASIA1234567890ABCDEF', 'ASIA_TIMEZONE_DEFAULT_OFFSET',
+    'ASIAPACIFICSOUTHEAST', 'region ASIAPACIFICNORTHEAST_1', `ASIA${upper(24)}`, `dapi${hex(40)}`, `48395748:AA${mixed(50)}`, 'ASIA-PACIFIC-SOUTHEAST-REGION', 'EURASIA1234567890ABCDEF', 'ASIA_TIMEZONE_DEFAULT_OFFSET',
     'MSG.somethingLongEnoughToBe22.andAnotherPartThatIsFortyThreeCharactersLongX', 'SG.Tests.Unit', 'xapp-1-symbolic.svg', 'xapp-symbolic-icons-for-the-desktop-1.2.3',
     'figd_config', 'sbp_mean_arterial_pressure_over_the_whole_observation_window', 'vcr_cassettes/user_can_sign_in.yml', 'vcp_total', 'shpat_tests', 'sq0idp-Qx7Jk2Vw9Zp4Bq8Lm3Rt6Y',
     'glsa_202612-01', 'GLSA 202612-01', 'ntn_config_value', 'lin_api_client.request', 'dckr_pat_', 'src/core/redact.js:123456:AAA', '12:34:56:AA:BB:CC:DD:EE:FF',
@@ -120,6 +121,12 @@ test('named tokens: inside a longer credential, and around a shorter token, noth
     if (!token.includes('/')) assert.equal(redact(`https://deploy:ab_${token}@git.example.com/x`), `https://deploy:${MASK}@git.example.com/x`, name);
     assert.equal(redact(`Authorization: Bearer ${token}`).includes(token.slice(-12)), false, name);
   }
+});
+
+test('named tokens: read after the other rules and the emails, so that what those mask stays masked', () => {
+  for (const [name, token] of Object.entries(TOKENS)) assert.equal(redact(`to a@b.example: ${token}`, { emails: true }), `to ‹email›: ${MASK}`, name);
+  // The value of the name goes on after the token. The rule that finds it needs "Bearer" and the token as written, not a mask there.
+  assert.equal(redact(`api_key=Bearer ${TOKENS.Groq}$hunter2hunter2`), `api_key=${MASK}`);
 });
 
 test('named tokens: a key of an object is masked as its value would be; none is shorter than the keys passed over unread', () => {
