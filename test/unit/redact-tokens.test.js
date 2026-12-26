@@ -149,6 +149,14 @@ test('named tokens: any text is read without a throw — lone surrogates, NUL, a
   assert.ok(redact(line) === `${'x'.repeat(2_000_000)} ${MASK}`, 'the token at the end of the line is masked, and only it');
 });
 
+test('a text too long for a pattern to be read through is masked whole: no text makes masking throw', () => {
+  // V8 gives a pattern so much room to go back over what it matched, and a run of millions of characters takes more.
+  for (const text of [`sk-${'a'.repeat(12_000_000)}`, `gsk_${'a'.repeat(12_000_000)}`, `sshpass ${'-a '.repeat(8_000_000)}`]) {
+    const out = redact(text);
+    assert.ok(typeof out === 'string' && !out.includes('aaaaaaaa'), text.slice(0, 12));
+  }
+});
+
 test('named tokens: hostile input stays linear — heads with nothing after them, again and again, and tails that never end', () => {
   const shapes = {};
   for (const [name, token] of Object.entries(TOKENS)) {

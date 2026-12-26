@@ -742,7 +742,13 @@ const covered = (runs) => runs.reduce((n, [o, e]) => n + e - o, 0);
 /** @param {string} text @param {{emails?:boolean}} [opts] */
 export function redact(text, opts = {}) {
   if (typeof text !== 'string' || text === '') return text;
-  const steps = opts.emails ? STEPS_WITH_EMAILS : STEPS;
+  // V8 gives a pattern only so much room to go back over what it has matched, and throws where a run of millions of
+  // characters takes more. What could not be read is masked whole: nothing of it is shown, and no text throws.
+  try { return maskedBy(text, opts.emails ? STEPS_WITH_EMAILS : STEPS); } catch { return MASK; }
+}
+
+/** `text` as the steps leave it. @param {string} text @param {Step[]} steps */
+function maskedBy(text, steps) {
   let parts = null;
   let out = text;
   let first = -1;           // the first step that masked anything: it and those before it read the text as written
