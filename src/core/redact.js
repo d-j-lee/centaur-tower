@@ -696,11 +696,13 @@ const SWITCHES = new RegExp(`(?:${NEXT}/${ARG})+(?![^\\s"'\`;|&])(?!${NEXT}[A-Za
 
 /**
  * The name of a command, a pattern from there up to where the value starts, and what of the text is the value there.
+ * Git Bash makes a path of an argument that begins with one slash, so there a switch is written with two (//P, //pass:).
+ * That spelling has a row of its own, and every row of a command is read: one that has the switch in both loses neither value.
  * @type {Array<[string, RegExp, (text:string, from:number, m:RegExpMatchArray)=>([number, number]|null)]>}
  */
 const WINDOWS = [
   // setx [/s host /u user /p password] [/m] NAME value
-  ['setx', new RegExp(`(?<![\\w-])setx${EXE}(?:${NEXT}/(?:m|[sup]${NEXT}${ARG})){0,4}${NEXT}\\\\*["']?([^\\s"'\\\\]+)\\\\*["']?${NEXT}`, 'iy'), (text, from, m) => givenValue(text, m[1], from)],
+  ['setx', new RegExp(`(?<![\\w-])setx${EXE}(?:${NEXT}(?://?|-)(?:m|[sup]${NEXT}${ARG})){0,4}${NEXT}\\\\*["']?([^\\s"'\\\\]+)\\\\*["']?${NEXT}`, 'iy'), (text, from, m) => givenValue(text, m[1], from)],
   // [Environment]::SetEnvironmentVariable("NAME", "value"): what stands there without quotes is code
   ['SetEnvironmentVariable', /SetEnvironmentVariable\(\s*\\*["']([^\s"'\\]+)\\*["']\s*,\s*(?=\\*["'])/iy, (text, from, m) => givenValue(text, m[1], from)],
   // ConvertTo-SecureString "value" -AsPlainText: without that switch the string is an encrypted one
@@ -709,13 +711,13 @@ const WINDOWS = [
     return given && (given[1] === REST || /plain/i.test(m[1]) || testAt(AS_PLAIN_TEXT, text, given[1])) ? given : null;
   }],
   // sqlcmd and osql -P: their -p is another option. An option takes one word, -v also NAME=value after NAME=value.
-  ['sqlcmd|osql', new RegExp(`(?<![\\w-])(?:[Ss][Qq][Ll][Cc][Mm][Dd]|[Oo][Ss][Qq][Ll])(?:\\.[Ee][Xx][Ee])?\\\\*["']?(?:${NEXT}(?:[/-]${ARG}(?:${NEXT}(?![/-]|\\w+=)${ARG})?|\\w+=${ARG})){0,24}?${NEXT}(?:-P${NO_CLOSING_QUOTE}(?:${NEXT})?|/P${NEXT})`, 'y'), (text, from) => givenPassword(text, from)],
+  ...[`-P${NO_CLOSING_QUOTE}(?:${NEXT})?|/P${NEXT}`, `//P${NEXT}`].map((flag) => ['sqlcmd|osql', new RegExp(`(?<![\\w-])(?:[Ss][Qq][Ll][Cc][Mm][Dd]|[Oo][Ss][Qq][Ll])(?:\\.[Ee][Xx][Ee])?\\\\*["']?(?:${NEXT}(?:[/-]${ARG}(?:${NEXT}(?![/-]|\\w+=)${ARG})?|\\w+=${ARG})){0,24}?${NEXT}(?:${flag})`, 'y'), (text, from) => givenPassword(text, from)]),
   // cmdkey /pass:value, and the whole of it in quotes: "/pass:value"
-  ['cmdkey', new RegExp(`(?<![\\w-])cmdkey${EXE}(?:${NEXT}${ARG}){0,8}?${NEXT}(?:(\\\\*["'])/pass:|/pass:${NO_CLOSING_QUOTE})`, 'iy'), (text, from, m) => {
+  ...['/', '(?://|-)'].map((slash) => ['cmdkey', new RegExp(`(?<![\\w-])cmdkey${EXE}(?:${NEXT}${ARG}){0,8}?${NEXT}(?:(\\\\*["'])${slash}pass:|${slash}pass:${NO_CLOSING_QUOTE})`, 'iy'), (text, from, m) => {
     if (!m[1]) return givenPassword(text, from);
     const to = stringEnd(text, from, m[1]);
     return to === from || (to !== REST && isPlaceholder(text.slice(from, to))) ? null : [from, to];
-  }],
+  }]),
   // net user NAME value [/options], or the value after them: from the name on, an option ends at a quote that closes the
   // string around the command. The words are those of a sentence as well ("net user growth was strong"): one that
   // could stand in it is a password only when the command's options, and no more words, come after it.
@@ -730,17 +732,24 @@ const WINDOWS = [
   [String.raw`az(?:\.cmd)?[\s^\u0060\\]+login`, new RegExp(`(?<![\\w.-])az(?:\\.cmd)?${NEXT}login(?:${NEXT}-${ARG}(?:${NEXT}(?!-)${ARG})?){0,16}?${NEXT}(?:-p${NO_CLOSING_QUOTE}(?:${NEXT})?|--password(?:=${NO_CLOSING_QUOTE}|${NEXT}))`, 'y'), (text, from) => givenPassword(text, from)],
 ];
 // The names are looked for together, in one walk over the text, and a pattern is read only where its command stands.
-const COMMAND = new RegExp(WINDOWS.map(([name]) => `(${name})`).join('|'), 'gi');
+const COMMANDS = [...new Set(WINDOWS.map(([name]) => name))];
+const COMMAND = new RegExp(COMMANDS.map((name) => `(${name})`).join('|'), 'gi');
 const COMMAND_HINT = new RegExp(COMMAND.source, 'i');
 const LINE_END = /\n/g;
 /** The passwords given to the commands of Windows. @returns {Array<[number, number]>} see spansOf */
 function windowsPasswords(text) {
-  const found = spansOf(COMMAND, text, (named) => {
-    const [, pattern, read] = WINDOWS[named.findIndex((name, i) => i > 0 && name !== undefined) - 1];
-    pattern.lastIndex = named.index;
-    const m = pattern.exec(text);
-    return m && read(text, pattern.lastIndex, m);
-  }).sort((x, y) => x[0] - y[0]);
+  const found = [];
+  for (const named of text.matchAll(COMMAND)) {
+    const command = COMMANDS[named.findIndex((name, i) => i > 0 && name !== undefined) - 1];
+    for (const [name, pattern, read] of WINDOWS) {
+      if (name !== command) continue;
+      pattern.lastIndex = named.index;
+      const m = pattern.exec(text);
+      const span = m && read(text, pattern.lastIndex, m);
+      if (span) found.push(span);
+    }
+  }
+  found.sort((x, y) => x[0] - y[0]);
   const lineEnd = following(LINE_END, text);
   for (const span of found) if (span[1] === REST) span[1] = lineEnd(span[0])?.index ?? text.length;
   return merged(found);

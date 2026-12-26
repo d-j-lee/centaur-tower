@@ -102,6 +102,21 @@ test('cmdkey: the value of /pass:', () => {
   keeps(['cmdkey /list', 'cmdkey /add:srv /user:bob', 'cmdkey /add:srv /user:bob /pass', 'cmdkey /add:srv /user:bob /pass:', 'cmdkey /add:srv /user:bob /pass:%PW%', 'cmdkey /add:srv /user:bob /pass:<password>', 'cmdkey /add:srv /user:bob "/pass:%PW%"', 'cmdkey /add:srv /user:bob "/pass:"', 'cmdkey /delete:srv', 'xcmdkey /pass:S3cr3t!x9', 'npm run lint /pass:S3cr3t!x9']);
 });
 
+test('Windows commands: a switch written with two slashes, as Git Bash needs it, or with a dash is the same switch', () => {
+  masksAt([
+    'cmdkey //add:srv //user:bob //pass:▮', 'cmdkey "//add:srv" "//user:bob" "//pass:▮"', "cmdkey //add:srv '//pass:▮' //user:bob", 'cmdkey -add:srv -user:bob -pass:▮', 'cmdkey "-add:srv" "-pass:▮"', 'cmdkey.exe //generic:srv //user:bob //pass:"▮" && dir', 'cmdkey -generic:srv -PASS:"▮"',
+    '{"command":"cmdkey //add:srv \\"//pass:▮\\""}', '{"command":"cmdkey -add:srv -pass:\\"▮\\""}',
+    'setx //M DB_PASSWORD ▮', 'setx -m DB_PASSWORD ▮', 'setx //m DB_PASSWORD "▮"', 'setx //s srv01 //u corp\\bob //p %PW% //m CLIENT_SECRET ▮', 'setx -s srv01 -u corp\\bob -p %PW% -M CLIENT_SECRET ▮', 'setx DB_PASSWORD ▮ //M', 'setx DB_PASSWORD ▮ -m',
+    'sqlcmd //S db //U sa //P ▮', 'sqlcmd //S db //P "▮" //Q x', 'osql //P ▮', 'sqlcmd -S db //P ▮ -C',
+    'net user bob ▮ //add', 'net user //add bob ▮', 'net user bob //add ▮ //domain',
+    'osql //P ▮ -S db /P ▮', 'sqlcmd -P ▮ //P ▮', 'cmdkey -pass:▮ /pass:▮', 'cmdkey "//pass:▮" "/pass:▮"', 'cmdkey /pass:▮ //pass:▮',      // each is looked for by itself
+  ]);
+  keeps([
+    'cmdkey //list', 'cmdkey //add:srv //pass:', 'cmdkey //add:srv //pass:%PW%', 'cmdkey "//pass:%PW%"', 'cmdkey -pass:<password>', 'the "cmdkey //pass:" switch', "'cmdkey -pass:' takes the password", 'cmdkey ///pass:S3cr3t!x9', 'cmdkey --pass:S3cr3t!x9',
+    'setx //M PATH "C:\\tools\\bin"', 'setx -m JAVA_HOME D:\\jdk-21', 'setx //M DB_PASSWORD %PW%', 'setx -m DB_PASSWORD', 'sqlcmd //S db //E //i //Path/to/schema1.sql', 'sqlcmd //S db //P %PW%', 'sqlcmd //S db //P',
+  ]);
+});
+
 test('net user NAME value: the password of an account that is made or changed, and nothing where none is given', () => {
   masksAt([
     'net user bob ▮ /add', 'net user bob ▮', 'net.exe user "Bob Lee" "▮" /add /fullname:"Bob Lee"', 'NET USER bob ▮ /ADD /DOMAIN', 'net user /add bob ▮', 'net user /domain bob ▮ /times:M-F,8am-5pm', 'net user /add /domain /active:yes bob ▮', 'net ^\r\n user bob ▮ /add', 'net user /? net user bob ▮ /add', 'net user bob ▮ /add && net localgroup administrators bob /add',
@@ -239,6 +254,7 @@ test('Windows commands: a quoted value goes whole however long it is; past the l
 const STARTS = [
   'setx DB_PASSWORD ', 'setx /m ', '[Environment]::SetEnvironmentVariable("DB_PASSWORD","', 'SetEnvironmentVariable(', 'ConvertTo-SecureString "', 'ConvertTo-SecureString -AsPlainText ', 'ConvertTo-SecureString -String ', 'sqlcmd -S db -P ', 'osql -P', 'sqlcmd -v a=1 ',
   'cmdkey /add:x /pass:', 'cmdkey "/pass:', 'cmdkey \\"/pass:', 'net user ', 'net user bob ', 'net user /add ', 'net user bob /add ', 'psexec -u bob -p ', 'psexec \\\\srv -i ', 'psexec "\\\\srv" ', 'az login -p ', 'az login --password ', 'az login --password=', 'az login -u ', 'ConvertTo-SecureString -AsPlainText:$true ',
+  'cmdkey "//pass:', 'cmdkey -add:x -pass:', 'setx //m -s a -u ', 'sqlcmd //S db //P ',
 ];
 test('Windows commands: any text is read without a throw — lone surrogates, NUL, line ends, quotes, pieces of commands in any order', () => {
   const pieces = [...STARTS, ...STARTS.map((s) => s.trimEnd()), 'S3cr3t!x9', ' -AsPlainText', ' /add', ' -Q "', '\ud800', '\udc00', '\0', '\n', '\r\n', ' ', '\t', '"', "'", '`', '\\', '^', '^\n', '`\r\n', '\\\n', '&', '|', '>', '<', '$', '%PW%', '*', '‹redacted›', '가', '😀', 'password=', 'a@b.example'];
