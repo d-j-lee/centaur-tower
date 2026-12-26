@@ -17,8 +17,10 @@ const BIN = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 
 const asNode = (v) => ['--import', `data:text/javascript,${encodeURIComponent(`Object.defineProperty(process, 'versions', { value: { ...process.versions, node: ${JSON.stringify(v)} } });`)}`];
 /** A module that has the process read an administrator's settings from `dir` (useManagedSettingsDir). */
 const managedIn = (dir) => ['--import', `data:text/javascript,${encodeURIComponent(`import { useManagedSettingsDir } from ${JSON.stringify(pathToFileURL(path.join(path.dirname(BIN), '..', 'src', 'store', 'claudeSettings.js')).href)}; useManagedSettingsDir(${JSON.stringify(dir)});`)}`];
-/** Runs the command line · settings: a folder that stands for the user's, the project's and an administrator's settings folders, so that no settings file of this machine is read. */
-const run = (args, { node = null, input = '', home = tmpDir('centaur-home-'), settings = null } = {}) => spawnSync(process.execPath, [...(node ? asNode(node) : []), ...(settings ? managedIn(settings) : []), BIN, ...args], {
+/** A module that makes every write to `out`, an output of the process, fail with `code`. */
+const writeFails = (out, code) => ['--import', `data:text/javascript,${encodeURIComponent(`process.${out}._write = (chunk, encoding, done) => done(Object.assign(new Error(${JSON.stringify(`write ${code}`)}), { code: ${JSON.stringify(code)} }));`)}`];
+/** Runs the command line · settings: a folder that stands for the user's, the project's and an administrator's settings folders, so that no settings file of this machine is read · load: modules it loads first. */
+const run = (args, { node = null, input = '', home = tmpDir('centaur-home-'), settings = null, load = [] } = {}) => spawnSync(process.execPath, [...load, ...(node ? asNode(node) : []), ...(settings ? managedIn(settings) : []), BIN, ...args], {
   encoding: 'utf8', input, env: { ...process.env, CENTAUR_HOME: home, CENTAUR_LANG: 'en', ...(settings ? { CLAUDE_CONFIG_DIR: settings } : {}) }, ...(settings ? { cwd: settings } : {}), timeout: 30_000,
 });
 const LINE = `centaur: Node.js 20.20.2 is older than ${NODE_MIN}, the oldest one Centaur is tested on. Starting anyway.\n`;
@@ -47,12 +49,14 @@ const intoClosed = (args, gone) => new Promise((resolve) => {
 
 test('help and the version into a pipe whose reader went away (`centaur --help | head -1`) end quietly, and so does what is said of a wrong command line', { timeout: 60_000 }, async () => {
   for (const args of [[], ['help'], ['-h'], ['--help'], ['watch', '--help'], ['hook', '--help'], ['--version']]) assert.deepEqual(await intoClosed(args, 'stdout'), { code: 0, said: '' }, args.join(' '));
-  for (const args of [['nope'], ['watch', '--bogus'], ['statusline', '--setup', '--bogus'], ['cockpit']]) assert.deepEqual(await intoClosed(args, 'stderr'), { code: 2, said: '' }, args.join(' '));
+  for (const args of [['nope'], ['watch', '--bogus'], ['cockpit']]) assert.deepEqual(await intoClosed(args, 'stderr'), { code: 2, said: '' }, args.join(' '));
+  const setup = run(['statusline', '--setup', '--bogus'], { load: writeFails('stderr', 'EPIPE'), settings: tmpDir('centaur-settings-') });
+  assert.deepEqual([setup.status, setup.stdout], [2, ''], 'the status line\'s own refusal of a line a person typed');
 });
 
 test('a reader or a terminal that went away is what each system calls it (EPIPE, Windows\' EOF, EIO); any other failed write still fails, and so does EIO to a file, which is the disk\'s', () => {
   /** `centaur --help` whose write to `out` fails with `code`. */
-  const failing = (code, out = 'pipe') => spawnSync(process.execPath, ['--import', `data:text/javascript,${encodeURIComponent(`process.stdout._write = (chunk, encoding, done) => done(Object.assign(new Error(${JSON.stringify(`write ${code}`)}), { code: ${JSON.stringify(code)} }));`)}`, BIN, '--help'], { encoding: 'utf8', stdio: ['ignore', out, 'pipe'], timeout: 30_000 });
+  const failing = (code, out = 'pipe') => spawnSync(process.execPath, [...writeFails('stdout', code), BIN, '--help'], { encoding: 'utf8', stdio: ['ignore', out, 'pipe'], timeout: 30_000 });
   for (const code of ['EPIPE', 'EOF', 'EIO']) { const r = failing(code); assert.deepEqual([r.status, r.stderr], [0, ''], code); }
   const full = failing('ENOSPC');
   assert.notEqual(full.status, 0);
