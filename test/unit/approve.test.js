@@ -7,6 +7,7 @@ import { CODE_QUIET_MS, CODE_LENGTH } from '../../src/core/arming.js';
 import { newKeys, step } from '../../src/core/keymap.js';
 import { paint, cells, safe } from '../../src/cli/term.js';
 import { t, tOr, setLang } from '../../web/js/i18n.js';
+import { GATE_RULE_IDS } from '../../src/core/gate.js';
 import { growth } from '../helpers.js';
 
 const key = (name, at, extra = {}) => ({ name, text: '', ctrl: false, meta: false, shift: false, at, burst: false, paste: false, escape: false, hangul: null, latin: null, ...extra });
@@ -131,6 +132,22 @@ test('the card says who asks, which rule, why, where and how long is left; the m
   // a user rule has no string of its own: its why is shown
   const own = renderApproval(card({ rule: 'prod-deploy', why: '운영 배포' }), { offset: 0, now: T0 }, { cols: 120, rows: 30 }).rows.map(textOf).join('\n');
   assert.ok(own.includes('운영 배포'));
+});
+
+test('in a terminal of 80 columns the card\'s one row for the rule holds the whole reason, in both languages', () => {
+  // These two reasons are longer than such a row and are cut there; what the gate read stands whole in the command below it.
+  const longer = new Set(['terminal-input', 'mcp-destructive']);
+  for (const lang of ['ko', 'en']) {
+    setLang(lang);
+    for (const rule of GATE_RULE_IDS) {
+      const why = tOr(`gate.why.${rule}`, '');
+      assert.ok(why, `${lang}: ${rule} has no reason of its own`);
+      if (longer.has(rule)) continue;
+      const shown = renderApproval(card({ rule }), { offset: 0, now: T0 }, { cols: 80, rows: 20 }).rows.map(textOf).find((row) => row.includes(rule));
+      assert.ok(shown.endsWith(why), `${lang}: ${shown}`);
+    }
+  }
+  setLang('ko');
 });
 
 test('decided elsewhere: the card says by whom and offers no decision', () => {
