@@ -182,6 +182,13 @@ const USER_FLAG = new RegExp(`((?:^|[\\s"'\`(])(?:--user(?:[ \\t]+|=)|-[0-9#aBfg
 const HTTPIE_LINE = /(?:^|[\s;&|(`"'])(?:https?|httpie)[ \t]/;
 const AUTH_FLAG = new RegExp(`((?:^|[\\s"'\`(])(?:--auth(?:[ \\t]+|=)|-a[ \\t]*))${USER_PASSWORD}`, 'gm');
 const NOT_A_PASSWORD = /^(?:\d+|\/\/.*)$/;            // a uid:gid pair; the rest of a URL
+// A quote glued to a flag closes a string that only names the command ("… sqlcmd -P" && …) when a blank, closing
+// punctuation, an operator or nothing comes after it, the end of a sentence and the quotes around it aside.
+const noClosingQuote = (after) => `(?!\\\\*["'](?:[.!?]|\\\\*["'\`])*(?:${after}))`;
+// The quote before a password, or the same as the text of a string writes it: \" in JSON, with more backslashes when that
+// string stands in another. Such a one is none when it closes a mention of the flag; a line of that text ends in an escape.
+const QUOTE = `["']`;
+const ANY_QUOTE = `${QUOTE}|(?:(?<=[ \\t])|${noClosingQuote('[\\s,;:)\\]}&|<>]|\\\\+[nrt]|$')})\\\\+["']`;
 // mysql -pSECRET: the password sits against the flag (-p followed by a space asks for it instead).
 // Other commands write other things that way (cp -pR, ssh -p2222, mkdir -p/tmp/x), so the flag is a
 // password only among the arguments of the mysql command itself: after its name, before the next
@@ -189,13 +196,13 @@ const NOT_A_PASSWORD = /^(?:\d+|\/\/.*)$/;            // a uid:gid pair; the res
 const MYSQL_LINE = /\b(?:mysql(?:dump|admin|import|check|sh)?|mariadb(?:-dump|-admin|-import|-check)?)\b/;
 // One walk along the line: (1) what ends a simple command, (2) the name of a mysql command, or -p:
 // (3) the flag, then (4) a quote, (5) what it holds and (6) its end — or (7) a bare word.
-const MYSQL_ARGV = new RegExp(`(&&|\\|\\|?|;)|(${MYSQL_LINE.source})|((?:^|[\\s"'\`(])-p)(?:(["'])([^"'\\n]{1,512})(\\4|$)|([^\\s"';|&]{1,512}))`, 'gm');
+const mysqlArgv = (quote) => new RegExp(`(&&|\\|\\|?|;)|(${MYSQL_LINE.source})|((?:^|[\\s"'\`(])-p)(?:(${quote})([^"'\\n]{1,512})(\\4|$)|([^\\s"';|&]{1,512}))`, 'gm');
 // Between the words of these commands: blanks, or a backslash that goes on in the next line.
 const GAP = '(?:[ \\t]|\\\\\\r?\\n)+';
 // sshpass -p <password> among its own options, before the command it runs (whose -p is that
 // command's: ssh -p 2222); and the -p of docker login and podman login, wherever it stands among the login's words.
 // sshpass -f and -e, and docker login --password-stdin, hold none.
-const LOGIN_PASSWORD = new RegExp(`(\\b(?:sshpass(?:${GAP}-[^\\sp]\\S*){0,16}|(?:docker|podman)${GAP}login(?:${GAP}[^\\s;&|]{1,512}){0,16}?)${GAP}-p[ \\t]*)(?:(["'])([^"'\\n]{1,512})(\\2|$)|([^\\s"'\`;|&]{1,512}))`, 'g');
+const loginPassword = (tool, quote) => new RegExp(`(\\b(?:sshpass(?:${GAP}-[^\\sp]\\S*){0,16}|(?:${tool})${GAP}login(?:${GAP}[^\\s;&|]{1,512}){0,16}?)${GAP}-p[ \\t]*)(?:(${quote})([^"'\\n]{1,512})(\\2|$)|([^\\s"'\`;|&]{1,512}))`, 'g');
 // vault login <token>: the first word after the command's flags. A word without a digit or a dot is
 // prose ("after vault login succeeds"); the other auth methods take key=value pairs, read as keys.
 const VAULT_LOGIN = new RegExp(`(\\bvault${GAP}login(?:${GAP}-\\S*)*${GAP}["']?)([^\\s"'\`=-][^\\s"'\`=]*)(?=["'\`\\s]|$)`, 'g');
@@ -209,15 +216,29 @@ const userPassword = (m) => {
   if (quote) return secretAt(m, lead.length + quote.length + quotedUser.length, quotedSecret);
   return NOT_A_PASSWORD.test(word) ? null : wordAt(m, lead.length + user.length, word);
 };
-/** A password after -p, quoted or not: groups lead, quote, quoted secret, close, word. */
-const flagPassword = (m) => {
-  const [, lead, quote, quotedSecret, , word] = m;
+/** A password after -p, quoted or not: groups lead, quote, quoted secret, close, word, from the group `first` on. */
+const flagPassword = (m, first = 1) => {
+  const [lead, quote, quotedSecret, , word] = m.slice(first);
   return quote ? secretAt(m, lead.length + quote.length, quotedSecret) : wordAt(m, lead.length, word);
 };
+/** The -p of the mysql commands. @param {RegExp} argv see mysqlArgv */
+const mysqlPasswords = (argv) => ({
+  on: MYSQL_LINE,
+  spans: (line) => {
+    let mysql = false;        // the simple command being read has named a mysql command
+    return spansOf(argv, line, (m) => {
+      const [, separator, command] = m;
+      if (separator || command) { mysql = !separator; return null; }
+      return mysql ? flagPassword(m, 3) : null;
+    });
+  },
+});
 
+const LOGIN_PASSWORD = loginPassword('docker', QUOTE);
 /**
  * The flag rules, in the order they are read along a line (see FLAGS); `on`: only on a line it matches.
- * @type {Array<{on?:RegExp, spans:(line:string)=>Array<[number, number]>}>}
+ * @typedef {{on?:RegExp, spans:(line:string)=>Array<[number, number]>}} FlagRule
+ * @type {FlagRule[]}
  */
 const FLAG_RULES = [
   { on: HTTP_LINE, spans: (line) => spansOf(USER_FLAG, line, userPassword) },
@@ -230,19 +251,21 @@ const FLAG_RULES = [
     }),
   },
   { spans: (line) => spansOf(AWS_SET, line, (m) => (/secret|token/i.test(m[2]) ? wordAt(m, m[1].length, m[3]) : null)) },
-  {
-    on: MYSQL_LINE,
-    spans: (line) => {
-      let mysql = false;        // the simple command being read has named a mysql command
-      return spansOf(MYSQL_ARGV, line, (m) => {
-        const [, separator, command, lead, quote, quotedSecret, , word] = m;
-        if (separator || command) { mysql = !separator; return null; }
-        if (!mysql) return null;
-        return quote ? secretAt(m, lead.length + quote.length, quotedSecret) : wordAt(m, lead.length, word);
-      });
-    },
-  },
+  mysqlPasswords(mysqlArgv(QUOTE)),
 ];
+const ANY_LOGIN_PASSWORD = loginPassword('docker|podman', ANY_QUOTE);
+/**
+ * The -p of these commands once more, podman's too and with the quotes of a string's text: read last (see LAST).
+ * @type {FlagRule[]}
+ */
+const LAST_FLAG_RULES = [
+  {
+    // What stands in a password's place is read on, for it may name the next command: "podman login -p/docker login -p …".
+    spans: (line) => merged(spansOf(ANY_LOGIN_PASSWORD, line, (m) => { ANY_LOGIN_PASSWORD.lastIndex = m.index + m[1].length; return flagPassword(m); })),
+  },
+  mysqlPasswords(mysqlArgv(ANY_QUOTE)),
+];
+const LAST_FLAG_HINT = /[\s"'`(]-p/;
 
 /**
  * The logical lines of a text, as [from, to) pairs without their line breaks — a line that ends in a
@@ -311,6 +334,8 @@ const AFTER_CODE = /[\s;,)]/;
 // Only a flag named for the credential itself: what follows --password-file, --secret-id or
 // --password-stdin is a path, a name, or the next argument.
 const FLAG_GAP = /[ \t]+()()(["']?)/y;
+const ESCAPED_FLAG_GAP = /[ \t]+()(\\+)(["'])/y;
+const ESCAPED_FLAG_HINT = /[ \t]\\+["'](?<=(?:api[_-]?key|secret|token|password|passwd|credentials?)[ \t]+\\+["'])/i;
 const VALUE_FLAG = /^-.*(?:api[_-]?key|secret|token|password|passwd|credentials?)$/i;
 const BARE_VALUE = /[^\s"'`]*/y;
 /** Words that stand where a value would be without being one: literals, and the type names of typed code. */
@@ -462,9 +487,10 @@ function quoted(text, from, quote, depth) {
  * The value that follows the key ending at `at`, when the text holds one.
  * @param {(pos:number, quote:string, depth:number)=>boolean} closes see quoteTracker
  * @param {boolean} inner the key stands inside a stand-in that is being read
+ * @param {RegExp} [flagGap] what stands between a flag and its value
  * @returns {{from:number, to:number, standIn?:boolean}|null} standIn: a placeholder, or the names code starts with — left as it is
  */
-function valueAfter(text, key, at, closes, inner) {
+function valueAfter(text, key, at, closes, inner, flagGap = FLAG_GAP) {
   const start = at - key.length;
   const name = text.startsWith('${', start - 2) ? PARAM_NAME.exec(key)?.[0] : undefined;
   const brace = name && CREDENTIAL_NAME.test(name) && !COUNTER_KEY.test(name) ? closing(text, start - 1) : -1;
@@ -474,8 +500,8 @@ function valueAfter(text, key, at, closes, inner) {
   const flag = !sep;
   if (flag) {
     if (!VALUE_FLAG.test(key)) return null;
-    FLAG_GAP.lastIndex = at;
-    sep = FLAG_GAP.exec(text);
+    flagGap.lastIndex = at;
+    sep = flagGap.exec(text);
     if (!sep) return null;
   }
   const [, sign, escapes, quote] = sep;
@@ -558,6 +584,18 @@ function keyedValues(text) {
   return found;
 }
 
+/** What a flag has in quotes as the text of a string writes them (--token \"…\"): read last, see LAST. */
+function escapedFlagValues(text) {
+  const closes = quoteTracker(text);
+  return spansOf(KEY, text, (m) => {
+    if (!testAt(ESCAPED_FLAG_GAP, text, KEY.lastIndex)) return null;
+    const value = valueAfter(text, m[1], KEY.lastIndex, closes, false, ESCAPED_FLAG_GAP);
+    if (!value) return null;
+    KEY.lastIndex = value.to;
+    return value.standIn ? null : [value.from, value.to];
+  });
+}
+
 // A mail address, and whatever has its shape (user@host.tld: an SSH remote, a deploy target), masked all the same.
 // - The name: letters, marks and digits of any script and every other character RFC 5322 lets a name hold (. _ % + -
 //   and ' # = ! & * / ? ^ ` { | } ~ $: a VERP or SRS address, bounce+kim.lee=corp.com@lists…, is a name too), starting
@@ -618,9 +656,7 @@ const OPEN_QUOTE = /\\*["']/y;
 const APOSTROPHE = `'(?![)\\]},.:]*(?:[\\s\`;|&<>]|\\\\*"|$)|[)\\]},.:]+')`;
 const BARE_ARG = new RegExp(`(?:\\^.|[^\\s"'\`;|&<>]|${APOSTROPHE})*`, 'y');      // ^ writes the next character as it is in cmd
 const SETX_VALUE = new RegExp(`(?:[^\\s"'\`]|${APOSTROPHE})*`, 'y');
-// A quote glued to a flag closes a string that only names the command ("… sqlcmd -P" && …) when a blank, closing
-// punctuation, an operator or nothing comes after it, the end of a sentence and the quotes around it aside.
-const NO_CLOSING_QUOTE = `(?!\\\\*["'](?:[.!?]|\\\\*["'\`])*(?:[\\s,;:)\\]}&|<>]|$))`;
+const NO_CLOSING_QUOTE = noClosingQuote('[\\s,;:)\\]}&|<>]|$');
 /** What a sentence has after a flag in place of a password: a word with no Latin letter or digit ("-P 값을 준다"), a sign ("-P:"). */
 const notTyped = (word) => !/[A-Za-z0-9]/.test(word) && (word.length < MIN_SECRET || /[^\x00-\x7f]/.test(word));
 /** What stands in for a password here: a placeholder, or a variable of the environment as PowerShell writes it. */
@@ -844,16 +880,16 @@ const step = (rule) => ({ read: (text) => rule(text).map(([from, to]) => [from, 
 /**
  * The flags, line by line. Read one after another, each flag rule reads the line as the ones before it left it;
  * read on the text as written, each reads the line as written.
- * @type {Step}
+ * @param {FlagRule[]} rules @returns {Step}
  */
-const FLAGS = {
+const flags = (rules) => ({
   read(text) {
     if (!FLAG_HINT.test(text)) return [];
     const edits = [];
     for (const [start, end] of logicalLines(text)) {
       let line = text.slice(start, end);
       let parts = null;
-      for (const rule of FLAG_RULES) {
+      for (const rule of rules) {
         if (rule.on && !rule.on.test(line)) continue;
         const found = rule.spans(line);
         if (!found.length) continue;
@@ -869,13 +905,13 @@ const FLAGS = {
     const found = [];
     for (const [start, end] of logicalLines(text)) {
       const line = text.slice(start, end);
-      for (const rule of FLAG_RULES) {
+      for (const rule of rules) {
         if (!rule.on || rule.on.test(line)) for (const [from, to] of rule.spans(line)) found.push([start + from, start + to]);
       }
     }
     return found;
   },
-};
+});
 
 /** @type {Step[]} */
 const FIRST = [
@@ -885,7 +921,7 @@ const FIRST = [
   step((text) => spansOf(BASIC_AUTH, text, (m) => secretAt(m, m[1].length, m[2]))),
   step((text) => spansOf(URL_PASSWORD, text, (m) => secretAt(m, m[1].length, m[2]))),
   step((text) => spansOf(NETRC, text, (m) => wordAt(m, m[1].length, m[2]))),
-  FLAGS,
+  flags(FLAG_RULES),
   step(keyedValues),
 ];
 /** @type {Step} */
@@ -901,6 +937,8 @@ const EMAILS = {
 const LAST = [
   { ...step((text) => spansOf(HEADED_TOKEN, text)), hint: HEAD_HINT },
   { ...step(windowsPasswords), hint: COMMAND_HINT },
+  { ...flags(LAST_FLAG_RULES), hint: LAST_FLAG_HINT },
+  { ...step(escapedFlagValues), hint: ESCAPED_FLAG_HINT },
 ];
 const STEPS = [...FIRST, ...LAST];
 const STEPS_WITH_EMAILS = [...FIRST, EMAILS, ...LAST];
@@ -985,9 +1023,11 @@ function maskedBy(text, all) {
   // a line one rule after another. Where the text as written adds nothing, the reading one after another is shown as it is.
   const masked = (parts ?? []).filter((p) => p.cut && p.e > p.o).map((p) => [p.o, p.e, p.email]);
   if (first !== -1) for (let k = first; k < steps.length; k += 1) for (const span of (k === first && seen) || steps[k].every(text)) if (span[1] > span[0]) found.push(span);
+  // Backslashes alone before a quote are how a string writes that quote (-p \"…\"): a rule that takes them for the word there masks nothing by it.
+  const holds = ([o, e]) => !/^\\+$/.test(text.slice(o, e)) || !/["']/.test(text[e] ?? '');
   const before = merged(masked);
-  const after = merged([...masked, ...found]);
-  if (covered(after) === covered(before)) return out;
+  const after = merged([...masked, ...found].filter(holds));
+  if (masked.every(holds) && covered(after) === covered(before)) return out;
   let shown = '';
   let at = 0;
   for (const [o, e, email] of after) { shown += text.slice(at, o) + (email ? EMAIL_MASK : MASK); at = e; }

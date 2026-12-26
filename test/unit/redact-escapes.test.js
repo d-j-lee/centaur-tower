@@ -1,6 +1,6 @@
 // What stands right before a token or a command in the text of a string: the letter or digit that ends an escape (\n as
 // JSON writes a line break), or a terminal's colour code, is no part of the word after it, so every rule that starts at a
-// word starts there too.
+// word starts there too. And what a quote in that text is: \" as JSON writes it, which opens and closes a value as " does.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { growth } from '../helpers.js';
@@ -74,6 +74,66 @@ test('escapes: an address found only behind an escape is shown as an address, no
   const row = (name) => JSON.stringify({ to: `hi\n${name}, bye` });
   assert.equal(redact(row('"kim lee"@corp.example'), { emails: true }), row('‹email›'));
   assert.equal(redact(row('"kim lee"@corp.example')), row('"kim lee"@corp.example'));
+});
+
+test('escapes: a password in double quotes is masked in the text of a string, itself in the text of another, as it is in a line of its own', () => {
+  const commands = [
+    'mysql -u root -p"▮" shop', 'mariadb-dump -p"▮" shop', 'sshpass -p "▮" ssh h', 'sshpass -v -p"▮" ssh h', 'docker login -u me -p "▮" r.example', 'podman login -p"▮" r.example', 'deploy --password "▮" x', 'deploy --ACCESS-TOKEN "▮"', 'deploy --api-key "▮" -v',
+    'mysql -p"▮" a && ls -p"x" | mysql -u b -p"▮"', 'docker login -p "▮" a; podman login -p "▮" b; sshpass -p "▮" ssh h; deploy --token "▮" --secret "▮"', 'cd app\nmysql -p"▮" shop\n\tdocker login -p "▮" r.example\nsshpass -p "▮" ssh h\npodman login -p "▮" r.example\ndeploy --token "▮"',
+  ];
+  for (const command of commands) {
+    for (const secret of [S, 'two words 1', '-S3cr3t&x;9|', 'C:\\S3cr3t']) {
+      let text = command.replaceAll('▮', secret);
+      let want = command.replaceAll('▮', MASK);
+      for (let depth = 0; depth < 4; depth += 1) {
+        assert.equal(redact(text), want, `written ${depth} times as JSON`);
+        assert.equal(redact(want), want, 'masking twice changes nothing');
+        [text, want] = [JSON.stringify([text]), JSON.stringify([want])];
+      }
+    }
+    // Cut off before the quote that closes the last one.
+    for (const depth of [1, 2]) {
+      const cut = (secret) => { let text = command.slice(0, command.lastIndexOf('▮') + 1).replaceAll('▮', secret); for (let i = 0; i < depth; i += 1) text = JSON.stringify(text).slice(0, -1); return text; };
+      assert.equal(redact(cut(S)), cut(MASK), `cut off, written ${depth} times as JSON`);
+    }
+  }
+  // One that starts like what stands after a closing quote, where a blank before the quote says that it opens.
+  for (const command of ['sshpass -p "▮" ssh h', 'docker login -p "▮" r.example', 'podman login -p "▮" r.example', 'deploy --token "▮"']) assert.equal(redact(JSON.stringify(command.replace('▮', `, ${S}`))), JSON.stringify(command.replace('▮', MASK)));
+  // Whatever stands before the flag; and a flag inside the value of another.
+  for (const before of [' ', '\t', ' "', " '", ' `', ' (']) assert.equal(redact(`mysql${before}-p\\"${S}\\" shop`), `mysql${before}-p\\"${MASK}\\" shop`);
+  assert.equal(redact(String.raw`--token \"run --secret \\\"${S}\\\" now\" end`), String.raw`--token \"${MASK}\" end`);
+  assert.equal(redact('sshpass -p \\\\ ssh h'), `sshpass -p ${MASK} ssh h`, 'backslashes before no quote are a word like any other');
+  assert.equal(redact(`docker login -p \\"password=\\"${S}`).includes(S), false, 'read last, so that the other rules find what they would without these');
+  // As long as the backslashes before its quote.
+  for (const command of ['mysql -p"▮" shop', 'sshpass -p "▮" ssh h', 'docker login -p "▮" r.example', 'podman login -p"▮" r.example']) {
+    for (const [depth, secret] of ['a', 'a1b', 'a1b2c3d'].entries()) {
+      let [text, want] = [command.replace('▮', secret), command.replace('▮', MASK)];
+      for (let i = 0; i <= depth; i += 1) [text, want] = [JSON.stringify([text]), JSON.stringify([want])];
+      assert.equal(redact(text), want);
+    }
+  }
+});
+
+test('escapes: a quote in the text of a string that holds a stand-in, or closes a mention of the flag, opens no password', () => {
+  const kept = [
+    'mysql -p"$PW" shop', 'docker login -u me -p "${PW}" r', 'podman login -p "<password>" r', 'sshpass -p "%PW%" ssh h', 'deploy --password "$PW" x', 'deploy --token "{{ token }}"',
+    'Use "docker login -p" and "--password-stdin" instead.', 'say "mysql -p", then "the password"', '["podman login -p", "sshpass -p"]', 'It is "docker login -p". Then "this".', 'It is "mysql -p"\nand then "this one"', 'a "--password" flag and "a word"', 'takes "--token", or "none of them"',
+  ];
+  for (const row of kept) {
+    let text = JSON.stringify([row]);
+    for (let depth = 1; depth < 4; depth += 1) { assert.equal(redact(text), text, `written ${depth} times as JSON`); text = JSON.stringify([text]); }
+  }
+});
+
+test('the login of one tool named right after another takes no password from it', () => {
+  // What stands right after a -p is read as a password: here the name of the next command, whose own is masked all the same.
+  for (const next of ['docker login -p ▮ r.example', 'sshpass -p ▮ ssh h', 'docker login -u me -p "▮" r.example']) {
+    const out = redact(`podman login -p/${next.replace('▮', S)}`);
+    assert.ok(!out.includes(S) && out.endsWith(next.slice(next.indexOf('▮')).replace('▮', MASK)), out);
+  }
+  assert.equal(redact(`docker login -p/podman login -p ${S} r.example`).includes(S), false);
+  assert.equal(redact(`curl -u me:vault login hvs.${S}`), `curl -u me:${MASK} login ${MASK}`);
+  assert.equal(redact(`podman login -p ${S} a && docker login -p ${S} b && podman login -p ${S} c`), `podman login -p ${MASK} a && docker login -p ${MASK} b && podman login -p ${MASK} c`);
 });
 
 test('escapes: a value that ends its line takes the command or the key of the next line with it, and what that one is given is masked all the same', () => {
@@ -152,7 +212,13 @@ test('escapes: hostile input stays linear — escapes again and again, alone and
     for (const code of ['\\n', '\\u000a', '\\\\\\n', '\x1b[33m', '\\u001b[33m']) shapes[`${code}${start} on and on`] = (n) => rep(`${code}${start}`, n);
     shapes[`${start}\\\\\\n\\\\\\n on and on`] = (n) => start + rep('\\\\\\n', n);
   }
-  for (const before of ['', '-', ' ']) shapes[`${before}sshpass -e on and on`] = (n) => rep(`${before}sshpass -e `, n);
+  // A flag that takes a password, and the quotes a string writes, again and again; a flag as an option of the command before it.
+  for (const command of ['-sshpass -e', 'sshpass -p', 'docker login -p', 'podman login -p', 'mysql -p', '--token']) {
+    for (const quote of ['', ' \\"', ' \\"a\\"']) shapes[`${command}${quote} on and on`] = (n) => rep(`${command}${quote} `, n);
+    shapes[`${command}, then a quote that never closes`] = (n) => `${command} \\"${rep('a ', n)}`;
+    shapes[`${command}, then quotes on and on`] = (n) => `${command} ${rep('\\"', n)}`;
+    shapes[`${command} with a longer run of backslashes each time`] = (n) => { let text = ''; for (let k = 1; text.length < n; k += 1) text += `${command} ${'\\'.repeat(k)}"a `; return text.slice(0, n); };
+  }
   shapes['a colour code with no end'] = (n) => `\x1b[${rep('1;', n)}m`;
   for (const [name, make] of Object.entries(shapes)) {
     const g = growth(make(60_000), make(15_000), (text) => { redact(text); });
