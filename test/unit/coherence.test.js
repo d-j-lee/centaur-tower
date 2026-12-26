@@ -614,6 +614,7 @@ test('a turn that ended with no text is said so wherever a finished turn\'s repo
     const name = new RegExp(`${t('wd.report')}|${t('w.report')}`);
     for (const [surface, text] of [...Object.entries(r.lines), ...Object.entries(r.whole)]) {
       assert.ok(!name.test(String(text).replaceAll(t('w.noReport'), '').replaceAll(t('wd.noReport'), '')), `${lang} ${surface}: ${text}`);
+      assert.ok(!String(text).includes('원장을 정리했습니다'), `${lang} ${surface}: the turn before's report is not what this one said — ${text}`);
     }
   }
   setLang('ko');

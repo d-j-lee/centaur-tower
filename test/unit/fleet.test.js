@@ -57,6 +57,14 @@ test('a glance entry says each state with its basis, the top signal by urgency, 
   assert.equal(glanceOf({ ...bare[0], status: { ...bare[0].status, basis: 'made up' } }, { now: NOW }).basis, 'inferred', 'anything but observed is inferred');
 });
 
+test('a glance entry of a turn that left no text says none of the words said before its end as the session\'s own; its task stays', () => {
+  const row = (noReport, activity) => ({ id: 'a1', label: 'shop-api', status: { state: 'your_turn', reason: 'turn_done', basis: 'observed', ...(noReport ? { noReport } : {}) }, activity });
+  const intent = (...a) => glanceOf(row(...a)).intent;
+  assert.equal(intent(true, { task: null, said: '원장을 정리했습니다.' }), null);
+  assert.equal(intent(true, { task: '배포 스크립트 고치기', said: '원장을 정리했습니다.' }), '배포 스크립트 고치기');
+  assert.equal(intent(false, { task: null, said: '원장을 정리했습니다.' }), '원장을 정리했습니다.');
+});
+
 test('a glance entry carries the desk\'s counts and the approvals by rule, time and what allow does only; it clips titles at 80 and intentions at 120', async () => {
   const long = fake({ cwd: '/work/shop-api' }).title('긴 제목 '.repeat(40)).prompt('go').say(`${'의도를 길게 씁니다 '.repeat(30)}.`).pending('Read', { file_path: `${P}a.js` }).live('busy');
   // The desk's counts come with the row (directivesPending, memos), so every surface that builds a glance from it counts alike.

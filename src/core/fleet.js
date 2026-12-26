@@ -124,8 +124,9 @@ export function glanceOf(row, { approvals = [] } = {}) {
     // (auto, D87): numbers and a flag the surfaces word.
     signal: top ? { code: String(top.code), level: finite(top.level) ? top.level : 0, ...(finite(top.n) ? { n: top.n } : {}), ...(finite(top.until) ? { until: top.until } : {}),
       ...(top.auto === true ? { auto: true } : {}) } : null,
-    // The session's own words for what it is doing (its task, else what it said last), never the human's prompt.
-    intent: shown(row.activity?.task || row.activity?.said || '', INTENT_MAX) || null,
+    // The session's own words for what it is doing (its task, else what it said last), never the human's prompt. What was
+    // said before a turn ended with no text is an earlier moment's: not what the session says now.
+    intent: shown(row.activity?.task || (status.noReport === true ? '' : row.activity?.said) || '', INTENT_MAX) || null,
     // A tool's name and how long it has run: its input (a command, a path) stays out.
     tool: tool && typeof tool.name === 'string' ? { name: shown(tool.name, 64), since: finite(tool.since) ? tool.since : null } : null,
     evidence: typeof row.evidence === 'string' ? row.evidence : 'na', editsAfter: count(row.editsAfter ?? row.evidenceDetail?.editsAfter),
