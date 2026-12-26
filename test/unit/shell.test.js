@@ -1875,7 +1875,7 @@ test('gate: SendInput and keybd_event called from PowerShell press keys in the w
     assert.equal(gateCheck('PowerShell', { command: `[W.U]::SetForegroundWindow($h); ${call}` }, {}).segment, call, 'the human is shown the call that types');
     assert.equal(gateAs('PowerShell', call, { disable: ['terminal-input'] }), null);
     // a program the rules know keeps its name whatever its later words say: its own rule asks, with this one switched off too, …
-    for (const [cmd, want] of [[`& 'rm' -rf src [x]::${member}`, 'recursive-delete'], [`& "C:\\Program Files\\Git\\cmd\\git.exe" checkout -f HEAD [W.U]::${member}`, 'discard-changes'], [`& "C:\\Program Files\\Git\\cmd\\git.exe" push --force origin [W.U]::${member}(1)`, 'force-push'],
+    for (const [cmd, want] of [[`& 'rm' -rf src [x]::${member}`, 'recursive-delete'], [`& "C:\\Program Files\\Git\\cmd\\git.exe" checkout -f HEAD [W.U]::${member}`, 'discard-changes'], [`& "C:\\Program Files\\Git\\cmd\\git.exe" push --force origin [W.U]::${member}(1)`, 'force-push'], [`& $tools/git push --force origin [W.U]::"${member}"`, 'force-push'],
       // … what a carrier hands over and a shell's script on its stdin are still read, …
       [`& 'ssh' prod rm -rf /srv [x]::${member}`, 'recursive-delete'], [`& "C:\\Windows\\System32\\wsl.exe" rm -rf src [x]::${member}`, 'recursive-delete'], [`'rm -rf src' | & 'bash' -s [x]::${member}`, 'recursive-delete'],
       // … and a search word asks nothing
@@ -1899,6 +1899,16 @@ test('gate: SendInput and keybd_event called from PowerShell press keys in the w
       assert.equal(gateAs('PowerShell', command), 'terminal-input', name);
       const took = growth(command, shapes(50_000)[name], (c) => gateCheck('PowerShell', { command: c }, {}));
       assert.ok(took.ok, `${name}: ${took.detail}`);
+    }
+  }
+});
+
+test('gate: a call that types is read as one whatever is glued behind it: a comment or a string there names no program', () => {
+  for (const call of ["$w.SendKeys('y')", "$r=$w.SendKeys('y')", "[System.Windows.Forms.SendKeys]::SendWait('y')", '[W.U]::SendInput(1, $inputs, 40)', '[void][W.U]::keybd_event(13, 0, 0, 0)', '[W.U]::"SendInput"(1, $inputs, 40)', '$ok=[N.K]::"WriteConsoleInputW"($h, $b)']) {
+    for (const tail of ['#https://github.com/a/git', '#https://github.com/a/bash', '#https://github.com/a/rm -rf src', ',"/git"', ",'C:\\x\\ssh.exe'"]) {
+      const cmd = call + tail;
+      assert.equal(gateAs('PowerShell', cmd), 'terminal-input', cmd);
+      assert.equal(gateAs('PowerShell', cmd, { disable: ['terminal-input'] }), null, `${cmd} (terminal-input off)`);
     }
   }
 });
