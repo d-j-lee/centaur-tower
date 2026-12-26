@@ -90,7 +90,7 @@ test('sqlcmd and osql: the value of -P, attached or not, among their own options
 });
 
 test('cmdkey: the value of /pass:', () => {
-  masksAt([
+  masksAt(['{"command":"cmdkey /add:srv /user:bob \\"/pass:▮\\""}', 
     'cmdkey /add:srv /user:bob /pass:▮', 'cmdkey.exe /generic:TERMSRV/srv /user:"corp\\bob" /pass:"▮"', 'cmdkey /add:srv /user:bob "/pass:▮"', 'CMDKEY /generic:"my app" /user:bob /PASS:▮ && dir', 'cmdkey /add:srv ^\r\n /user:bob ^\r\n /pass:▮',
     '{"command":"cmdkey /add:srv /user:bob /pass:\\"▮\\""}', 'cmdkey /generic:srv /v /smartcard /user:bob /pass:▮',
   ]);
@@ -207,7 +207,7 @@ test('Windows commands: a quoted value goes whole however long it is; past the l
 
 const STARTS = [
   'setx DB_PASSWORD ', 'setx /m ', '[Environment]::SetEnvironmentVariable("DB_PASSWORD","', 'SetEnvironmentVariable(', 'ConvertTo-SecureString "', 'ConvertTo-SecureString -AsPlainText ', 'ConvertTo-SecureString -String ', 'sqlcmd -S db -P ', 'osql -P', 'sqlcmd -v a=1 ',
-  'cmdkey /add:x /pass:', 'cmdkey "/pass:', 'net user ', 'net user bob ', 'net user /add ', 'psexec -u bob -p ', 'psexec \\\\srv -i ', 'az login -p ', 'az login --password ', 'az login -u ',
+  'cmdkey /add:x /pass:', 'cmdkey "/pass:', 'cmdkey \\"/pass:', 'net user ', 'net user bob ', 'net user /add ', 'psexec -u bob -p ', 'psexec \\\\srv -i ', 'az login -p ', 'az login --password ', 'az login -u ',
 ];
 test('Windows commands: any text is read without a throw — lone surrogates, NUL, line ends, quotes, pieces of commands in any order', () => {
   const pieces = [...STARTS, ...STARTS.map((s) => s.trimEnd()), 'S3cr3t!x9', ' -AsPlainText', ' /add', ' -Q "', '\ud800', '\udc00', '\0', '\n', '\r\n', ' ', '\t', '"', "'", '`', '\\', '^', '^\n', '`\r\n', '\\\n', '&', '|', '>', '<', '$', '%PW%', '*', '‹redacted›', '가', '😀', 'password=', 'a@b.example'];
