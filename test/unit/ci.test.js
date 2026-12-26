@@ -34,7 +34,7 @@ function jobsOf(yml) {
   let steps = null;
   for (const line of yml.split('\n')) {
     if (/^jobs:\s*$/.test(line)) { inJobs = true; continue; }
-    if (/^\S/.test(line)) inJobs = false;
+    if (/^[^\s#]/.test(line)) inJobs = false;
     const job = inJobs && JOB.exec(line);
     if (job) { steps = []; jobs[job[1]] = steps; continue; }
     if (!steps) continue;
@@ -60,7 +60,7 @@ function jobLimits(yml) {
   let job = null;
   for (const line of yml.split('\n')) {
     if (/^jobs:\s*$/.test(line)) { inJobs = true; continue; }
-    if (/^\S/.test(line)) inJobs = false;
+    if (/^[^\s#]/.test(line)) inJobs = false;
     const named = inJobs && JOB.exec(line);
     if (named) { job = named[1]; out[job] = null; continue; }
     const limit = job && /^ {4}timeout-minutes: (\d+)\b/.exec(line);
@@ -89,7 +89,7 @@ function jobKeys(yml) {
   let job = null;
   for (const line of yml.split('\n')) {
     if (/^jobs:\s*$/.test(line)) { inJobs = true; continue; }
-    if (/^\S/.test(line)) inJobs = false;
+    if (/^[^\s#]/.test(line)) inJobs = false;
     const named = inJobs && JOB.exec(line);
     if (named) { job = named[1]; out[job] = {}; continue; }
     const kv = job && inJobs && /^ {4}([a-z-]+):(?: (.*?))?\s*(?:#.*)?$/.exec(line);
@@ -107,7 +107,7 @@ function jobText(yml, name) {
   if (at < 0) return '';
   let start = at;
   while (start > 0 && /^ {2}#/.test(lines[start - 1])) start--;
-  const end = lines.findIndex((l, i) => i > at && (JOB.test(l) || /^\S/.test(l)));
+  const end = lines.findIndex((l, i) => i > at && (JOB.test(l) || /^[^\s#]/.test(l)));
   let stop = end < 0 ? lines.length : end;
   while (stop > at + 1 && /^ {2}#/.test(lines[stop - 1])) stop--;
   return lines.slice(start, stop).join('\n');
@@ -295,17 +295,23 @@ test('CI runs on Windows runners only (D101): check and render on Node 22 and 26
 });
 
 // A comment may follow a job's name. Read past, the job would count as more steps of the one above it, and nothing below
-// would ask whether ci quality waits for it.
-test('a comment after a job\'s name hides no job: its steps, its keys, its limit and its text are read as without it', () => {
+// would ask whether ci quality waits for it. Nor does a comment at the left margin end the jobs: YAML passes over it, and
+// a job below it runs as any other does.
+test('a comment after a job\'s name, or at the left margin under it, hides no job: its steps, its keys, its limit and its text are read as without it', () => {
   for (const [yml, jobs] of [[YML, JOBS], [LAB, LAB_JOBS]]) {
     for (const job of Object.keys(jobs)) {
-      const noted = yml.replace(new RegExp(`^  ${job}:.*$`, 'm'), () => `  ${job}:   # a note: on it`);
-      assert.notEqual(noted, yml, job);
-      assert.deepEqual([jobsOf(noted), jobKeys(noted), jobLimits(noted)], [jobs, jobKeys(yml), jobLimits(yml)], job);
-      const below = (text) => text.split('\n').filter((l) => !l.startsWith(`  ${job}:`));
-      for (const name of Object.keys(jobs)) assert.deepEqual(below(jobText(noted, name)), below(jobText(yml, name)), `${job} noted, ${name}'s text`);
+      for (const note of ['   # a note: on it', '\n# a note: at the margin']) {
+        const noted = yml.replace(new RegExp(`^  ${job}:.*$`, 'm'), () => `  ${job}:${note}`);
+        assert.notEqual(noted, yml, job);
+        assert.deepEqual([jobsOf(noted), jobKeys(noted), jobLimits(noted)], [jobs, jobKeys(yml), jobLimits(yml)], `${job}:${note}`);
+        const below = (text) => text.split('\n').filter((l) => !l.startsWith(`  ${job}:`) && !l.startsWith('# a note'));
+        for (const name of Object.keys(jobs)) assert.deepEqual(below(jobText(noted, name)), below(jobText(yml, name)), `${job}:${note}, ${name}'s text`);
+      }
     }
   }
+  // A job after the last one, under such a comment, is one more.
+  const more = `${YML}\n# The static checks alone.\n  lint:\n    timeout-minutes: 5\n    uses: ./.github/workflows/lint.yml\n`;
+  for (const read of [jobsOf, jobKeys, jobLimits]) assert.deepEqual(Object.keys(read(more)), [...Object.keys(JOBS), 'lint'], read.name);
 });
 
 test('every job of the workflow but ci quality and the push-only ones has a report step that posts its failure on the pull request, as its last step', () => {
