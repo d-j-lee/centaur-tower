@@ -5,6 +5,7 @@ import { inferStatus, approvalStatus, unfinishedOf } from '../../src/core/status
 import { attentionFor } from '../../src/core/attention.js';
 import { contextInfo } from '../../src/core/metrics.js';
 import { buildStory } from '../../src/core/story.js';
+import { wakeText } from '../../src/core/wake.js';
 
 const MIN = 60_000;
 const done = () => load(fake().prompt('go').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).end('끝났습니다. 확인 부탁드립니다.'));
@@ -220,6 +221,9 @@ const review = (f, seenTs = 0) => {
 test('an unread report is told on through any number of wakes that said nothing, with or without calls in them, and a tower\'s directive; not past what the human typed', () => {
   const task = (f) => f.wake('task', { taskId: 'w1', status: 'completed' });
   const read = (f) => f.tool('Read', { file_path: '/work/shop-api/b.js' }, { text: 'x' });
+  // The tower's own wake (D93): the reminder that opens a turn, and one that comes while a turn is open.
+  const words = wakeText([{ id: 'd_1', text: '테스트도 돌려 줘' }]);
+  const joined = (f) => f.raw({ type: 'attachment', timestamp: new Date(f.clock).toISOString(), attachment: { type: 'queued_command', prompt: words, origin: { kind: 'hook' } } }).tick(100);
   const through = {
     'one background task done': (f) => endWithNoText(task(f)),
     'three of them in a row': (f) => endWithNoText(task(endWithNoText(task(endWithNoText(task(f)))))),
@@ -228,6 +232,8 @@ test('an unread report is told on through any number of wakes that said nothing,
     'a schedule, then a message from elsewhere': (f) => endWithNoText(endWithNoText(f.wake('schedule')).wake('remote')),
     'a directive a Stop hook handed over': (f) => endWithNoText(read(f.stopFeedback('d_1', '테스트도 돌려 줘'))),
     'a directive, then a wake': (f) => endWithNoText(task(endWithNoText(f.stopFeedback('d_1', '테스트도 돌려 줘')))),
+    'a turn the tower woke': (f) => endWithNoText(read(f.promptRaw(words))),
+    'words beside a task list in a wake\'s turn, which a directive of the tower then sent on': (f) => endWithNoText(joined(STEPS.tasks(task(f).say('목록을 정리합니다.')))),
     'a compaction': (f) => endWithNoText(task(f.compact())),
     'a command of Claude Code\'s own': (f) => endWithNoText(task(f.localCommand('cost', 'x'))),
   };
