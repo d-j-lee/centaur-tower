@@ -623,9 +623,11 @@ const SETX_VALUE = new RegExp(`(?:[^\\s"'\`]|${APOSTROPHE})*`, 'y');
 const NO_CLOSING_QUOTE = `(?!\\\\*["'](?:[.!?]|\\\\*["'\`])*(?:[\\s,;:)\\]}&|<>]|$))`;
 /** What a sentence has after a flag in place of a password: a word with no Latin letter or digit ("-P 값을 준다"), a sign ("-P:"). */
 const notTyped = (word) => !/[A-Za-z0-9]/.test(word) && (word.length < MIN_SECRET || /[^\x00-\x7f]/.test(word));
+/** What stands in for a password here: a placeholder, or a variable of the environment as PowerShell writes it. */
+const standsIn = (word) => isPlaceholder(word) || /^\$env:\w+$/i.test(word);
 const WORD_AFTER = /[ \t]+[A-Za-z]/y;
-/** A word of a sentence or a number of one, not a password: no digit or sign in it, digits with separators, or an address. */
-const proseWord = (word) => /^[^\d!@#$%^&*+=?~|\\_]*$/.test(word) || (/^[\d.,:%+$-]+$/.test(word) && /\D/.test(word)) || /^\w+:\/\//.test(word);
+/** A word of a sentence or a number of one, not a password: no digit or sign in it, digits with separators (and a counter after them: 1,200명에서), or an address. */
+const proseWord = (word) => /^[^\d!@#$%^&*+=?~|\\_]*$/.test(word) || (/^[\d.,:%+$-]+[가-힣]*$/.test(word) && /[^\d가-힣]/.test(word)) || /^\w+:\/\//.test(word);
 // What stands after "net user NAME" may be a word of a sentence although it holds a digit. It is one when no option of the
 // command follows and it is the name of a file (accounts_2026.csv로) — or a plain name in a sentence that goes on: a Hangul
 // particle is glued to it (Windows11에서) or a word follows, and the word in the account's place is the sentence's as well
@@ -675,7 +677,7 @@ function givenPassword(text, from, last = true) {
   const [start, to, inQuotes] = argument(text, from);
   if (to === REST) return [start, to];
   const word = text.slice(start, to);
-  if (word === '' || isPlaceholder(word)) return null;
+  if (word === '' || standsIn(word)) return null;
   if (!inQuotes && (word.startsWith('-') || FLAG_NOUN.test(word) || notTyped(word) || (last && /^[a-z]+$/.test(word) && testAt(WORD_AFTER, text, to)))) return null;
   return [start, to];
 }
@@ -685,11 +687,11 @@ function givenValue(text, name, from) {
   const [start, to, inQuotes] = argument(text, from);
   if (inQuotes) {
     if (/[ \t]/.test(text[start] ?? '')) return null;      // as in quoted()
-    return to === REST || (to - start >= MIN_SECRET && !isPlaceholder(text.slice(start, to))) ? [start, to] : null;
+    return to === REST || (to - start >= MIN_SECRET && !standsIn(text.slice(start, to))) ? [start, to] : null;
   }
   SETX_VALUE.lastIndex = from;
   const value = withoutTrailingPunctuation(SETX_VALUE.exec(text)[0]);
-  return value.length < MIN_SECRET || isPlaceholder(value) || NOT_A_VALUE.test(value) || FLAG_NOUN.test(value) ? null : [from, from + value.length];
+  return value.length < MIN_SECRET || standsIn(value) || NOT_A_VALUE.test(value) || FLAG_NOUN.test(value) ? null : [from, from + value.length];
 }
 const SWITCHED_ON = '(?::\\\\*\\$true)?';                // -Force:$true is -Force
 const AS_PLAIN_TEXT = new RegExp(`\\\\*["']?(?:${NEXT}-Force${SWITCHED_ON})?${NEXT}-AsPlainText`, 'iy');
@@ -718,7 +720,7 @@ const WINDOWS = [
   ...['/', '(?://|-)'].map((slash) => ['cmdkey', new RegExp(`(?<![\\w-])cmdkey${EXE}(?:${NEXT}${ARG}){0,8}?${NEXT}(?:(\\\\*["'])${slash}pass:|${slash}pass:${NO_CLOSING_QUOTE})`, 'iy'), (text, from, m) => {
     if (!m[1]) return givenPassword(text, from);
     const to = stringEnd(text, from, m[1]);
-    return to === from || (to !== REST && isPlaceholder(text.slice(from, to))) ? null : [from, to];
+    return to === from || (to !== REST && standsIn(text.slice(from, to))) ? null : [from, to];
   }]),
   // net user NAME value [/options], or the value after them: from the name on, an option ends at a quote that closes the
   // string around the command. The words are those of a sentence as well ("net user growth was strong"): one that

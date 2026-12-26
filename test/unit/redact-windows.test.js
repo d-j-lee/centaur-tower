@@ -154,6 +154,13 @@ test('net user in a sentence: a file, a host or a product with a digit in its na
   masksAt(['net user bob ▮ /add', 'net user bob ▮ /add /domain'], ['users01.txt', 'a1.csv로', 'users01.ts', 'prod2.env']);
 });
 
+test('net user in a sentence: a number with separators stays with a Korean counter or particle after it too', () => {
+  keeps(['net user 수가 1,200명에서 1,350명으로 늘었다', 'net user 비율은 12.5%에서', 'net user 점검은 2026-12-26에', 'net user 확인은 10:30부터 한다', 'net user 수가 1,200명']);
+  // Digits alone may be a password whatever is glued to them, and so may a number a sign or a letter stands in; an option says it is one.
+  masksAt(['net user bob ▮', 'net user bob ▮ 바꾼다'], ['12345678로', '1,200!명', '1,200a명', '1,200명1']);
+  masksAt(['net user bob ▮ /add'], ['1,200명', '1,200']);
+});
+
 test('PsExec: the value of -p among its own options, not one of the program it runs', () => {
   masksAt([
     'PsExec -u bob -p ▮', 'psexec \\\\srv -u corp\\bob -p ▮ cmd', 'PsExec64.exe -accepteula -nobanner \\\\srv1,srv2 -u bob -p "▮" -h cmd /c dir', 'psexec @hosts.txt -i 2 -d -s -w C:\\t -n 30 -u bob -p ▮ notepad', 'psexec /accepteula /u bob /p ▮ cmd',
@@ -175,6 +182,17 @@ test('az login: the value of -p and --password among its options', () => {
     'az login', 'az login --use-device-code', 'az login --identity', 'az login && docker run -p 8080:80 web', 'az login; ssh -p 2222 host', 'az login --service-principal -u app -p $AZ_PASS --tenant t', 'az login -u app -p <client-secret>', 'az login -u app -p',
     'the az login -p flag is insecure', 'az login -p is deprecated for certificates', 'az login 뒤에 -p 값을 준다', 'az login still takes -p today', 'az login -p로 넘긴다', 'az login -p 값을 넘긴다', 'az group list -p 8080', 'quaz login -p S3cr3t!x9', 'az account set -s 3f9a07c4-e1b8-4d26-83f9-a07c4e1b85d2',
   ]);
+});
+
+test('Windows commands: $env:NAME, a variable as PowerShell writes it, stands in for a password as $NAME does', () => {
+  const commands = ['setx DB_PASSWORD ▮', 'sqlcmd -S db -U sa -P ▮ -Q x', 'osql -P▮', 'cmdkey /add:srv /user:bob /pass:▮', 'cmdkey "/pass:▮"', 'net user bob ▮ /add', 'psexec \\\\srv -u bob -p ▮ cmd', 'az login -u app -p ▮ --tenant t'];
+  for (const command of commands) {
+    keeps(['$env:DB_PW1', '$Env:SA_PASSWORD', '${env:DB_PW1}'].map((name) => command.replace('▮', name)));
+    if (!command.includes('"')) keeps([command.replace('▮', '"$env:DB_PW1"')]);
+    // A value that only begins like one is a value.
+    assert.equal(redact(command.replace('▮', '$env:S3cr3t!x9')), command.replace('▮', MASK));
+  }
+  keeps(['ConvertTo-SecureString $env:DB_PW1 -AsPlainText -Force', 'ConvertTo-SecureString "$env:DB_PW1" -AsPlainText -Force', '[Environment]::SetEnvironmentVariable("DB_PASSWORD","$env:DB_PW1","User")']);
 });
 
 test('Windows commands: a value ends where it does for the shells, and nothing of a longer secret is left (D27)', () => {
