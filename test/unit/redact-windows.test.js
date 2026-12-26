@@ -113,7 +113,7 @@ test('net user NAME value: the password of an account that is made or changed, a
   keeps([
     'net user bob /delete and then go on', 'net user bob /delete 뒤에는 남지 않는다', 'net user bob /delete && net user', 'net user bob /delete; dir', 'net user bob /delete | more', 'net user bob /delete\nhostname srv-web01', 'cmd /c "net user bob /delete" && ssh srv-web01 dir', '{"command":"net user bob /delete","by":"kim lee1234 x"}', 'Run "net user bob /delete" then "ssh srv-web01"',
     'net user bob /add *', 'net user bob /add * /domain', 'net user bob /add %PW%', 'net user bob /add <password>', 'net user bob /add > out2026.txt', 'net user bob /add makes the account, and /delete removes it',
-    'net user', 'net user bob', 'net user bob /delete', 'net user bob /active:no', 'net user bob *', 'net user bob * /add', 'net user bob /random /add', 'net user /domain', 'net user /domain bob', 'net user /domain bob2026x', 'net user > users2026.txt', 'net user bob ""',
+    'net user', 'net user bob', 'net user bob /delete', 'net user bob /active:no', 'net user bob /times:M-F,8am-5pm', 'net user bob /add /expires:12/31/2026', 'net user bob *', 'net user bob * /add', 'net user bob /random /add', 'net user /domain', 'net user /domain bob', 'net user /domain bob2026x', 'net user > users2026.txt', 'net user bob ""',
     'net user %USERNAME% %PW% /add', 'net user bob <password> /add', 'net user bob $pw /add', 'net user > users.txt', 'net user bob > bob.txt', 'net user bob 2>nul', 'net user bob | findstr Active', 'net user bob && echo there', 'net localgroup administrators bob /add', 'net use \\\\srv\\share',
     'The net user command lists the accounts.', 'Net user growth was strong this quarter.', 'net user additions slowed', 'Net user additions: 1,200,000', 'net user additions 1,200,000', 'net user adds 12.5%', 'net user adds year-over-year', 'run net user with the /add option', 'use net user to add a user',
     'the ASP.NET user guide 2026-12', 'dotnet user-secrets set Name 12345678', 'NET USER\n[username [password | *] [options]] [/DOMAIN]', 'net user [<username> {<password> | *} [<options>]] [/domain]', 'net user [UserName {Password | *} [Options]]', 'the .net user manual2026x /add', 'the ASP.NET user guide v2026x',
@@ -125,7 +125,7 @@ test('net user in a sentence: a file, a host or a product with a digit in its na
   keeps([
     'net user 목록을 accounts_2026.csv로 저장했습니다.', 'net user 명령이 Windows11에서 실패했다', 'net user 대신 New-LocalUser2를 쓴다', 'use net user in setup_accounts.ps1 to add accounts', 'I will run net user on srv-web01 to check',
     'net user 결과는 users_2026.txt', 'net user bob users01.txt를 연다', 'net user 확인: srv-db01에서는 bob이 없다', 'net user 대신 New-LocalUser2 명령을 쓴다', 'net user 추가는 scripts\\add-user2.ps1이 한다.', 'NET USER ON SERVER01 FAILS', 'net user 실행은 srv-web01에서', 'net user on srv-web01, then on srv-web02',
-    'net user 결과는 users_2026.ts', 'The net user on users2.mjs', 'net user bob users2.toml를 연다', 'net user bob accounts_v2.TSX', 'net user bob conf/prod2.env', 'net user 결과는 보고서_2026.xlsx에 있다',
+    'net user 결과는 users_2026.ts', 'The net user on users2.mjs', 'net user bob users2.toml를 연다', 'net user bob accounts_v2.TSX', 'net user bob conf/prod2.env', 'net user bob Users2.cs', 'net user 결과는 users_2026.tsv', 'net user 결과는 보고서_2026.xlsx에 있다',
   ]);
   const names = ['Summer2026', 'srv-web01', 'New-LocalUser2', 'v1.2.3_a'];
   masksAt([
