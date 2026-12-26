@@ -840,16 +840,17 @@ function sendsKeys(seg) {
  * with says whether it is an expression at all: among a command's words (`echo [N.K]::WriteConsoleInputW`) the name is text.
  * That is words[0] — argv[0] is cut at a slash in the call's own arguments —, or, behind an assignment, what it assigns: a
  * command's name, else the variable. (`:`: what follows a leading bracket is a statement of its own here,
- * `(Add-Type …)::WriteConsoleInputW(…)`.)
+ * `(Add-Type …)::WriteConsoleInputW(…)`.) Some commands begin as an expression does (`& "C:\…\grep.exe" …`, `& $rg …`,
+ * `return Select-String …`, `$a, $b = …`), so a later word that begins with the `::` is a search word: a call has its type in front.
  */
 const EXPRESSION = /^(?:[$[@"\d:!,+-]|(?:return|exit|throw)$)/i;
 const ASSIGNS = /^[-+*/%?]{0,2}=$/;
-const WRITES_INPUT = /::(?:writeconsoleinput[aw]?|sendinput|keybd_event)(?![\w-])/i;
+const WRITES_INPUT = /::(?:writeconsoleinput[aw]?|sendinput|keybd_event)(?![\w-])/i;     // named without a call too: `$f = [W.U]::SendInput; $f.Invoke(…)`
 const WRITES_INPUT_QUOTED = /^[^("']*::["'](?:writeconsoleinput[aw]?|sendinput|keybd_event)["']/i;
 function writesInput(seg) {
   const { words, argv } = seg;
   if (readAs(seg) !== 'powershell' || !EXPRESSION.test((ASSIGNS.test(words[1] ?? '') ? argv[0] : words[0]) ?? '')) return false;
-  return words.some((w) => WRITES_INPUT.test(w)) || WRITES_INPUT_QUOTED.test(seg.raw);
+  return words.some((w, i) => (i === 0 || !w.startsWith('::')) && WRITES_INPUT.test(w)) || WRITES_INPUT_QUOTED.test(seg.raw);
 }
 
 /** Does this command put keys into a terminal? `depth`: how many tmux commands it was found inside (TMUX_NESTING). */

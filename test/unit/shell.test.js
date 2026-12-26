@@ -1834,7 +1834,7 @@ test('gate: the Windows console input API called from PowerShell types into a te
     // a mention: in a string, in a command's words, in what an expression is handed, and another member whose name only begins so
     `$doc = 'call ${call} to type'`, `'${call}'`, `[Console]::WriteLine('${call}')`, `Write-Host '${call}'`, "$src -match '::WriteConsoleInputW'", "$src.Contains('::WriteConsoleInputW')", `[Console]::WriteLine('[N.K]::"WriteConsoleInputW"(1)')`,
     'Select-String WriteConsoleInputW *.cs', "Select-String -Pattern '::WriteConsoleInputW' *.cs", 'echo [N.K]::WriteConsoleInputW', 'echo [N.K]::"WriteConsoleInputW"', '$hits = Select-String ::WriteConsoleInputW *.cs', '$hits += Select-String ::WriteConsoleInputW *.cs', '$k = "WriteConsoleInputW"',
-    '[N.K]::WriteConsoleInputWrapper($h)', '[N.K]::WriteConsoleOutputW($h, $b, $s, $c, [ref]$r)', '[N.K]::ReadConsoleInputW($h, $b, 1, [ref]$r)', `# ${call}`]) {
+    '[N.K]::WriteConsoleInputWrapper($h)', '[N.K]::"WriteConsoleInputWrapper"($h)', 'Return-Match [N.K]::WriteConsoleInputW *.cs', '[N.K]::WriteConsoleOutputW($h, $b, $s, $c, [ref]$r)', '[N.K]::ReadConsoleInputW($h, $b, 1, [ref]$r)', `# ${call}`]) {
     assert.equal(gateAs('PowerShell', cmd), null, cmd);
   }
   for (const cmd of ['echo "WriteConsoleInputW"', 'grep WriteConsoleInputW src', "grep -rn '::WriteConsoleInputW(' src", 'git commit -m "WriteConsoleInputW: type into the console"', '[ "$m" = "K::WriteConsoleInputW" ]', '[ $m = K::WriteConsoleInputW ]',
@@ -1865,6 +1865,9 @@ test('gate: SendInput and keybd_event called from PowerShell press keys in the w
     // declared, mentioned, or the beginning of another name; what brings a window to the front, moves the pointer or reads
     const declared = `[DllImport("user32.dll")] public static extern uint ${member}(uint n, IntPtr i, int s);`;
     for (const cmd of [`$sig = '${declared}'`, `Add-Type -Namespace W -Name U -MemberDefinition '${declared}'`, `Write-Host '${call}'`, `'${call}'`, `[Console]::WriteLine('${call}')`, `echo [W.U]::${member}`, `$hits = Select-String ::${member} *.cs`,
+      // … also where the statement begins as an expression does: a search word has no type in front of its ::
+      `& "C:\\Program Files\\Git\\usr\\bin\\grep.exe" -rn ::${member} src`, `& "C:\\Program Files\\Git\\cmd\\git.exe" grep ::${member}`, `& $rg ::${member} src`, `return Select-String ::${member} *.cs`, `Return-Match ::${member} *.cs`,
+      `[string[]]$hits = Select-String ::${member} *.cs`, `$a, $b = Select-String ::${member} *.cs`, `$r.hits = Select-String ::${member} *.cs`,
       `Select-String -Pattern '::${member}' *.cs`, `Get-Help ${member}`, `$${member} = 1`, `[W.U]::${member}s(1)`, `[W.U]::Get${member}(1)`, `# ${call}`, '[W.U]::SetForegroundWindow($h)', '[W.U]::SetCursorPos(1, 2)', '[W.U]::GetLastInputInfo([ref]$i)']) {
       assert.equal(gateAs('PowerShell', cmd), null, cmd);
     }
