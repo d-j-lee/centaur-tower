@@ -13,6 +13,7 @@ const DB_CLIENTS = set('psql mysql mariadb sqlite3 sqlcmd osql invoke-sqlcmd mon
 const DB_CARRIERS = set('docker podman docker-compose kubectl ssh su');   // they run a command somewhere else: in a container, on another host, as another user
 const DELETERS = set('rm remove-item ri del erase rd rmdir');            // rm, and Remove-Item with its PowerShell and cmd spellings
 const LISTERS = set('get-childitem gci');
+const POWERSHELLS = set('powershell pwsh');
 const MCP_VERBS = set('delete remove destroy drop merge force publish deploy purge truncate wipe');
 
 /**
@@ -22,13 +23,14 @@ const MCP_VERBS = set('delete remove destroy drop merge force publish deploy pur
  * recursive PowerShell listing further up its pipeline, or null), expanded (the argv words whose braces
  * the shell expands), quoted (the argv words with a quoted or escaped part), dialect (how the reader read it: readAs()), memo
  * (what was read so far for this line, see wipes()) — and through (the lists of commands whose output reaches it through a
- * process substitution that stands where a pipe would), fed (what each of them hands on, as text).
+ * process substitution that stands where a pipe would), fed (what each of them hands on, as text), startsPs (whether cmd starts
+ * a PowerShell in this reading of the line, see runsCmdlet()).
  */
-function parse(seg, feeding, listing, memo, through = NO_TEXTS) {
+function parse(seg, feeding, listing, memo, through = NO_TEXTS, startsPs = false) {
   let piped = '';
   for (const s of feeding) piped += `${s.raw}\n${s.stdin}\n`;
   return { ...subcommand(seg.argv), seg, argv: seg.argv, raw: seg.raw, stdin: seg.stdin, piped, feeding, through, fed: through.length ? through.map(passed) : NO_TEXTS,
-    listing, expanded: braced(seg), quoted: quotedWords(seg), dialect: readAs(seg), memo };
+    listing, expanded: braced(seg), quoted: quotedWords(seg), dialect: readAs(seg), memo, startsPs };
 }
 const PASSED = new WeakMap();
 /** What a list of commands hands on, as text: once for each list, however many commands it reaches (`a > >(b) > >(c)`). */
@@ -140,9 +142,11 @@ function onlyShows({ argv, quoted }) {
  * where nothing runs it: alone (`'Clear-Disk' | Get-Help`), in a list, as a switch's clause or a table's key. The reader leaves out
  * the `&` that runs one, so what tells is what stands around the name: parameters behind it (`& 'Clear-Disk' -Number 1`), or a pipe
  * into it, which feeds no string. cmd runs no cmdlet, so in its reading of a line (`rg "Clear-Disk|Format-Volume"`, whose | starts a
- * command there) the name is text; what a PowerShell that cmd starts runs is seen in the other readings of the line.
+ * command there) the name is text — unless cmd starts a PowerShell in that reading of the line (startsPs): it may be handed the name in
+ * a spelling only cmd's reading takes apart (`pwsh -c ^"Clear-Disk 1^"`). Whether that is where the name goes is not told apart, so
+ * `rg "x|pwsh|Clear-Disk"` asks.
  */
-const runsCmdlet = (c) => c.dialect !== 'cmd' && !(c.quoted.has(0) && !c.feeding.length && /^[,{=]/.test(c.argv[1] ?? ',')) && !onlyShows(c);
+const runsCmdlet = (c) => (c.dialect !== 'cmd' || c.startsPs) && !(c.quoted.has(0) && !c.feeding.length && /^[,{=]/.test(c.argv[1] ?? ',')) && !onlyShows(c);
 // cmd's removers take their switches alone or glued together (`/s/q`), each `/` doubled as Git Bash has it written (`//s`):
 // RD and RMDIR take /S and /Q; DEL and ERASE take /P, /F, /S, /Q and /A with the attributes it selects (`/a:h`, `/a-r`, `/ahs`).
 const RD_SWITCHES = /^(?:\/\/?[sq?])+$/i;
@@ -1241,6 +1245,7 @@ function readingVerdict(segs, ps, off, hops, memo) {
   const depth = depths(segs);
   const cuts = tmuxCuts(segs, depth);
   const compiled = compilesInput(segs);
+  const startsPs = segs.some((s) => POWERSHELLS.has(s.argv[0]) && ['cmd', 'beside'].includes(readAs(s)));
   for (let n = 0; n < segs.length; n += 1) {
     const seg = segs[n];
     const k = depth[n];
@@ -1263,7 +1268,7 @@ function readingVerdict(segs, ps, off, hops, memo) {
     // What reaches it through a process substitution that stands where a pipe would (`a > >(b)`, `b < <(a)`) is piped in too.
     const through = substituted(seg);
     if (reads) {
-      const c = parse(seg, feeders(segs, piped), roots, memo, through);
+      const c = parse(seg, feeders(segs, piped), roots, memo, through, startsPs);
       for (const rule of SHELL_RULES) if (rule.tools.has(known) && !off.has(rule.id) && rule.test(c)) return { id: rule.id, why: rule.why, segment: seg.raw };
     }
     if (writes) return { id: 'terminal-input', why: TERMINAL_WHY, segment: seg.raw };

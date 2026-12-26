@@ -1734,12 +1734,20 @@ test('gate: the PowerShell cmdlets that wipe a disk, a volume, an Azure resource
     ['cmd /c powershell -Command "Clear-Disk 1"', 'recursive-delete'], ['cmd /c "pwsh -c Remove-S3Bucket b -Force"', 'recursive-delete'], ['cmd /c "pwsh -c Remove-AzResourceGroup rg1 -Force"', 'infra-destroy'],
     ['cmd /c "powershell -Command Get-Disk ^| Clear-Disk"', 'recursive-delete'], ['cmd /c "ssh win Clear-Disk -Number 1"', 'recursive-delete'], ["az vm list '&' pwsh -c Remove-AzResourceGroup rg1", 'infra-destroy'],
     ['powershell -NoProfile Get-Disk|Clear-Disk', 'recursive-delete'], ['ssh win Clear-Disk -Number 1', 'recursive-delete'],
+    // … a PowerShell that something else starts leaves the pattern a text
+    ['rg "Clear-Disk|Format-Volume" .; pwsh -c Get-Date', null],
   ];
   for (const [command, want] of rows) {
     assert.equal(gateCheck('PowerShell', { command }, {})?.id ?? null, want, command);
     assert.equal(gate(`powershell.exe -NoProfile -Command '${command.replace(/'/g, "'\\''")}'`), want, `powershell -Command: ${command}`);
   }
   for (const cmd of ['git commit -m "Clear-Disk -Number 1 -RemoveData"', 'grep -rn Remove-AzResourceGroup scripts', 'echo "Format-Volume -DriveLetter D"']) assert.equal(gate(cmd), null, cmd);
+  // the PowerShell cmd starts is handed the cmdlet in a spelling only cmd's reading takes apart: ^ in front of its quotes, a | escaped for a batch shim's cmd
+  for (const [tool, command, want] of [['PowerShell', "cmd /c 'pwsh -c ^\"Clear-Disk 1^\"'", 'recursive-delete'], ['PowerShell', "cmd /c 'powershell -Command ^\"Remove-AzResourceGroup rg1 -Force^\"'", 'infra-destroy'],
+    ['PowerShell', 'cmd --% /c powershell -c ^"Remove-S3Bucket b -Force^"', 'recursive-delete'], ['PowerShell', "az vm list '&' pwsh -c Get-Disk '^|' Clear-Disk", 'recursive-delete'],
+    ['Bash', `cmd /c '"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -c ^"Clear-Disk 1^"'`, 'recursive-delete']]) {
+    assert.equal(gateCheck(tool, { command }, {})?.id ?? null, want, command);
+  }
   // the human is shown the cmdlet itself out of its line, and the reason of the line of the rule it stands on
   const shown = (command) => { const v = gateCheck('PowerShell', { command }, {}); return [v.segment, v.why]; };
   assert.deepEqual(shown('Get-Disk 1; Clear-Disk -Number 1 -RemoveData'), ['Clear-Disk -Number 1 -RemoveData', 'Overwrites a whole disk or partition.']);
