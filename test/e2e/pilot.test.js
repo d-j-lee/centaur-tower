@@ -1688,6 +1688,8 @@ test('방향 다시 켜기 is ready only once every part of the text has been on
   const asked = asksToConfirm(page);
   await page.locator('.ap-restart-review').click();
   await page.waitForSelector('.ap-dir-hold');
+  // The card opened for the banner puts the focus on its folded line after it is drawn: moved before that, it is taken back.
+  await page.waitForFunction(() => document.activeElement?.matches('.ap-dir-line'));
   await page.locator('.ap-dir-scope[data-scope="all"] .ap-dir-act').focus();
   await pause(1000);
   await page.keyboard.press('Tab');
