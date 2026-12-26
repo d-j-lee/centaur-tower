@@ -55,14 +55,17 @@ test('help and the version into a pipe whose reader went away (`centaur --help |
 });
 
 test('a reader or a terminal that went away is what each system calls it (EPIPE, Windows\' EOF, EIO); any other failed write still fails, and so does EIO to a file, which is the disk\'s', () => {
-  /** `centaur --help` whose write to `out` fails with `code`. */
-  const failing = (code, out = 'pipe') => spawnSync(process.execPath, [...writeFails('stdout', code), BIN, '--help'], { encoding: 'utf8', stdio: ['ignore', out, 'pipe'], timeout: 30_000 });
+  /** `centaur --help` whose write to `out` fails with `code` · load: modules it loads after that. */
+  const failing = (code, out = 'pipe', load = []) => spawnSync(process.execPath, [...writeFails('stdout', code), ...load, BIN, '--help'], { encoding: 'utf8', stdio: ['ignore', out, 'pipe'], timeout: 30_000 });
   for (const code of ['EPIPE', 'EOF', 'EIO']) { const r = failing(code); assert.deepEqual([r.status, r.stderr], [0, ''], code); }
   const full = failing('ENOSPC');
   assert.notEqual(full.status, 0);
   assert.match(full.stderr, /ENOSPC/);
   const fd = fs.openSync(path.join(tmpDir('centaur-out-'), 'help.txt'), 'w');
   try { const r = failing('EIO', fd); assert.notEqual(r.status, 0); assert.match(r.stderr, /EIO/); } finally { fs.closeSync(fd); }
+  // An output whose descriptor is not open any more (here a number no file has) cannot be told to be a file: it is gone too.
+  const closed = failing('EIO', 'pipe', ['--import', 'data:text/javascript,process.stdout.fd = 2 ** 20;']);
+  assert.deepEqual([closed.status, closed.stderr], [0, ''], 'EIO, and no descriptor to ask');
 });
 
 test('on a Node.js older than the oldest one tested a command a person starts says so in one line on stderr, and runs', () => {
