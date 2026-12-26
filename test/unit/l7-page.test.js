@@ -83,7 +83,8 @@ test('the review keys (UI-9): 0 opens the session the cockpit\'s 0 focuses (flee
   const { Desk } = await import('../../src/store/desk.js');
   const { Index } = await import('../../src/store/index.js');
   const { writeDemo } = await import('../../src/demo/scenarios.js');
-  const { glanceEntries, fleetOf } = await import('../../src/core/fleet.js');
+  const { fleetOf } = await import('../../src/core/fleet.js');
+  const { glanceEntries } = await import('../../src/core/glance.js');
   const root = path.join(tmpDir('centaur-demo-'), 'claude');
   const state = new State(tmpDir('centaur-home-'), () => T0);
   const desk = new Desk({ state, clock: () => T0 });

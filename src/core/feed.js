@@ -792,7 +792,7 @@ export function labelOf(view) {
  * A signal as the live view carries it: its code, level and text, its count where it has one (the calls in a row of
  * error_loop and blocked_loop, which a line says with their number or not at all), and for a turn a usage limit stopped
  * when it lifts and whether Claude Code is expected to continue on its own then (`until`, `auto`, D87) — as a glance
- * entry's signal carries them (src/core/fleet.js glanceOf), so the live line and the glance say the same words (D46).
+ * entry's signal carries them (src/core/glance.js glanceOf), so the live line and the glance say the same words (D46).
  * @param {{code:string, level:number, text?:string, n?:number, until?:number, auto?:boolean}} a an attention signal (src/core/attention.js)
  * @returns {{code:string, level:number, text:string, n?:number, until?:number, auto?:true}}
  */
@@ -826,7 +826,7 @@ export function liveCountsKey(row) {
  */
 export function liveOf(view) {
   const turn = view.story.turns.at(-1);
-  // At rest, what the rows say (fleet.js glanceOf): the report nobody has read, no words of a turn that left none.
+  // At rest, what the rows say (glance.js glanceOf): the report nobody has read, no words of a turn that left none.
   const { report = null, noReport } = view.status;
   const phase = report === null && noReport !== true && turn ? turn.phases.findLast((p) => (p.title && !NOT_INTENTION.has(p.src)) || (HUMAN.has(p.src) && p.note)) : null;
   const top = (view.attention ?? []).find((a) => a.level >= 2 && TOLD_SIGNALS.has(a.code));

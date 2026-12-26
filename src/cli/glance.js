@@ -4,7 +4,8 @@
 // delivers anything, and what a transcript put in the glance reaches the terminal made safe (src/cli/term.js).
 import path from 'node:path';
 import { readGlance, ACCOUNTS_MAX, FOLDERS_MAX, GLANCE_SCHEMA } from '../store/glance.js';
-import { glanceEntries, glanceStopOf, fleetOf } from '../core/fleet.js';
+import { glanceStopOf, fleetOf } from '../core/fleet.js';
+import { glanceEntries } from '../core/glance.js';
 import { State } from '../store/state.js';
 import { centaurHome, claudeRoot } from '../store/paths.js';
 

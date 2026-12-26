@@ -343,7 +343,7 @@ export const waitingWord = (a) => t(a && Object.hasOwn(WAITING_WORD, a.kind ?? '
  * state's words with their "(추정)" (never one without the other), the approval's words, the state's age. The label
  * comes last, down to nothing: it takes the room the rest leaves, up to its whole. With neither its words nor the label
  * left, a waiting approval's ⚑ stands for a session that needs the human.
- * @param {object} entry a GlanceEntry (src/core/fleet.js glanceOf)
+ * @param {object} entry a GlanceEntry (src/core/glance.js glanceOf)
  * @param {number} now
  * @param {{width?:number, cells?:(text:string)=>number}} [opts]
  */

@@ -384,7 +384,7 @@ test('a turn a usage limit stopped ends saying whether Claude Code will continue
 
 test('the live line of a turn a usage limit stopped says Claude Code continues on its own where it is expected to, as the glance and the strip do (D87, D46)', async () => {
   const { liveLine, glanceLine } = await import('../../web/js/words.js');
-  const { glanceOf } = await import('../../src/core/fleet.js');
+  const { glanceOf } = await import('../../src/core/glance.js');
   const { setLang } = await import('../../web/js/i18n.js');
   setLang('en');
   try {

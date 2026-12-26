@@ -17,7 +17,7 @@ import { Index } from '../../src/store/index.js';
 import { hostPort, attachPort, readOnlyPort, PortError } from '../../src/cli/cockpit/port.js';
 import { claimTicket } from '../../src/cli/cockpit/attach.js';
 import { writeGlance, GLANCE_SCHEMA } from '../../src/store/glance.js';
-import { glanceEntries } from '../../src/core/fleet.js';
+import { glanceEntries } from '../../src/core/glance.js';
 import { writeTree } from '../../src/demo/fabricate.js';
 import { killAll } from '../../src/assist/run.js';
 import { fake, tmpDir } from '../helpers.js';

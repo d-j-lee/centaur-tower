@@ -7,7 +7,8 @@ import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { attentionScore } from '../../src/core/attention.js';
-import { glanceOf, glanceEntries, fleetOf, awayDigest, chime, accountBand, accountBands, accountRate } from '../../src/core/fleet.js';
+import { fleetOf, awayDigest, chime, accountBand, accountBands, accountRate } from '../../src/core/fleet.js';
+import { glanceOf, glanceEntries } from '../../src/core/glance.js';
 
 const P = '/work/shop-api/';
 const NOW = T0 + 10 * 60_000;
