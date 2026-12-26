@@ -628,7 +628,7 @@ const proseWord = (word) => /^[^\d!@#$%^&*+=?~|\\_]*$/.test(word) || (/^[\d.,:%+
 // command follows and it is the name of a file (accounts_2026.csv로) — or a plain name in a sentence that goes on: a Hangul
 // particle is glued to it (Windows11에서) or a word follows, and the word in the account's place is the sentence's as well
 // (on, 명령이). Everything else is masked: the same name after an account, at the end of a line, or before an option.
-const FILE_NAME = /^[\w가-힣./\\:-]+\.(?:txt|csv|log|md|json|xml|html?|ya?ml|ini|conf|cfg|reg|ps1|bat|cmd|vbs|sh|py|js|sql|xlsx?|docx?|pdf|zip|exe|msi)[가-힣]*$/i;
+const FILE_NAME = /^[\w가-힣./\\:-]+\.(?:txt|[ct]sv|log|md|json|xml|html?|ya?ml|toml|ini|conf|cfg|env|reg|ps1|bat|cmd|vbs|sh|py|[cm]?[jt]sx?|cs|go|java|sql|xlsx?|docx?|pdf|zip|exe|msi)[가-힣]*$/i;
 const PLAIN_NAME = /^[\w./\\:-]+[가-힣]*$/;
 const SENTENCE_BEFORE = /^(?:in|on|at|to|of|by|for|from|with|and|or|as|is|was)$|(?:[을를은는이가에의로와과도]|대신|[가-힣]:)$/i;
 const SENTENCE_AFTER = /[.,;:)]*[ \t]+[A-Za-z가-힣]/y;

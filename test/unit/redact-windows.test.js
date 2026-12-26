@@ -119,6 +119,7 @@ test('net user in a sentence: a file, a host or a product with a digit in its na
   keeps([
     'net user 목록을 accounts_2026.csv로 저장했습니다.', 'net user 명령이 Windows11에서 실패했다', 'net user 대신 New-LocalUser2를 쓴다', 'use net user in setup_accounts.ps1 to add accounts', 'I will run net user on srv-web01 to check',
     'net user 결과는 users_2026.txt', 'net user bob users01.txt를 연다', 'net user 확인: srv-db01에서는 bob이 없다', 'net user 대신 New-LocalUser2 명령을 쓴다', 'net user 추가는 scripts\\add-user2.ps1이 한다.', 'NET USER ON SERVER01 FAILS', 'net user 실행은 srv-web01에서', 'net user on srv-web01, then on srv-web02',
+    'net user 결과는 users_2026.ts', 'The net user on users2.mjs', 'net user bob users2.toml를 연다', 'net user bob accounts_v2.TSX', 'net user bob conf/prod2.env',
   ]);
   const names = ['Summer2026', 'srv-web01', 'New-LocalUser2', 'v1.2.3_a'];
   masksAt([
@@ -126,7 +127,7 @@ test('net user in a sentence: a file, a host or a product with a digit in its na
   ], names);
   masksAt(['net user on ▮ to check', 'net user 명령이 ▮ 뒤에'], ['S3cr3t!x9', 'p@ss%w0rd#1', '비번1234!']);
   masksAt(['net user bob ▮ 바꾼다', 'net user bob ▮ /add', 'net user 명령이 ▮ /add'], ['Summer2026으로', 'hunter2를']);
-  masksAt(['net user bob ▮ /add', 'net user bob ▮ /add /domain'], ['users01.txt', 'a1.csv로']);
+  masksAt(['net user bob ▮ /add', 'net user bob ▮ /add /domain'], ['users01.txt', 'a1.csv로', 'users01.ts', 'prod2.env']);
 });
 
 test('PsExec: the value of -p among its own options, not one of the program it runs', () => {
