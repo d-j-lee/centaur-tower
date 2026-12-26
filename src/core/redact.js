@@ -875,6 +875,42 @@ const LAST = [
 const STEPS = [...FIRST, ...LAST];
 const STEPS_WITH_EMAILS = [...FIRST, EMAILS, ...LAST];
 
+// ── the lines of a string ───────────────────────────────────────────────────────────────────────
+// In the text of a string (JSON, source code) a line starts right after an escape: \n as JSON writes a line break, \t,
+// \u000a, \x0a, with more backslashes when that string stands in another. The letter or digit an escape ends in is glued
+// to the word after it (\nghp_…, \ndocker login), and no rule starts inside a word. So a text with an escape in it is read
+// once more with each written as the blanks or the line break it stands for, as long as it was: what is found there stands
+// at the same place of the text as written, and is masked as well. That reading only adds to the others: in a path
+// (C:\new\…) it takes a few letters for escapes, which may mask more and never less.
+const CODE = /(?<!\\)\\+(?:(?:r\\+)?n|[bfrt]|u([\dA-Fa-f]{4})|x([\dA-Fa-f]{2}))/g;
+/** @param {string} code an escape @returns {string} what it stands for, as long as the escape */
+function spelled(code, wide, narrow, at, text) {
+  const hex = wide ?? narrow;
+  const char = hex ? String.fromCharCode(parseInt(hex, 16)) : code.endsWith('n') ? '\n' : ' ';
+  if (char === '\n') {
+    // A line that goes on in the next one: its own backslash is written twice, and so makes three of every one the escape has.
+    if (code.search(/[^\\]/) % 3 === 0) return '\\\n'.padStart(code.length);
+    if (/[\^`]/.test(text[at - 1] ?? '')) return '\n'.padEnd(code.length);
+  }
+  if (/\s/.test(char)) return char.padStart(code.length);
+  // Any other character keeps its code but for the end, or blanks would part the words around it.
+  return /[A-Za-z0-9]/.test(char) ? code : code.slice(0, -1) + char;
+}
+
+/** What the steps find in a text read that way. @param {(text:string)=>Step[]} reading the steps a text is read by */
+function inStrings(text, reading) {
+  const found = [];
+  const plain = text.replace(CODE, spelled);
+  if (plain === text) return found;
+  for (const { every } of reading(plain)) {
+    for (let [from, to, email] of every(plain)) {
+      while (to > from && plain[to - 1] === ' ' && text[to - 1] !== ' ') to -= 1;      // a value ends before an escape, not inside it
+      if (to > from) found.push([from, to, email]);
+    }
+  }
+  return found;
+}
+
 /** Ranges [from, to, email] in order, overlapping and touching ones made one; email only when all of them were. */
 function merged(ranges) {
   const out = [];
@@ -896,7 +932,8 @@ export function redact(text, opts = {}) {
 
 /** `text` as the steps leave it. @param {string} text @param {Step[]} all */
 function maskedBy(text, all) {
-  const steps = all.filter(({ hint }) => !hint || hint.test(text));
+  const reading = (written) => all.filter(({ hint }) => !hint || hint.test(written));
+  const steps = reading(text);
   let parts = null;
   let out = text;
   let first = -1;           // the first step that masked anything: it and those before it read the text as written
@@ -907,14 +944,14 @@ function maskedBy(text, all) {
     parts = splice(parts ?? [{ s: text, o: 0, e: text.length, cut: false }], edits);
     out = spell(parts);
   }
+  const found = inStrings(text, reading);
   // Where no rule finds anything, the text is as written, as before: a value is changed by masking exactly when it
   // was, and sealed() asks no more than that.
-  if (first === -1) return text;
+  if (first === -1 && !found.length) return text;
   // The steps before `first` found nothing in the text as written. `first` is read again: the flags read a line
   // one rule after another. Where the text as written adds nothing, the reading one after another is shown as it is.
-  const masked = parts.filter((p) => p.cut && p.e > p.o).map((p) => [p.o, p.e, p.email]);
-  const found = [];
-  for (let k = first; k < steps.length; k += 1) for (const span of steps[k].every(text)) if (span[1] > span[0]) found.push(span);
+  const masked = (parts ?? []).filter((p) => p.cut && p.e > p.o).map((p) => [p.o, p.e, p.email]);
+  if (first !== -1) for (let k = first; k < steps.length; k += 1) for (const span of steps[k].every(text)) if (span[1] > span[0]) found.push(span);
   const before = merged(masked);
   const after = merged([...masked, ...found]);
   if (covered(after) === covered(before)) return out;
