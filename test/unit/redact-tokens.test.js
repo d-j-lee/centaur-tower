@@ -151,7 +151,8 @@ test('named tokens: any text is read without a throw — lone surrogates, NUL, a
   const next = (n) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return (seed >>> 8) % n; };
   for (let i = 0; i < 3000; i += 1) {
     const text = Array.from({ length: 1 + next(9) }, () => pieces[next(pieces.length)]).join('');
-    for (const emails of [false, true]) assert.equal(typeof redact(text, { emails }), 'string');
+    // A rule that threw would leave the mask alone for the whole text (see redact()): what stands before the pieces is still there.
+    for (const emails of [false, true]) assert.ok(redact(`ordinary line\n${text}`, { emails }).startsWith('ordinary line\n'), JSON.stringify(text));
   }
   const line = `${'x'.repeat(2_000_000)} ${TOKENS.Groq}`;
   assert.ok(redact(line) === `${'x'.repeat(2_000_000)} ${MASK}`, 'the token at the end of the line is masked, and only it');

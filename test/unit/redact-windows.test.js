@@ -21,7 +21,7 @@ const keeps = (texts) => { for (const text of texts) assert.equal(redact(text), 
 test('setx NAME value: masked when the name is a credential\'s, by the judgement NAME=value gets', () => {
   masksAt([
     'setx DB_PASSWORD ▮', 'SETX.exe API_KEY ▮ /M', 'setx /M MYSQL_PWD ▮', 'setx "GITHUB_TOKEN" "▮" /m', "setx NPM_TOKEN '▮'",
-    'setx /s srv01 /u corp\\bob CLIENT_SECRET ▮', '"C:\\Windows\\System32\\setx.exe" DB_PASSWORD ▮', 'cd app && setx DB_PASSWORD ▮',
+    'setx /s srv01 /u corp\\bob CLIENT_SECRET ▮', 'setx /s srv01 /u corp\\bob /p %PW% /m CLIENT_SECRET ▮', '"C:\\Windows\\System32\\setx.exe" DB_PASSWORD ▮', 'cd app && setx DB_PASSWORD ▮',
     'C:\\> setx DB_PASSWORD ▮\r\n\r\nSUCCESS: Specified value was saved.', 'setx DB_PASSWORD ^\r\n  ▮', '{"command":"setx DB_PASSWORD \\"▮\\""}',
     'Run `setx DB_PASSWORD ▮` once.', 'setx SSH_PASSWORD "▮"',
   ]);
@@ -69,7 +69,7 @@ test('ConvertTo-SecureString: the plain text it is given, wherever -AsPlainText 
   assert.equal(redact("ConvertTo-SecureString 'it''s 1 secret' -AsPlainText"), `ConvertTo-SecureString '${MASK}' -AsPlainText`, 'a quote doubled inside the string does not end it');
   assert.equal(redact('ConvertTo-SecureString "abc" -AsPlainText'), `ConvertTo-SecureString "${MASK}" -AsPlainText`, 'however short');
   keeps([
-    'ConvertTo-SecureString $pw -AsPlainText -Force', 'ConvertTo-SecureString "$pw" -AsPlainText -Force', 'ConvertTo-SecureString -AsPlainText -Force -String $env:DB_PW', 'ConvertTo-SecureString (Get-Content pw.txt) -AsPlainText -Force',
+    'ConvertTo-SecureString $pw -AsPlainText -Force', 'ConvertTo-SecureString "$pw" -AsPlainText -Force', 'ConvertTo-SecureString -AsPlainText -Force -String $env:DB_PW', 'ConvertTo-SecureString (Get-Content pw.txt) -AsPlainText -Force', 'ConvertTo-SecureString [string]$pw -AsPlainText -Force',
     'ConvertTo-SecureString "01000000d08c9ddf0115d1118c7a00c04fc297eb" -Key $key', 'Get-Content pw.txt | ConvertTo-SecureString', 'ConvertTo-SecureString -AsPlainText:$false "01000000d08c9ddf0115d1118c7a00c04fc297eb"', 'ConvertTo-SecureString "" -AsPlainText', 'ConvertTo-SecureString -AsPlainText is needed before PowerShell 7',
     'the ConvertTo-SecureString cmdlet with -AsPlainText takes a string', 'ConvertTo-SecureString -AsPlainText 옵션은 평문을 받는다', 'Use `ConvertTo-SecureString -AsPlainText`.',
   ]);
@@ -83,6 +83,8 @@ test('sqlcmd and osql: the value of -P, attached or not, among their own options
     'sqlcmd -S db -Q \'SELECT 1\' -U sa -P ▮', 'powershell -c "sqlcmd -S db -P "▮""', 'sqlcmd -S db -U sa -P ▮;dir', 'sqlcmd -S db -U sa -P ▮&dir', 'sqlcmd -S db -U sa -P ▮|more', 'sqlcmd -S db -U sa -P ▮>nul',
     'sqlcmd -S db -U sa -P ▮; echo done', 'sqlcmd -S db -U sa -P ▮ && sqlcmd -S db2 -U sa -P ▮', 'sqlcmd -S db -U sa -P ▮ > out.txt',
   ]);
+  masksAt(['sqlcmd -S db -U sa -P ▮', 'sqlcmd -S db -U sa -P ▮ -Q "SELECT 1"'], ['!@#$%*-+']);          // signs alone, too many for a sentence's
+  masksAt(['sqlcmd -S db -P "▮" -Q x', "sqlcmd -S db -P '▮'"], ['-S3cret1', '비밀번호입니다', 'value']);      // in quotes nothing is another option or a word
   keeps([
     'sqlcmd -S db -E -Q "SELECT 1"', 'sqlcmd -S db -U sa -P $SA_PASSWORD -Q "SELECT 1"', 'sqlcmd -S db -U sa -P "%SA_PW%"', 'sqlcmd -S db -U sa -P <password>', 'sqlcmd -S db -U sa -P', 'sqlcmd -S db -P ""', 'sqlcmd -S db -p 1',
     'sqlcmd -S db -E -i /Path/to/schema.sql', 'sqlcmd -S db -E -o C:\\Projects\\out.txt', 'sqlcmd -S db -E; pscp -P 2222 a b:', 'ssh -P 8080', 'sqlcmd [-S server] [-U login] [-P password]', 'sqlcmd takes -S, -U and -P options', 'sqlcmd still takes -P today', 'sqlcmd -S db -U sa -P -Q "SELECT 1"', 'sqlcmd -S db -P 비밀번호자리에는 값을 쓴다',
@@ -103,7 +105,7 @@ test('cmdkey: the value of /pass:', () => {
 test('net user NAME value: the password of an account that is made or changed, and nothing where none is given', () => {
   masksAt([
     'net user bob ▮ /add', 'net user bob ▮', 'net.exe user "Bob Lee" "▮" /add /fullname:"Bob Lee"', 'NET USER bob ▮ /ADD /DOMAIN', 'net user /add bob ▮', 'net user /domain bob ▮ /times:M-F,8am-5pm', 'net user /add /domain /active:yes bob ▮', 'net ^\r\n user bob ▮ /add', 'net user /? net user bob ▮ /add', 'net user bob ▮ /add && net localgroup administrators bob /add',
-    'net user bob ▮ > nul', '"C:\\Windows\\System32\\net.exe" user bob ▮ /add', 'Run `net user bob ▮ /add` as an administrator.', 'net user bob ▮ 로 바꾼다', '{"command":"net user bob \\"▮\\" /add"}', 'cmd /c "net user bob ▮ /add"',
+    'net user bob ▮ > nul', 'net `\r\n user bob ▮ /add', '"C:\\Windows\\System32\\net.exe" user bob ▮ /add', 'Run `net user bob ▮ /add` as an administrator.', 'net user bob ▮ 로 바꾼다', '{"command":"net user bob \\"▮\\" /add"}', 'cmd /c "net user bob ▮ /add"',
     'net user bob /add ▮', 'net user bob /active:yes ▮', 'net user "Bob Lee" /add /fullname:"Bob Lee" /times:M-F,8am-5pm "▮"', 'net user bob /add ▮ /domain', 'net user /domain bob /add ▮', 'net user bob ^\r\n /add ^\r\n ▮', 'cmd /c "net user bob /add ▮"',
   ]);
   masksAt(['net user bob ▮ /add', 'net user bob "▮" /add', 'net user bob ▮ /add /active:yes', 'net user bob /add ▮ /domain'], ['hunter', '1234', 'Ab1!', 'a']);
@@ -123,12 +125,15 @@ test('net user in a sentence: a file, a host or a product with a digit in its na
   keeps([
     'net user 목록을 accounts_2026.csv로 저장했습니다.', 'net user 명령이 Windows11에서 실패했다', 'net user 대신 New-LocalUser2를 쓴다', 'use net user in setup_accounts.ps1 to add accounts', 'I will run net user on srv-web01 to check',
     'net user 결과는 users_2026.txt', 'net user bob users01.txt를 연다', 'net user 확인: srv-db01에서는 bob이 없다', 'net user 대신 New-LocalUser2 명령을 쓴다', 'net user 추가는 scripts\\add-user2.ps1이 한다.', 'NET USER ON SERVER01 FAILS', 'net user 실행은 srv-web01에서', 'net user on srv-web01, then on srv-web02',
-    'net user 결과는 users_2026.ts', 'The net user on users2.mjs', 'net user bob users2.toml를 연다', 'net user bob accounts_v2.TSX', 'net user bob conf/prod2.env',
+    'net user 결과는 users_2026.ts', 'The net user on users2.mjs', 'net user bob users2.toml를 연다', 'net user bob accounts_v2.TSX', 'net user bob conf/prod2.env', 'net user 결과는 보고서_2026.xlsx에 있다',
   ]);
   const names = ['Summer2026', 'srv-web01', 'New-LocalUser2', 'v1.2.3_a'];
   masksAt([
     'net user bob ▮', 'net user bob ▮.', 'net user bob ▮ /add', 'net user bob ▮ to reset it', 'net user bob ▮ 로 바꾼다', 'net user 홍길동 ▮ 로 바꾼다', 'net user on ▮', 'net user on ▮ /add', 'net user 명령이 ▮', 'net user 명령이 ▮ /add', 'net user on ▮\nthen',
   ], names);
+  // The word before it is an account's although it ends like a word of a sentence; the value holds a file's name or "_".
+  masksAt(['net user admin ▮ to reset it', 'net user jason ▮ to reset it', 'net user martin ▮ for the test'], names);
+  masksAt(['net user bob ▮', 'net user bob ▮ to reset it'], ['Qw.py!23x', 'a.sh1!x', 'my_password']);
   masksAt(['net user on ▮ to check', 'net user 명령이 ▮ 뒤에'], ['S3cr3t!x9', 'p@ss%w0rd#1', '비번1234!']);
   masksAt(['net user bob ▮ 바꾼다', 'net user bob ▮ /add', 'net user 명령이 ▮ /add'], ['Summer2026으로', 'hunter2를']);
   masksAt(['net user bob ▮ /add', 'net user bob ▮ /add /domain'], ['users01.txt', 'a1.csv로', 'users01.ts', 'prod2.env']);
@@ -148,7 +153,7 @@ test('az login: the value of -p and --password among its options', () => {
   masksAt([
     'az login --service-principal -u app -p ▮', 'az login --service-principal -u app -p ▮ --tenant contoso.onmicrosoft.com', 'az login -u app -p "▮"', "az.cmd login -u app -p '▮' -o none", 'az login --service-principal \\\n  -u app \\\n  -p ▮ \\\n  --tenant t',
     'az login --service-principal --username app --password ▮ --tenant t', 'az login --service-principal -u app --password=▮', 'az login `\r\n  -u app `\r\n  -p ▮', '{"command":"az login -u app -p \\"▮\\""}', 'az login -u app -p ▮ && az account show',
-    'az login --only-show-errors --allow-no-subscriptions --service-principal -u app --tenant t -p ▮ -o none', 'az ^\r\n  login -u app -p ▮', 'az `\r\n  login -u app -p ▮',
+    'az login --only-show-errors --allow-no-subscriptions --service-principal -u app --tenant t -p ▮ -o none', 'az ^\r\n  login -u app -p ▮', 'az `\r\n  login -u app -p ▮', 'az \\\n  login -u app -p ▮', 'az login --debug --verbose --only-show-errors --allow-no-subscriptions --service-principal --output none -u app --tenant t -p ▮',
   ]);
   masksAt(['az login -u app --password ▮', 'az login -u app --password "▮"', 'az login -u app --password=▮', 'az login -u app -p ▮'], ['abc', 'x1']);
   keeps([
@@ -224,6 +229,9 @@ test('Windows commands: a quoted value goes whole however long it is; past the l
     for (const value of [long(5000), `it""s ${long(5000)}`]) assert.equal(redact(`${start}${value}" -AsPlainText\nnext "line"`), `${start}${MASK}\nnext "line"`, start);
     for (const value of [long(5000), 'x'.repeat(5000)]) assert.equal(redact(`${start}${value}`), `${start}${MASK}`, `${start}, cut off before its closing quote`);
   }
+  assert.equal(redact('first line\nsqlcmd -S db -P "S3cr3t!x9\nnext line'), `first line\nsqlcmd -S db -P "${MASK}\nnext line`, 'a string its own line does not close ends with the line');
+  // What another command inside such a string is given lies in it: it is one mask, not one for each.
+  assert.equal(redact(`psexec -p 'net user bob ${'L1'.repeat(600)} cmdkey /pass:${'x1'.repeat(600)}`), `psexec -p '${MASK}`);
   // Each with the rest of its own line, in whatever order the commands and their values stand.
   assert.equal(redact(`cmdkey /add:x net user bob '${'L1'.repeat(1000)}' ^\n /pass:"${long(2000)}" x\nnext`), `cmdkey /add:x net user bob '${MASK}\n /pass:"${MASK}\nnext`);
 });
@@ -238,7 +246,8 @@ test('Windows commands: any text is read without a throw — lone surrogates, NU
   const next = (n) => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return (seed >>> 8) % n; };
   for (let i = 0; i < 6000; i += 1) {
     const text = Array.from({ length: 1 + next(9) }, () => pieces[next(pieces.length)]).join('');
-    for (const emails of [false, true]) assert.equal(typeof redact(text, { emails }), 'string');
+    // A rule that threw would leave the mask alone for the whole text (see redact()): what stands before the pieces is still there.
+    for (const emails of [false, true]) assert.ok(redact(`ordinary line\n${text}`, { emails }).startsWith('ordinary line\n'), JSON.stringify(text));
   }
 });
 
