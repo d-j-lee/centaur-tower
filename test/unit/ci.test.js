@@ -162,7 +162,7 @@ function waysOut(yml) {
     const where = above.filter((a) => a !== 'jobs' && a !== 'steps').map((a) => (typeof a === 'number' ? nameOf(a) : a));
     return [...where, `${key}: ${value}`.trimEnd()].join(' > ');
   });
-  return [...found, ...unread.map((line) => `not read, write it plainly: ${line.trim()}`)];
+  return [...found, ...unread.map((line) => `not read (printable ASCII only, one key a line; no quoted, flow or folded value), write it plainly: ${line.trim()}`)];
 }
 /** An `if:` as GitHub reads it: without the ${{ }} that YAML needs around an expression starting with `!`. */
 const condOf = (step) => (field(step, 'if') ?? '').replace(/^\$\{\{\s*(.*?)\s*\}\}$/, '$1');
@@ -274,6 +274,12 @@ test('CI runs on Windows runners only (D101): check and render on Node 22 and 26
   assert.deepEqual(matrices.check, { os: ['windows-latest'], node: ['22', '26'] });
   assert.deepEqual(matrices.render, { os: ['windows-latest'], node: ['22', '26'] });
   assert.deepEqual(matrices.e2e, { os: ['windows-latest'] });
+  // Nothing else in a matrix: an `exclude:` would drop one of those runs, an `include:` add or change one.
+  const { keys } = keysOf(YML);
+  const inMatrix = (name) => keys.filter((k) => k.above.join(' > ') === `jobs > ${name} > strategy > matrix`).map((k) => k.key);
+  assert.deepEqual(['check', 'render', 'e2e'].map(inMatrix), [['os', 'node'], ['os', 'node'], ['os']]);
+  const nodeOf = (name) => keys.filter((k) => k.above[1] === name && k.key === 'node-version').map((k) => [k.above.at(-1), k.value]);
+  for (const name of ['check', 'render']) assert.deepEqual(nodeOf(name), [['with', '${{ matrix.node }}']], `${name} on its matrix's Node`);
   const setup = JOBS.e2e.find((st) => /actions\/setup-node/.test(st[0]));
   assert.equal(setup && setup.map((l) => /^\s*node-version: (.*)$/.exec(l)?.[1]).find(Boolean), '26', 'e2e on Node 26');
   // The install walk: one Windows runner, no matrix, on the lowest Node the README admits (package.json's engines).
@@ -381,6 +387,7 @@ test('a line that switches a step or a job off, or could hide one that does, is 
   // After a step's script, whose own lines are not keys: a key of the step, and a line under one.
   const script = '          exit $status\n      # The sampler';
   for (const line of ['if: false', 'env:\n          <<: *off']) added(`after a script, ${JSON.stringify(line)}`, script, script.replace('\n', () => `\n${col}${line}\n`));
+  added('after a script that is its step\'s first key', step, `      - run: |\n          exit 1\n${col}if: false\n${step}`);
   added('a step in flow style', step, `      - { name: x, if: false, run: exit 1 }\n${step}`);
   added('a job\'s quoted key', '    name: ci quality\n', '    name: ci quality\n    "continue-on-error": true\n');
   added('a job\'s own shell', '    name: render (', '    defaults:\n      run:\n        shell: bash {0}\n    name: render (');
@@ -389,6 +396,11 @@ test('a line that switches a step or a job off, or could hide one that does, is 
   added('the workflow\'s shell in flow style', '\njobs:\n', '\ndefaults: { run: { shell: "bash {0}" } }\njobs:\n');
   added('another value of one that is named', "    if: always()\n", "    if: success()\n");
   assert.deepEqual(missed, []);
+  // An ordinary line may be refused too, by its letters or its quotes alone, so the finding says why.
+  for (const line of ['# 정적 검사', "id: 'e2e'"]) {
+    const found = waysOut(YML.replace(step, () => `${step}${col}${line}\n`)).filter((l) => !WAYS_OUT.includes(l));
+    assert.deepEqual(found, [`not read (printable ASCII only, one key a line; no quoted, flow or folded value), write it plainly: ${line}`]);
+  }
 });
 
 // ci quality reads whether a job succeeded, and a job that runs a suite succeeds when the suite's step does. So that step
