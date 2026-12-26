@@ -96,7 +96,8 @@ export function credentialNames(env, options) {
 
 /**
  * The allow list for an account, or why there is none: a credential variable in `env` the account has not declared.
- * Refused, it has read no value.
+ * Refused, it has read no value. A caller passes on the plain variables a declared credential needs (a federation rule's
+ * ANTHROPIC_ORGANIZATION_ID, the Foundry resource), which this does not.
  * @param {object} env the tower's environment
  * @param {{platform:string, configDir:string, centaurHome:string, declared?:string[]}} options
  * @returns {{env:object}|{refused:'pilot_env_credential', names:string[]}}
