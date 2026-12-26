@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { T0, fake, load } from '../helpers.js';
+import { T0, fake, load, endWithNoText } from '../helpers.js';
 import { inferStatus, approvalStatus } from '../../src/core/status.js';
 import { attentionFor } from '../../src/core/attention.js';
 import { contextInfo } from '../../src/core/metrics.js';
+import { buildStory } from '../../src/core/story.js';
 
 const MIN = 60_000;
 const done = () => load(fake().prompt('go').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }).end('끝났습니다. 확인 부탁드립니다.'));
@@ -111,6 +112,49 @@ test('attention: an unseen finished turn asks for review, a seen one does not', 
   assert.equal(unseen[0].text, '끝났습니다. 확인 부탁드립니다.', 'the review excerpt keeps the whole first line');
   const seen = { ...ctx, seenTs: s.lastTs };
   assert.deepEqual(attentionFor(s, inferStatus(s, seen), seen).map((x) => x.code), []);
+});
+
+test('attention: an unseen turn that ended with no text asks for review as any finished turn does, and shows no earlier words as its own', () => {
+  const s = load(endWithNoText(fake().prompt('go').end('첫 턴의 보고입니다.').prompt('b').say('봅니다.').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' })));
+  const ctx = { now: at(s, MIN) };
+  const status = inferStatus(s, ctx);
+  assert.deepEqual([status.state, status.reason, status.noReport], ['your_turn', 'turn_done', true], 'the turn is still the human\'s');
+  assert.deepEqual(attentionFor(s, status, ctx).map((x) => [x.code, x.level, x.text]), [['review', 1, '']]);
+  assert.ok(!Object.hasOwn(inferStatus(done(), { now: at(done(), MIN) }), 'noReport'), 'a turn that left a report carries no such key');
+});
+
+test('whether a finished turn left a report is said as the story says it, whatever came before its end', () => {
+  // Every order of up to four of these after a first prompt, the session at rest by its registry entry.
+  const steps = {
+    prompt: (f) => f.prompt('b'), say: (f) => f.say('봅니다.'), tool: (f) => f.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }),
+    end: (f) => f.end('끝났습니다.'), quiet: endWithNoText, wake: (f) => f.wake('task', { taskId: 'w1', status: 'completed' }), local: (f) => f.localCommand('cost', 'x'),
+    back: (f) => f.stopFeedback('d_1', '테스트도 돌려 줘'), tasks: (f) => f.tool('TodoWrite', { todos: [{ content: 'a', status: 'in_progress' }] }, { text: 'ok' }),
+    // A text whose record gives no stop reason: only what comes after it says whether the turn went on.
+    unsaid: (f) => { f.openMsg = null; f.block({ type: 'text', text: '정리했습니다.' }, null); return f.tick(500); },
+    failed: (f) => { f.openMsg = null; f.block({ type: 'text', text: 'API Error: 529' }, 'stop_sequence').isApiErrorMessage = true; f.openMsg = null; return f.tick(500); },
+  };
+  const names = Object.keys(steps);
+  const orders = [[]];
+  for (let i = 0; i < orders.length; i += 1) if (orders[i].length < 4) for (const n of names) orders.push([...orders[i], n]);
+  const seen = { true: 0, false: 0 };
+  for (const order of orders) {
+    const f = fake().prompt('go');
+    for (const n of order) steps[n](f);
+    const s = load(f);
+    const status = inferStatus(s, { now: at(s, 1000), registry: { alive: true, status: 'idle', updatedAt: at(s, 500) } });
+    if (status.reason !== 'turn_done') continue;
+    const last = buildStory(s).turns.at(-1);
+    assert.equal(status.noReport === true, last.final === null, `${order.join(' ')}: the story's report is ${last.final?.text ?? 'none'}`);
+    seen[status.noReport === true] += 1;
+  }
+  assert.ok(seen.true > 500 && seen.false > 500, JSON.stringify(seen));
+});
+
+test('a compaction after a report leaves it the turn\'s report; after a turn with no text it makes none, nor does a transcript that starts at such an end', () => {
+  const noReport = (f) => { const s = load(f); return inferStatus(s, { now: at(s, 1000) }).noReport; };
+  assert.equal(noReport(fake().prompt('go').end('끝났습니다.').compact()), undefined);
+  assert.equal(noReport(endWithNoText(fake().prompt('go').end('끝났습니다.').prompt('b')).compact()), true);
+  assert.equal(noReport(endWithNoText(fake())), true);
 });
 
 test('attention: three failures in a row on a live session is an error loop', () => {

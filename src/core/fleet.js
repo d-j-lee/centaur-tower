@@ -118,6 +118,8 @@ export function glanceOf(row, { approvals = [] } = {}) {
     label: shown(row.name || row.label || row.project || String(row.id ?? '').slice(0, 8), TITLE_MAX),
     title: title ? shown(title, TITLE_MAX) : null,
     state: status.state ?? 'idle', basis: status.basis === 'observed' ? 'observed' : 'inferred', reason: status.reason ?? null, since: finite(status.since) ? status.since : null,
+    // A finished turn that left no text at its end (inferStatus): its unread turn is no report. No key otherwise.
+    ...(status.noReport === true ? { noReport: true } : {}),
     // A count it carries (n), when a rate-limit stop lifts (until) and whether Claude Code is expected to continue then
     // (auto, D87): numbers and a flag the surfaces word.
     signal: top ? { code: String(top.code), level: finite(top.level) ? top.level : 0, ...(finite(top.n) ? { n: top.n } : {}), ...(finite(top.until) ? { until: top.until } : {}),

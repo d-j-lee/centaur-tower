@@ -425,8 +425,9 @@ function beatLines(beat, width = Infinity) {
         : beat.failed ? [glyph, ['red', ` ${t('w.failed')}`]]
           : beat.lifted === true ? [glyph, ['red', ` ${signalWords({ code: 'limit_lifted' }, beat.ts)}`]]
             : beat.until !== undefined ? [glyph, limit]
-              : [[STATE_STYLE.your_turn, `${STATE_GLYPH.your_turn} ${t('w.report')}`]];
-      lines.push([time, ' ', ...head, '  ', beat.report ?? ['dim', t('w.noReport')]]);
+              : beat.report ? [[STATE_STYLE.your_turn, `${STATE_GLYPH.your_turn} ${t('w.report')}`]] : null;
+      // A turn that left no text is not named a report: that it left none is all its line says.
+      lines.push(head ? [time, ' ', ...head, '  ', beat.report ?? ['dim', t('w.noReport')]] : [time, ' ', glyph, ['dim', ` ${t('w.noReport')}`]]);
       const facts = [];
       const st = beat.stats ?? {};
       if (st.files) facts.push(t('turn.files', { n: st.files }));

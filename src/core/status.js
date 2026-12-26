@@ -91,6 +91,25 @@ export const tailOpenOf = (s) => {
 };
 
 /**
+ * Whether the last turn has no closing text: nothing was said since it opened, since its last call or since the human's
+ * words went into it, or what was said was to go on (stop tool_use). It is the story's rule for a turn's report
+ * (src/core/story.js `final`), read from the newest event back, so that a row needs no story: a call that only keeps the
+ * task list is passed over as there, though a text that had closed the turn (end_turn, an API error) before one is no
+ * longer its end. Only a report the session was compacted after, which the story files before the compaction, is still
+ * the turn's here.
+ */
+function leftNoText(s) {
+  let listed = false;
+  for (let i = s.events.length - 1; i >= 0; i -= 1) {
+    const ev = s.events[i];
+    if (ev.k === 'A') return ev.stop === 'tool_use' || (listed && (ev.stop === 'end_turn' || ev.apiError === true));
+    if (ev.k === 'U' && ev.cls === 'plan') listed = true;
+    else if (ev.k === 'U' || ev.k === 'W' || ev.k === 'D' || (ev.k === 'P' && !ev.local)) return true;
+  }
+  return true;
+}
+
+/**
  * The session as inferStatus() reads it: with a cut only the Interrupt report says, as though Claude Code had recorded it
  * (cutRecorded); else `s` itself. The attention signals and what the human saw (Index#markSeen) read this too (G-N3), so
  * that there the report and the Esc record say the same. The story and the row's current tool still read the transcript.
@@ -123,10 +142,11 @@ export function asRead(s, ctx) {
  *   autoContinue: whether Claude Code's settings let it wait for a usage limit and continue on its own — true, false, or
  *   null when not known (src/store/claudeSettings.js reads them; the caller passes what it read). An estimate: a
  *   --settings flag or server-managed settings are not seen.
- * @returns {{state:string, reason:string, basis:string, since:number|null, until?:number|null, delegating?:true, auto?:true}}
+ * @returns {{state:string, reason:string, basis:string, since:number|null, until?:number|null, delegating?:true, auto?:true, noReport?:true}}
  *   until: when a rate limit that stopped the turn lifts (reason rate_limited) · delegating: working, and every call the
  *   main transcript waits on is a subagent's — a directive goes in only after that call returns (web/js/delivery.js, D84) ·
- *   auto: stopped by a usage limit that Claude Code is expected to wait for and continue past on its own (D87)
+ *   auto: stopped by a usage limit that Claude Code is expected to wait for and continue past on its own (D87) ·
+ *   noReport: a finished turn (reason turn_done) that left no text at its end: the human's to look at, and no report
  */
 export function inferStatus(s, ctx) {
   const now = ctx?.now;
@@ -193,7 +213,8 @@ export function inferStatus(s, ctx) {
       return out('your_turn', 'limit_lifted', b);
     }
     if (s.last.kind === 'interrupt') return interrupted();
-    return out('your_turn', s.last.apiError ? 'turn_failed' : 'turn_done', b);
+    if (s.last.apiError) return out('your_turn', 'turn_failed', b);
+    return leftNoText(s) ? { ...out('your_turn', 'turn_done', b), noReport: true } : out('your_turn', 'turn_done', b);
   };
   // An MCP server's input dialog still open (Notification elicitation_dialog / elicitation_url_dialog, D86).
   const elicit = finite(ctx.hook?.elicitSince) ? ctx.hook.elicitSince : null;

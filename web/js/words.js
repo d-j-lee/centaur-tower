@@ -443,8 +443,8 @@ export function glanceLine(entry, now, { width = 80, cells = roughCells } = {}) 
 /**
  * A fleet entry's short tag in the fleet line: how long it has waited for the human; for a finished turn the alarm every
  * line tells of it (toldSignal: "오류로 턴이 끝남", "검사 실패 · 변경 없음"), else failing checks in the evidence's word,
- * else "보고" while its report is unread ("중단됨" where the human cut the turn); a warning ⚠ on a working one. A working
- * session's `since` is only its last record, so it gets no age.
+ * else "보고" while its report is unread ("중단됨" where the human cut the turn, "보고 없이 끝났습니다" where it left no
+ * text); a warning ⚠ on a working one. A working session's `since` is only its last record, so it gets no age.
  */
 function fleetTag(e, now) {
   if (e.state === 'your_turn') {
@@ -452,7 +452,7 @@ function fleetTag(e, now) {
     const words = told && !NEEDS_YOU.has(told.code) ? toldWords(told, e.context?.pct, now) : '';
     if (words) return [[toldStyle(told, e.context?.pct), ` ${words}`]];
     if (e.evidence === 'failing') return [['', ' '], ...evidenceLabel('failing')];
-    return e.unread ? [[STATE_STYLE.your_turn, ` ${t(e.reason === 'interrupted' ? 'turn.state.interrupted' : 'wd.report')}`]] : [];
+    return e.unread ? [[STATE_STYLE.your_turn, ` ${t(e.reason === 'interrupted' ? 'turn.state.interrupted' : e.noReport === true ? 'w.noReport' : 'wd.report')}`]] : [];
   }
   if (e.signal && e.signal.level >= 2 && !NEEDS_YOU.has(e.signal.code)) return [['red', ` ⚠${LOOP_SIGNALS.includes(e.signal.code) && e.signal.n ? e.signal.n : ''}`]];
   if (e.state === 'needs_you' && typeof e.since === 'number') return [['dim', ` ${ago(now - e.since)}`]];

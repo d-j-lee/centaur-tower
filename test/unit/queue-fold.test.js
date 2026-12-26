@@ -78,9 +78,10 @@ test('a queue with nothing to fold is drawn as 0.6.0 drew it: a stop alone, and 
   assert.deepEqual(queue([{ ...stopped('api', 12), attention: [] }]), [], 'nothing waits: no queue');
 });
 
-test('the briefing says a report only of a turn that left one: a turn the human cut is a session to look at, and its row says it was cut', () => {
+test('the briefing says a report only of a turn that left one: a turn the human cut or one that ended with no text is a session to look at, and its row says so', () => {
   const done = (id, over = {}) => ({ id, label: id, title: `${id} 일`, status: { state: 'your_turn', reason: 'turn_done' }, unread: true, attention: [{ code: 'review', level: 1, since: NOW - 60_000, text: '고쳤습니다.' }], ...over });
   const cut = done('cut', { status: { state: 'your_turn', reason: 'interrupted' }, attention: [{ code: 'review', level: 1, since: NOW - 120_000, text: '보고 있습니다.' }, { code: 'interrupted', level: 0, since: NOW - 120_000 }] });
+  const quiet = done('quiet', { status: { state: 'your_turn', reason: 'turn_done', noReport: true }, attention: [{ code: 'review', level: 1, since: NOW - 90_000, text: '' }] });
   const headline = (sessions) => {
     at = 'briefing';
     const find = (n) => (n && typeof n === 'object' ? (n.type === 'h1' ? [n] : (n.children ?? []).flat(9).flatMap(find)) : []);
@@ -92,14 +93,15 @@ test('the briefing says a report only of a turn that left one: a turn the human 
     setLang(lang);
     assert.equal(headline([done('a'), done('b')]), reports);
     assert.equal(headline([done('a'), cut]), sessions, 'one of them was cut');
+    assert.equal(headline([done('a'), quiet]), sessions, 'one of them ended with no text');
     assert.equal(headline([done('a'), stopped('api', 12, { status: { state: 'your_turn', reason: 'rate_limited' } })]), sessions, 'one of them was stopped by a usage limit');
     assert.equal(headline([done('a'), done('b', { status: { state: 'your_turn', reason: 'turn_failed' } })]), sessions, 'one of them ended on an error');
     assert.equal(headline([done('a'), done('b'), { ...cut, unread: false }]), reports, 'the cut one was looked at');
   }
   setLang('ko');
-  assert.deepEqual(queue([cut, done('a')]).map((row) => text(under(row, 'tag')[0])), ['중단됨', '보고 도착']);
+  assert.deepEqual(queue([cut, quiet, done('a')]).map((row) => text(under(row, 'tag')[0])), ['중단됨', '보고 없이 끝났습니다', '보고 도착']);
   setLang('en');
-  assert.deepEqual(queue([cut, done('a')]).map((row) => text(under(row, 'tag')[0])), ['Interrupted', 'Report ready']);
+  assert.deepEqual(queue([cut, quiet, done('a')]).map((row) => text(under(row, 'tag')[0])), ['Interrupted', 'Ended without a report', 'Report ready']);
 });
 
 test('each row\'s link is told from the others by its name: the word it shows, then the session\'s name, its hidden characters as marks', () => {
