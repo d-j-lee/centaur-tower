@@ -878,13 +878,16 @@ const STEPS_WITH_EMAILS = [...FIRST, EMAILS, ...LAST];
 // ── the lines of a string ───────────────────────────────────────────────────────────────────────
 // In the text of a string (JSON, source code) a line starts right after an escape: \n as JSON writes a line break, \t,
 // \u000a, \x0a, with more backslashes when that string stands in another. The letter or digit an escape ends in is glued
-// to the word after it (\nghp_…, \ndocker login), and no rule starts inside a word. So a text with an escape in it is read
-// once more with each written as the blanks or the line break it stands for, as long as it was: what is found there stands
-// at the same place of the text as written, and is masked as well. That reading only adds to the others: in a path
-// (C:\new\…) it takes a few letters for escapes, which may mask more and never less.
-const CODE = /(?<!\\)\\+(?:(?:r\\+)?n|[bfrt]|u([\dA-Fa-f]{4})|x([\dA-Fa-f]{2}))/g;
-/** @param {string} code an escape @returns {string} what it stands for, as long as the escape */
+// to the word after it (\nghp_…, \ndocker login), and so is the letter that ends a terminal's colour code (ESC[33m, its ESC
+// as it is or written out); no rule starts inside a word. So a text with one of these in it is read once more with each
+// written as the blanks or the line break it stands for, as long as it was: what is found there stands at the same place
+// of the text as written, and is masked as well. That reading only adds to the others: in a path (C:\new\…) it takes a few
+// letters for escapes, which may mask more and never less.
+const COLOUR = String.raw`(?:\x1b|(?<!\\)\\+(?:u001[Bb]|x1[Bb]|e|0?33))\[[\d;:?]{0,64}[A-Za-z]`;
+const CODE = new RegExp(String.raw`${COLOUR}|(?<!\\)\\+(?:(?:r\\+)?n|[bfrt]|u([\dA-Fa-f]{4})|x([\dA-Fa-f]{2}))`, 'g');
+/** @param {string} code an escape or a colour code @returns {string} what it stands for, as long as the code */
 function spelled(code, wide, narrow, at, text) {
+  if (code.includes('[')) return ' '.repeat(code.length);
   const hex = wide ?? narrow;
   const char = hex ? String.fromCharCode(parseInt(hex, 16)) : code.endsWith('n') ? '\n' : ' ';
   if (char === '\n') {

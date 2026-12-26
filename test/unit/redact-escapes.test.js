@@ -1,5 +1,6 @@
 // What stands right before a token or a command in the text of a string: the letter or digit that ends an escape (\n as
-// JSON writes a line break) is no part of the word after it, so every rule that starts at a word starts there too.
+// JSON writes a line break), or a terminal's colour code, is no part of the word after it, so every rule that starts at a
+// word starts there too.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { growth } from '../helpers.js';
@@ -42,6 +43,14 @@ test('escapes: a token or a command right after an escaped line break, tab, or a
   for (const before of ['\\n', '\\r\\n', '\\n\\t', '\\t', '\\b', '\\f', '\\r']) maskedAfter(before);
   for (const before of ['\\\\n', '\\\\r\\\\n\\\\t', '\\\\\\\\n']) maskedAfter(before);       // JSON inside JSON, once and twice more
   for (const before of ['\\u000a', '\\u000A', '\\u0009', '\\\\u000a', '\\u0020', '\\x0a', '\\\\x0A']) maskedAfter(before);
+});
+
+test('escapes: a token or a command right after a colour code of a terminal is masked as at the start of a word', () => {
+  // grep's colours, a prompt's, 24-bit ones; the ESC as it is, and as JSON, JavaScript, bash and printf write it.
+  for (const before of ['\x1b[33m', '\x1b[0;1;32m', '\x1b[m', '\x1b[01;31m\x1b[K', '\x1b[38;2;10;20;30;48;2;1;2;3m', '\x1b[33m\t', '\x1b[?25h']) maskedAfter(before);
+  for (const before of ['\\u001b[33m', '\\u001B[0m', '\\\\u001b[1;31m', '\\x1b[33m', '\\e[33m', '\\033[0;33m']) maskedAfter(before);
+  const text = (secret) => `\x1b[1mmysql\x1b[0m -u root \x1b[33m-p${secret}\x1b[0m && \x1b[32m--token\x1b[0m \x1b[33m${secret}\x1b[0m`;
+  assert.equal(redact(text(S)).includes(S), false, redact(text(S)));
 });
 
 test('escapes: a script in the text of a JSON string, itself in the text of another, shows no password of any of its lines', () => {
@@ -116,11 +125,12 @@ test('escapes: a path of Windows is masked where it was, and a word that only en
 test('escapes: hostile input stays linear — escapes again and again, alone and before every start of a word', () => {
   const rep = (unit, n) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
   const shapes = {};
-  for (const code of ['\\n', '\\\\n', '\\r', '\\r\\', '\\u000a', '\\u000', '\\', '\\\\\\n', '^\\n']) shapes[`${code} on and on`] = (n) => rep(code, n);
+  for (const code of ['\\n', '\\\\n', '\\r', '\\r\\', '\\u000a', '\\u000', '\\', '\\\\\\n', '^\\n', '\x1b[33m', '\x1b[', '\x1b[1;', '\\u001b[33m', '\\u001b[;', '\\e[', '\\033', '\x1b[33m\x1b[K']) shapes[`${code} on and on`] = (n) => rep(code, n);
   for (const start of ['mysql -p', 'sshpass -e ', 'docker login ', 'vault login ', 'aws configure set ', 'net user ', 'sqlcmd -S ', 'cmdkey ', 'setx ', 'psexec ', 'az login ', 'curl -u ', 'machine a.b ', '--token ', 'a://b:', 'eyJ', 'sk-', '1234567:AA', 'token', '-----BEGIN PRIVATE KEY-----']) {
-    for (const code of ['\\n', '\\u000a', '\\\\\\n']) shapes[`${code}${start} on and on`] = (n) => rep(`${code}${start}`, n);
+    for (const code of ['\\n', '\\u000a', '\\\\\\n', '\x1b[33m', '\\u001b[33m']) shapes[`${code}${start} on and on`] = (n) => rep(`${code}${start}`, n);
     shapes[`${start}\\\\\\n\\\\\\n on and on`] = (n) => start + rep('\\\\\\n', n);
   }
+  shapes['a colour code with no end'] = (n) => `\x1b[${rep('1;', n)}m`;
   for (const [name, make] of Object.entries(shapes)) {
     const g = growth(make(60_000), make(15_000), (text) => { redact(text); });
     assert.ok(g.ok, `${JSON.stringify(name)}: ${g.detail}`);
