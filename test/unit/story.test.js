@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fake, load } from '../helpers.js';
+import { fake, load, endWithNoText } from '../helpers.js';
 import { buildStory, wakeKeyOf } from '../../src/core/story.js';
 import { wakeText, WAKE_HEADER, isWakeText } from '../../src/core/wake.js';
 import { createSession, ingestLine } from '../../src/core/session.js';
@@ -49,6 +49,19 @@ test('tools without any narration fall into one untitled phase', () => {
   const f = fake().prompt('go').tool('Read', { file_path: `${P}a.js` }, { text: 'x' }).tool('Bash', { command: 'ls' }, { text: 'x' }).end('끝');
   const [turn] = buildStory(load(f)).turns;
   assert.deepEqual(turn.phases.map((p) => [p.title, p.src, p.steps.length]), [[null, 'auto', 2]]);
+});
+
+test('words said beside a call that only keeps the task list are the last turn\'s report once it is over, as they are after the next prompt; not while it is open, nor where the human cut it', () => {
+  const said = '고쳤고 테스트도 통과합니다.';
+  const listed = () => fake().prompt('go').say(said).tool('TodoWrite', { todos: [{ content: 'a', status: 'completed' }] }, { text: 'ok' });
+  const lastOf = (f) => { const t = buildStory(load(f)).turns[0]; return [t.state, t.final?.text ?? null, t.phases.map((p) => [p.src, p.title])]; };
+  assert.deepEqual(lastOf(listed()), ['open', null, [['narration', said]]], 'the call\'s result not answered yet');
+  assert.deepEqual(lastOf(endWithNoText(listed())), ['done', said, []], 'the turn over');
+  assert.deepEqual(lastOf(endWithNoText(listed()).prompt('다음')), ['done', said, []], 'the next prompt in');
+  const read = () => fake().prompt('go').say(said).tool('Read', { file_path: `${P}a.js` }, { text: 'x' });
+  assert.equal(lastOf(endWithNoText(read()))[1], null, 'any other call: the words are its intention');
+  const cut = listed().raw({ type: 'user', message: { role: 'user', content: '[Request interrupted by user]' } });
+  assert.deepEqual(lastOf(cut), ['interrupted', null, [['narration', said]]], 'cut before the model went on: words said to go on');
 });
 
 test('the last turn is open while a tool is running and waiting when a question is pending', () => {

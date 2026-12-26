@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fake, load } from '../helpers.js';
+import { fake, load, endWithNoText } from '../helpers.js';
 import { buildStory } from '../../src/core/story.js';
 import { inferStatus } from '../../src/core/status.js';
 import { attentionFor } from '../../src/core/attention.js';
@@ -260,7 +260,7 @@ test('a report the session was compacted after is its turn\'s end once: the next
       assert.deepEqual(ends(look(on, h)), [[1, 'done', null]], `${depth}: ${what}`);
     }
     // With a compaction as well, the story the feed reads shows no such call: here the report is told as the end, though the
-    // page, which reads the events, says the turn left none (status.js leftNoText).
+    // page, which reads the events, says the turn left none (status.js reportTold).
     const listed = { 'the task list, then a compaction': tasks(fake().prompt('go').end('고쳤습니다.')).compact(), 'a compaction, then the task list': tasks(fake().prompt('go').end('고쳤습니다.').compact()) };
     for (const [what, h] of Object.entries(listed)) {
       const v = view(h, { registry: { alive: true, status: 'idle', updatedAt: load(h).lastTs + 1 } });
@@ -286,6 +286,34 @@ test('a report the session was compacted after is its turn\'s end once: the next
     look(cut, c);
     c.compact().raw({ type: 'user', message: { role: 'user', content: '[Request interrupted by user]' } });
     assert.deepEqual(ends(look(cut, c)).map((x) => x[1]), ['interrupted'], depth);
+  }
+});
+
+test('a report said beside a call that only keeps the task list is told as its turn\'s end once, when the turn ends: not while the model may go on, nor again with the next prompt', () => {
+  const said = '고쳤고 테스트도 통과합니다.';
+  const at = (f, status) => view(f, { registry: { alive: true, status, updatedAt: load(f).lastTs + 1 } });
+  for (const depth of ['phase', 'turn']) {
+    const mem = newMemory();
+    const f = read(fake().prompt('고쳐 줘'), 'a.js').say(said);
+    /** What a look tells of these words, and of any end. */
+    const look = (status) => observe(mem, at(f, status), { depth }).filter((b) => b.kind === 'end' || b.title === said).map((b) => [b.kind, b.turn, b.report ?? b.title]);
+    assert.deepEqual(look('busy'), [], `${depth}: said, the call beside it not there yet`);
+    f.tool('TodoWrite', { todos: [{ content: 'a', status: 'completed' }] }, { text: 'ok' });
+    assert.deepEqual(look('busy'), [], `${depth}: the list kept, the turn still open`);
+    assert.deepEqual([look('idle'), endWithNoText(f) && look('idle')], [[], [['end', 1, said]]], `${depth}: over`);
+    assert.deepEqual(look('idle'), [], `${depth}: once`);
+    f.prompt('다음');
+    assert.deepEqual(look('busy'), [], `${depth}: not again with the next prompt`);
+    // No registry says whether the session is at work: a message with no stop reason yet is one still being written.
+    const alone = newMemory();
+    const g = fake().prompt('고쳐 줘').say(said).tool('TodoWrite', { todos: [{ content: 'a', status: 'completed' }] }, { text: 'ok' });
+    const ends = () => observe(alone, view(g), { depth }).filter((b) => b.kind === 'end').map((b) => b.report);
+    g.openMsg = null;
+    g.block({ type: 'thinking', thinking: '…', signature: 'sig' }, null);
+    g.tick(20 * SEC);
+    assert.deepEqual(ends(), [], `${depth}: the closing message's thought is in, its text is not`);
+    g.block({ type: 'text', text: '모두 끝났습니다.' }, 'end_turn');
+    assert.deepEqual(ends(), ['모두 끝났습니다.'], `${depth}: one end, the text's`);
   }
 });
 

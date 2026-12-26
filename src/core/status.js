@@ -92,32 +92,40 @@ export const tailOpenOf = (s) => {
 };
 
 /**
+ * Whether the records leave the last turn unfinished: its tail is open, the human cut it, or its last message gives no
+ * stop reason (written while the model was still answering).
+ */
+export const unfinishedOf = (s) => tailOpenOf(s) || s.last?.stop === null;
+
+/**
  * The text a finished session tells as its report — the last turn's, or an earlier one's that the human has not looked at
  * and only turns nobody typed came after (a background task's notice, a schedule, a message from elsewhere, a directive a
  * hook handed over): saying nothing, those hide no report. Null: none.
  *
  * What a turn's report is, is the story's rule (src/core/story.js `final`), read from the newest event back so that a row
- * needs no story: the last thing said, unless a call came after it — a call that only keeps the task list is passed over
- * as there, though a text that had closed the turn (end_turn, an API error) before one is no longer its end. Before a
- * directive, which goes on with the same turn, it is only a text that had closed it. A compaction changes none of it:
- * the story files a report before one ahead of it, here it is still the turn's. A prompt the human typed, or words of
- * theirs mid-turn, ends the search: what came of those is what they ask about.
+ * needs no story: the last thing said, unless a call came after it, or it was said to go on (tool_use) and the last turn
+ * is unfinished. A call that only keeps the task list is passed over as there, though a text that had closed the turn
+ * (end_turn, an API error) before one is no longer its end. Before a directive, which goes on with the same turn, and
+ * before the human's cut it is only a text that had closed it. A compaction changes none of it: the story files a report
+ * before one ahead of it, here it is still the turn's. A prompt the human typed, or words of theirs mid-turn, ends the
+ * search: what came of those is what they ask about.
  * @param {number} seenTs up to when the human has looked at the session
  * @returns {object|null} the text's event (session.js `A`)
  */
 export function reportTold(s, seenTs) {
   let last = true;          // still in the last turn, after the last directive in it
-  let directed = false;     // a directive came next, not a turn
+  let sentOn = false;       // a directive came next, or the human's cut: only a text that had closed the turn was a report
   let after = null;         // what the turn did after the text now looked for: kept its task list, or worked (said more, a call)
   for (let i = s.events.length - 1; i >= 0; i -= 1) {
     const ev = s.events[i];
     const directive = ev.k === 'D' || (ev.k === 'P' && ev.woke === true && ev.queued === true);
-    if (directive || ev.k === 'W' || (ev.k === 'P' && ev.woke === true)) { last = false; directed = directive; after = null; }
+    if (directive || ev.k === 'W' || (ev.k === 'P' && ev.woke === true)) { last = false; sentOn = directive; after = null; }
+    else if (ev.k === 'I') sentOn = true;
     else if (ev.k === 'P' && !ev.local) return null;
     else if (ev.k === 'U') after = ev.cls === 'plan' ? after ?? 'listed' : 'worked';
     else if (ev.k === 'A' && after !== 'worked') {
       const closed = ev.stop === 'end_turn' || ev.apiError === true;
-      if (closed ? after === null : !directed && !(last && ev.stop === 'tool_use')) return last || ev.t > seenTs ? ev : null;
+      if (closed ? after === null : !sentOn && !(last && ev.stop === 'tool_use' && unfinishedOf(s))) return last || ev.t > seenTs ? ev : null;
       after = 'worked';
     }
   }
@@ -135,7 +143,7 @@ export function reportTold(s, seenTs) {
 function textMayCome(s, restedAt) {
   const newest = s.events.findLast((ev) => ev.l <= s.last.line || ev.k === 'D' || (ev.k === 'P' && ev.queued));
   const words = newest && newest.l > s.last.line ? newest : null;
-  if (!words && !tailOpenOf(s) && s.last.stop !== null) return false;
+  if (!words && !unfinishedOf(s)) return false;
   return restedAt <= Math.max(s.last.ts, words?.t ?? 0);
 }
 

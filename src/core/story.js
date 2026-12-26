@@ -4,6 +4,7 @@ import { AGENT_TOOLS, askKind } from './tools.js';
 import { headline } from './text.js';
 import { DIRECTIVE_MARK } from './normalize.js';
 import { cwdAt } from './session.js';
+import { unfinishedOf } from './status.js';
 
 /** Phases that hold the human's words, not the session's: a message typed mid-turn, a queued prompt a hook delivered. */
 export const HUMAN_SOURCES = new Set(['steer', 'directive']);
@@ -121,8 +122,9 @@ export function buildStory(session) {
   const close = (isLast) => {
     if (!turn) return;
     const text = turn._text;
-    // A trailing text is the turn's report — unless the turn is still open and the model said it would continue.
-    if (text && !(isLast && text.stop === 'tool_use')) {
+    // A trailing text is the turn's report — unless the model said it would continue and the last turn is unfinished: still
+    // open, or cut. Said beside a call that only keeps the task list, with the turn over, it is all the turn had to say.
+    if (text && !(isLast && text.stop === 'tool_use' && unfinishedOf(session))) {
       turn.final = { line: text.l, text: text.text };
       if (text.cut) turn.final.cut = true;
       if (text.limited) turn.final.limited = true;

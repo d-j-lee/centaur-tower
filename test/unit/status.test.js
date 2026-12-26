@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { T0, fake, load, endWithNoText } from '../helpers.js';
-import { inferStatus, approvalStatus } from '../../src/core/status.js';
+import { inferStatus, approvalStatus, unfinishedOf } from '../../src/core/status.js';
 import { attentionFor } from '../../src/core/attention.js';
 import { contextInfo } from '../../src/core/metrics.js';
 import { buildStory } from '../../src/core/story.js';
@@ -128,7 +128,8 @@ const STEPS = {
   prompt: (f) => f.prompt('b'), say: (f, i) => f.say(`봅니다 ${i}`), tool: (f) => f.tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }),
   end: (f, i) => f.end(`끝났습니다 ${i}`), quiet: endWithNoText, wake: (f) => f.wake('task', { taskId: 'w1', status: 'completed' }), local: (f) => f.localCommand('cost', 'x'),
   back: (f) => f.stopFeedback('d_1', '테스트도 돌려 줘'), tasks: (f) => f.tool('TodoWrite', { todos: [{ content: 'a', status: 'in_progress' }] }, { text: 'ok' }),
-  // A text whose record gives no stop reason: only what comes after it says whether the turn went on.
+  // A record that gives no stop reason: only what comes after it says whether the turn went on.
+  thought: (f) => { f.openMsg = null; f.block({ type: 'thinking', thinking: '…', signature: 'sig' }, null); return f.tick(500); },
   unsaid: (f, i) => { f.openMsg = null; f.block({ type: 'text', text: `정리했습니다 ${i}` }, null); return f.tick(500); },
   failed: (f, i) => { f.openMsg = null; f.block({ type: 'text', text: `API Error: 529 ${i}` }, 'stop_sequence').isApiErrorMessage = true; f.openMsg = null; return f.tick(500); },
 };
@@ -150,6 +151,8 @@ test('whether a finished turn left a report is said as the story says it, whatev
     const last = buildStory(s).turns.at(-1);
     assert.equal(rowTells(s, status), last.final?.text ?? null, order.join(' '));
     seen[status.noReport === true] += 1;
+    // A turn that is over by its records keeps the report it had once the next prompt opens.
+    if (!unfinishedOf(s)) assert.equal(buildStory(load(ordered(order).prompt('다음'))).turns.at(-2).final?.text, last.final?.text, `${order.join(' ')}, then the next prompt`);
   }
   assert.ok(seen.true > 500 && seen.false > 500, JSON.stringify(seen));
 });
@@ -161,7 +164,7 @@ test('whether a finished turn left a report is said as the story says it, whatev
  */
 function unreadReport(order, turns) {
   const parts = [{ typed: true, steps: [] }];
-  order.forEach((n, i) => { if (n === 'prompt' || n === 'wake') parts.push({ typed: n === 'prompt', steps: [] }); else if (n !== 'quiet' && n !== 'local') parts.at(-1).steps.push([n, i]); });
+  order.forEach((n, i) => { if (n === 'prompt' || n === 'wake') parts.push({ typed: n === 'prompt', steps: [] }); else if (!['quiet', 'thought', 'local'].includes(n)) parts.at(-1).steps.push([n, i]); });
   assert.equal(parts.length, turns.length, order.join(' '));
   for (let p = parts.length - 1; p >= 0; p -= 1) {
     if (turns[p].final) return turns[p].final.text;
@@ -187,6 +190,20 @@ test('a report nobody has looked at goes on being told through turns nobody type
     seen[turns.at(-1).final ? 'own' : told === null ? 'none' : 'earlier'] += 1;
   }
   assert.ok(seen.own > 500 && seen.earlier > 500 && seen.none > 500, JSON.stringify(seen));
+});
+
+test('words said beside a call that only keeps the task list, with nothing said after it, are the turn\'s report once the turn is over; not while its tail is open', () => {
+  const said = '고쳤고 테스트도 통과합니다. 배포는 하지 않았습니다.';
+  const listed = () => fake().prompt('고쳐 줘').say(said).tool('TodoWrite', { todos: [{ content: 'a', status: 'completed' }] }, { text: 'ok' });
+  for (const seenTs of [0, Infinity]) {
+    const over = load(endWithNoText(listed()));
+    const status = atRest(over, seenTs);
+    assert.deepEqual([status.reason, status.noReport, status.report], ['turn_done', undefined, undefined], `looked at up to ${seenTs}`);
+    if (!seenTs) assert.equal(attentionFor(over, status, { now: at(over, 1000), seenTs })[0].text, said);
+    // The model has the call's result and has not answered: words to go on, whoever says the session is idle.
+    const open = load(listed());
+    assert.equal(atRest(open, seenTs).noReport, true, `looked at up to ${seenTs}: the turn is not over by its records`);
+  }
 });
 
 const REPORT = '옮겼습니다. 옛 표를 지울까요?';
@@ -229,6 +246,19 @@ test('an unread report is told on through any number of wakes that said nothing,
     'a message typed into the wake\'s turn': (f) => { const w = read(task(f)); const a = w.base('attachment'); a.attachment = { type: 'queued_command', prompt: '하나 더', origin: { kind: 'human' } }; w.records.push(a); return endWithNoText(w.tick(100)); },
   };
   for (const [what, go] of Object.entries(typed)) assert.deepEqual(review(go(reported())), ['none', ''], what);
+});
+
+test('words the human cut a turn at are no report for a wake after it to leave unread; the report before them is', () => {
+  const cut = (f) => f.raw({ type: 'user', timestamp: new Date(f.clock).toISOString(), message: { role: 'user', content: '[Request interrupted by user]' } });
+  const wake = (f) => f.wake('task', { taskId: 'w1', status: 'completed' });
+  const cases = {
+    'said to go on': (f) => f.say('원장부터 읽습니다.'),
+    'cut as they were written': (f) => { f.openMsg = null; f.block({ type: 'text', text: '원장부터' }, null); return f.tick(500); },
+  };
+  for (const [what, words] of Object.entries(cases)) {
+    assert.deepEqual(review(endWithNoText(wake(cut(words(fake().prompt('원장 정리해')))))), ['none', ''], what);
+    assert.deepEqual(review(endWithNoText(wake(cut(words(wake(reported())))))), ['report', REPORT], `${what}, in a wake's turn after a report`);
+  }
 });
 
 test('a report read past a wake is the newest one: what a later turn nobody typed did report takes its place', () => {
