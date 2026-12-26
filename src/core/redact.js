@@ -693,6 +693,18 @@ function givenValue(text, name, from) {
   const value = withoutTrailingPunctuation(SETX_VALUE.exec(text)[0]);
   return value.length < MIN_SECRET || standsIn(value) || NOT_A_VALUE.test(value) || FLAG_NOUN.test(value) ? null : [from, from + value.length];
 }
+const TRAILING = /[.,;)\]}]*/y;
+/**
+ * The password `given` when `after` matches where it ends. An unquoted one was cut before the punctuation that a sentence has
+ * after a word, and it may end in just that: when only the end of the whole word is followed so, the password is the whole word.
+ */
+function followedBy(after, text, given) {
+  if (testAt(after, text, given[1])) return given;
+  TRAILING.lastIndex = given[1];
+  TRAILING.test(text);
+  const end = TRAILING.lastIndex;
+  return testAt(after, text, end) ? [given[0], end] : null;
+}
 const SWITCHED_ON = '(?::\\\\*\\$true)?';                // -Force:$true is -Force
 const AS_PLAIN_TEXT = new RegExp(`\\\\*["']?(?:${NEXT}-Force${SWITCHED_ON})?${NEXT}-AsPlainText`, 'iy');
 /** The options that end a net user command: no word of a sentence comes after them. */
@@ -712,7 +724,7 @@ const WINDOWS = [
   // ConvertTo-SecureString "value" -AsPlainText: without that switch the string is an encrypted one
   ['ConvertTo-SecureString', new RegExp(`ConvertTo-SecureString((?:${NEXT}-(?:AsPlainText|Force)${SWITCHED_ON}){0,2})${NEXT}(?:-String(?::|${NEXT}))?`, 'iy'), (text, from, m) => {
     const given = /[$(@[]/.test(text[from] ?? '') ? null : givenPassword(text, from);
-    return given && (given[1] === REST || /plain/i.test(m[1]) || testAt(AS_PLAIN_TEXT, text, given[1])) ? given : null;
+    return given && (given[1] === REST || /plain/i.test(m[1]) ? given : followedBy(AS_PLAIN_TEXT, text, given));
   }],
   // sqlcmd and osql -P: their -p is another option. An option takes one word, -v also NAME=value after NAME=value.
   ...[`-P${NO_CLOSING_QUOTE}(?:${NEXT})?|/P${NEXT}`, `//P${NEXT}`].map((flag) => ['sqlcmd|osql', new RegExp(`(?<![\\w-])(?:[Ss][Qq][Ll][Cc][Mm][Dd]|[Oo][Ss][Qq][Ll])(?:\\.[Ee][Xx][Ee])?\\\\*["']?(?:${NEXT}(?:[/-]${ARG}(?:${NEXT}(?![/-]|\\w+=)${ARG})?|\\w+=${ARG})){0,24}?${NEXT}(?:${flag})`, 'y'), (text, from) => givenPassword(text, from)]),
@@ -729,7 +741,7 @@ const WINDOWS = [
     const given = givenPassword(text, from, false);
     if (!given || given[0] !== from) return given;          // nothing there, or in quotes
     const word = text.slice(...given);
-    return (word.length < MIN_SECRET || proseWord(word) || nameInSentence(word, m[1], text, given[1])) && !testAt(SWITCHES, text, given[1]) ? null : given;
+    return followedBy(SWITCHES, text, given) ?? (word.length < MIN_SECRET || proseWord(word) || nameInSentence(word, m[1], text, given[1]) ? null : given);
   }],
   // PsExec [\\host | @file] [its options] -p value program …
   ['psexec', new RegExp(`(?<![\\w-])psexec(?:64)?${EXE}(?:${NEXT}(?:(?=\\\\*["']?(?:\\\\\\\\|@))${ARG}|[/-](?:[uwrnag]${NEXT}(?![/-])${ARG}|i(?!\\S)(?:${NEXT}\\d+(?!\\S))?|(?![uwrnagip](?!\\S))${ARG}))){0,16}${NEXT}[/-]p${NEXT}`, 'iy'), (text, from) => givenPassword(text, from, false)],

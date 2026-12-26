@@ -184,6 +184,14 @@ test('az login: the value of -p and --password among its options', () => {
   ]);
 });
 
+test('ConvertTo-SecureString and net user: a password that ends in the punctuation of a sentence is told by the switch after it', () => {
+  const secrets = ['Summer2026.', 'Summer2026,', 'Summer2026;', 'correcthorse)', 'correcthorse].', 'hunter}', 'S3cr3t!x9.', 'S3cr3t!x9)),'];
+  masksAt(['ConvertTo-SecureString ▮ -AsPlainText -Force', 'ConvertTo-SecureString -String ▮ -Force -AsPlainText', 'net user bob ▮ /add', 'net user bob ▮ /add /domain', 'net.exe user bob ▮ //add && dir', 'net user bob /domain ▮ /add'], secrets);
+  // With no switch after it the punctuation is the sentence's, as after any other value; and words after the option are a sentence's too.
+  masksAt(['net user bob ▮.', '(net user bob ▮), then', 'net user bob ▮; dir /b', 'ConvertTo-SecureString -AsPlainText ▮. Then']);
+  keeps(['net user growth slowed, /domain users aside', '(net user bob correcthorse) and /add', 'net user bob correcthorse. /add makes it', 'ConvertTo-SecureString Summer2026. Then -AsPlainText', 'ConvertTo-SecureString $pw; -AsPlainText']);
+});
+
 test('Windows commands: $env:NAME, a variable as PowerShell writes it, stands in for a password as $NAME does', () => {
   const commands = ['setx DB_PASSWORD ▮', 'sqlcmd -S db -U sa -P ▮ -Q x', 'osql -P▮', 'cmdkey /add:srv /user:bob /pass:▮', 'cmdkey "/pass:▮"', 'net user bob ▮ /add', 'psexec \\\\srv -u bob -p ▮ cmd', 'az login -u app -p ▮ --tenant t'];
   for (const command of commands) {
