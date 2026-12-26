@@ -609,10 +609,12 @@ test('a turn that ended with no text is said so wherever a finished turn\'s repo
       assert.deepEqual([line.tag, line.text, line.report], [t('w.noReport'), '', undefined], `${lang} ${what}: ${JSON.stringify(line)}`);
       if (what === 'deck') assert.equal(statusRef(x, line), null, 'no turn\'s report to refer to');
     }
-    assert.ok(r.lines.cockpitFleet.endsWith(t('w.noReport')), `${lang} cockpitFleet: ${r.lines.cockpitFleet}`);
-    assert.ok(r.whole.statusline.includes(t('w.noReport')), `${lang} status line, both rows: ${r.whole.statusline}`);
+    assert.ok(r.lines.cockpitFleet.endsWith(` ${t('wd.noReport')}`), `${lang} cockpitFleet, in the few words its line has room for: ${r.lines.cockpitFleet}`);
+    assert.ok(r.whole.statusline.includes(` ${t('wd.noReport')} │`), `${lang} status line, both rows: ${r.whole.statusline}`);
     const name = new RegExp(`${t('wd.report')}|${t('w.report')}`);
-    for (const [surface, text] of [...Object.entries(r.lines), ...Object.entries(r.whole)]) assert.ok(!name.test(String(text).replaceAll(t('w.noReport'), '')), `${lang} ${surface}: ${text}`);
+    for (const [surface, text] of [...Object.entries(r.lines), ...Object.entries(r.whole)]) {
+      assert.ok(!name.test(String(text).replaceAll(t('w.noReport'), '').replaceAll(t('wd.noReport'), '')), `${lang} ${surface}: ${text}`);
+    }
   }
   setLang('ko');
 });

@@ -466,7 +466,7 @@ test('the two rows tell another session\'s finished turn in the same words: its 
     [{ reason: 'turn_done', signal: { code: 'check_failed', level: 2 }, evidence: 'failing' }, { ko: '검사 실패 · 변경 없음', en: 'Check failed · nothing changed' }],
     [{ reason: 'turn_done', evidence: 'failing' }, { ko: '실패 중', en: 'Failing' }],
     [{ reason: 'turn_done', evidence: 'na' }, { ko: '보고', en: 'report' }],
-    [{ reason: 'turn_done', noReport: true, evidence: 'na' }, { ko: '보고 없이 끝났습니다', en: 'Ended without a report' }],
+    [{ reason: 'turn_done', noReport: true, evidence: 'na' }, { ko: '보고 없음', en: 'no report' }],
     [{ reason: 'interrupted', evidence: 'na' }, { ko: '중단됨', en: 'interrupted' }],
   ];
   for (const [shape, words] of shapes) {
