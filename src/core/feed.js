@@ -110,8 +110,17 @@ const evidenceKey = (view) => `${view.evidence?.state ?? 'na'}|${view.evidence?.
  * either: the model may still be writing the tool call that follows it.
  */
 const isClosed = (turn, latest, status) => !latest || turn.state === 'interrupted' || (turn.final !== null && status.state !== 'working' && status.state !== 'needs_you');
+/**
+ * The report a turn ended with. One the session was compacted after the story files as a phase before the compaction, and
+ * the turn then holds no closing text (story.js): while nothing but compactions came after it, it is the turn's end still.
+ */
+function reportOf(turn) {
+  if (turn.final || turn.phases.at(-1)?.src !== 'compact') return turn.final;
+  const said = turn.phases.findLast((phase) => phase.src !== 'compact');
+  return said?.src === 'report' ? said : null;
+}
 /** What an end was told for: an interrupt once, a report by its line (a turn sent back to work ends again with a new one). */
-const endKey = (turn) => (turn.state === 'interrupted' ? 'interrupted' : `${turn.final?.line ?? '-'}`);
+const endKey = (turn) => (turn.state === 'interrupted' ? 'interrupted' : `${reportOf(turn)?.line ?? '-'}`);
 const isWake = (turn) => !turn.human && typeof turn.wake === 'string';
 /** Did a check in the session's tree pass or fail: something a person may act on. */
 const proves = (run) => !run.elsewhere && (run.outcome === 'pass' || run.outcome === 'fail');
@@ -312,8 +321,9 @@ function tellTurn(mem, view, turn, latest, until, opts, beats) {
     });
   }
   if (closed && tm.closed === phases.length && tm.end !== endKey(turn)) {
+    const report = reportOf(turn);
     tm.end = endKey(turn);
-    tm.endLine = turn.final?.line ?? null;
+    tm.endLine = report?.line ?? null;
     // The end said Claude Code continues on its own at the reset (D87): a promise the feed takes back if the limit
     // lifts with nobody continuing (promisedLift).
     tm.auto = latest && view.status.reason === 'rate_limited' && view.status.auto === true;
@@ -321,7 +331,7 @@ function tellTurn(mem, view, turn, latest, until, opts, beats) {
     if (latest) mem.toldEvidence = evidenceKey(view);
     const last = ev?.last ? { cmd: named(ev.last).text, category: ev.last.category, outcome: ev.last.outcome } : null;
     beats.push({
-      kind: 'end', sid, turn: turn.n, ts: turn.end, state: turn.state, report: turn.final ? headline(turn.final.text, 240) : null,
+      kind: 'end', sid, turn: turn.n, ts: turn.end, state: turn.state, report: report ? headline(report.text, 240) : null,
       failed: latest && view.status.reason === 'turn_failed', yourTurn: latest && view.status.state === 'your_turn',
       // A usage limit stopped it: when the limit lifts (null when the record does not say), as the status has it, and
       // whether Claude Code is expected to continue then (D87). One that lifted with nobody continuing: the human's to
@@ -330,7 +340,7 @@ function tellTurn(mem, view, turn, latest, until, opts, beats) {
       ...(latest && view.status.reason === 'limit_lifted' ? { lifted: true } : {}),
       stats: { ...turn.stats }, ms: turn.ms ?? null,
       evidence: ev ? { state: ev.state, editsAfter: ev.editsAfter, last } : null,
-      at: (turn.final?.line ?? lastLineOf(turn)) + 0.6,
+      at: (report?.line ?? lastLineOf(turn)) + 0.6,
     });
   }
 }

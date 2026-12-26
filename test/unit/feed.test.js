@@ -226,6 +226,47 @@ test('a turn that ended without a closing text is told as ended once', () => {
   assert.ok(!observe(mem, view(f)).some((b) => b.kind === 'end'));
 });
 
+test('a report the session was compacted after is its turn\'s end once: the next turn does not end it again, nor say it left none', () => {
+  const ends = (beats) => beats.filter((b) => b.kind === 'end').map((b) => [b.turn, b.state, b.report]);
+  for (const depth of ['phase', 'turn']) {
+    const look = (mem, f) => observe(mem, view(f), { depth });
+    const f = read(fake().prompt('go'), 'a.js').end('고쳤습니다.');
+    const mem = newMemory();
+    assert.deepEqual(ends(look(mem, f)), [[1, 'done', '고쳤습니다.']]);
+    f.compact();
+    assert.deepEqual(ends(look(mem, f)), [], 'the compaction is no end');
+    f.compact().prompt('다음').end('했습니다.');
+    const next = look(mem, f);
+    assert.deepEqual(ends(next), [[2, 'done', '했습니다.']], `${depth}: only the new turn's`);
+    // First seen after the compaction: the turn is told as ended once it is over, with the report it had.
+    const late = newMemory();
+    const g = read(fake().prompt('go'), 'a.js').end('고쳤습니다.').compact();
+    look(late, g);
+    g.prompt('다음');
+    const told = look(late, g).filter((b) => b.kind === 'end' || b.kind === 'turn');
+    assert.deepEqual(told.map((b) => [b.kind, b.turn, b.report]), [['end', 1, '고쳤습니다.'], ['turn', 2, undefined]], depth);
+    // Work after the report is the turn's too, a call that only keeps the task list among it, and so is a compaction of a
+    // turn at work: with no text after it, the turn ends without a report.
+    const quiet = {
+      'a call after the compaction': read(fake().prompt('go').end('고쳤습니다.').compact(), 'b.js'),
+      'the task list after the report': fake().prompt('go').end('고쳤습니다.').tool('TodoWrite', { todos: [{ content: 'a', status: 'pending' }] }, { text: 'ok' }),
+      'no report before the compaction': read(fake().prompt('go'), 'b.js').compact(),
+    };
+    for (const [what, h] of Object.entries(quiet)) {
+      const on = newMemory();
+      look(on, h);
+      h.prompt('다음');
+      assert.deepEqual(ends(look(on, h)), [[1, 'done', null]], `${depth}: ${what}`);
+    }
+    // Cut after the compaction: that is told, as any cut is.
+    const cut = newMemory();
+    const c = fake().prompt('go').end('고쳤습니다.');
+    look(cut, c);
+    c.compact().raw({ type: 'user', message: { role: 'user', content: '[Request interrupted by user]' } });
+    assert.deepEqual(ends(look(cut, c)).map((x) => x[1]), ['interrupted'], depth);
+  }
+});
+
 // ── what 0.5.0 adds to the feed: the states of D86–D87, the stop of D85, a headless session's denials (H8) ───────────
 const MIN = 60 * SEC;
 const HOUR = 60 * MIN;
