@@ -100,7 +100,7 @@ test('cmdkey: the value of /pass:', () => {
 
 test('net user NAME value: the password of an account that is made or changed, and nothing where none is given', () => {
   masksAt([
-    'net user bob ▮ /add', 'net user bob ▮', 'net.exe user "Bob Lee" "▮" /add /fullname:"Bob Lee"', 'NET USER bob ▮ /ADD /DOMAIN', 'net user /add bob ▮', 'net user /domain bob ▮ /times:M-F,8am-5pm', 'net user /add /domain /active:yes bob ▮', 'net ^\r\n user bob ▮ /add', 'net user bob ▮ /add && net localgroup administrators bob /add',
+    'net user bob ▮ /add', 'net user bob ▮', 'net.exe user "Bob Lee" "▮" /add /fullname:"Bob Lee"', 'NET USER bob ▮ /ADD /DOMAIN', 'net user /add bob ▮', 'net user /domain bob ▮ /times:M-F,8am-5pm', 'net user /add /domain /active:yes bob ▮', 'net ^\r\n user bob ▮ /add', 'net user /? net user bob ▮ /add', 'net user bob ▮ /add && net localgroup administrators bob /add',
     'net user bob ▮ > nul', '"C:\\Windows\\System32\\net.exe" user bob ▮ /add', 'Run `net user bob ▮ /add` as an administrator.', 'net user bob ▮ 로 바꾼다', '{"command":"net user bob \\"▮\\" /add"}', 'cmd /c "net user bob ▮ /add"',
   ]);
   masksAt(['net user bob ▮ /add', 'net user bob "▮" /add', 'net user bob ▮ /add /active:yes'], ['hunter', '1234', 'Ab1!', 'a']);

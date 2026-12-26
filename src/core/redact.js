@@ -691,49 +691,55 @@ const AS_PLAIN_TEXT = new RegExp(`\\\\*["']?(?:${NEXT}-Force)?${NEXT}-AsPlainTex
 const SWITCHES = new RegExp(`(?:${NEXT}/${ARG})+(?![^\\s"'\`;|&])(?!${NEXT}[A-Za-z])`, 'y');
 
 /**
- * A pattern up to where the value starts, and what of the text is the value there.
- * @type {Array<[RegExp, (text:string, from:number, m:RegExpMatchArray)=>([number, number]|null)]>}
+ * The name of a command, a pattern from there up to where the value starts, and what of the text is the value there.
+ * @type {Array<[string, RegExp, (text:string, from:number, m:RegExpMatchArray)=>([number, number]|null)]>}
  */
 const WINDOWS = [
   // setx [/s host /u user /p password] [/m] NAME value
-  [new RegExp(`(?<![\\w-])setx${EXE}(?:${NEXT}/(?:m|[sup]${NEXT}${ARG})){0,4}${NEXT}\\\\*["']?([^\\s"'\\\\]+)\\\\*["']?${NEXT}`, 'gi'), (text, from, m) => givenValue(text, m[1], from)],
+  ['setx', new RegExp(`(?<![\\w-])setx${EXE}(?:${NEXT}/(?:m|[sup]${NEXT}${ARG})){0,4}${NEXT}\\\\*["']?([^\\s"'\\\\]+)\\\\*["']?${NEXT}`, 'iy'), (text, from, m) => givenValue(text, m[1], from)],
   // [Environment]::SetEnvironmentVariable("NAME", "value"): what stands there without quotes is code
-  [/SetEnvironmentVariable\(\s*\\*["']([^\s"'\\]+)\\*["']\s*,\s*(?=\\*["'])/gi, (text, from, m) => givenValue(text, m[1], from)],
+  ['SetEnvironmentVariable', /SetEnvironmentVariable\(\s*\\*["']([^\s"'\\]+)\\*["']\s*,\s*(?=\\*["'])/iy, (text, from, m) => givenValue(text, m[1], from)],
   // ConvertTo-SecureString "value" -AsPlainText: without that switch the string is an encrypted one
-  [new RegExp(`ConvertTo-SecureString((?:${NEXT}-(?:AsPlainText|Force)){0,2})${NEXT}(?:-String(?::|${NEXT}))?`, 'gi'), (text, from, m) => {
+  ['ConvertTo-SecureString', new RegExp(`ConvertTo-SecureString((?:${NEXT}-(?:AsPlainText|Force)){0,2})${NEXT}(?:-String(?::|${NEXT}))?`, 'iy'), (text, from, m) => {
     const given = /[$(@[]/.test(text[from] ?? '') ? null : givenPassword(text, from);
     return given && (given[1] === REST || /plain/i.test(m[1]) || testAt(AS_PLAIN_TEXT, text, given[1])) ? given : null;
   }],
   // sqlcmd and osql -P: their -p is another option. An option takes one word, -v also NAME=value after NAME=value.
-  [new RegExp(`(?<![\\w-])(?:[Ss][Qq][Ll][Cc][Mm][Dd]|[Oo][Ss][Qq][Ll])(?:\\.[Ee][Xx][Ee])?\\\\*["']?(?:${NEXT}(?:[/-]${ARG}(?:${NEXT}(?![/-]|\\w+=)${ARG})?|\\w+=${ARG})){0,24}?${NEXT}(?:-P(?:${NEXT})?|/P${NEXT})`, 'g'), (text, from) => givenPassword(text, from)],
+  ['sqlcmd|osql', new RegExp(`(?<![\\w-])(?:[Ss][Qq][Ll][Cc][Mm][Dd]|[Oo][Ss][Qq][Ll])(?:\\.[Ee][Xx][Ee])?\\\\*["']?(?:${NEXT}(?:[/-]${ARG}(?:${NEXT}(?![/-]|\\w+=)${ARG})?|\\w+=${ARG})){0,24}?${NEXT}(?:-P(?:${NEXT})?|/P${NEXT})`, 'y'), (text, from) => givenPassword(text, from)],
   // cmdkey /pass:value, and the whole of it in quotes: "/pass:value"
-  [new RegExp(`(?<![\\w-])cmdkey${EXE}(?:${NEXT}${ARG}){0,8}?${NEXT}(["']?)/pass:`, 'gi'), (text, from, m) => {
+  ['cmdkey', new RegExp(`(?<![\\w-])cmdkey${EXE}(?:${NEXT}${ARG}){0,8}?${NEXT}(["']?)/pass:`, 'iy'), (text, from, m) => {
     if (!m[1]) return givenPassword(text, from);
     const to = stringEnd(text, from, m[1]);
     return to === from || (to !== REST && isPlaceholder(text.slice(from, to))) ? null : [from, to];
   }],
   // net user NAME value [/options]. The words are those of a sentence as well ("net user growth was strong"): one that
   // could stand in it is a password only when the command's options, and no more words, come after it.
-  [new RegExp(`(?<![\\w.-])net${EXE}${NEXT}user(?:${NEXT}/${ARG}){0,8}${NEXT}(?![/<>])(${ARG})${NEXT}(?![/<>])`, 'gi'), (text, from, m) => {
+  [String.raw`net(?:\.exe)?[\s"'^\u0060\\]+user`, new RegExp(`(?<![\\w.-])net${EXE}${NEXT}user(?:${NEXT}/${ARG}){0,8}${NEXT}(?![/<>])(${ARG})${NEXT}(?![/<>])`, 'iy'), (text, from, m) => {
     const given = givenPassword(text, from, false);
     if (!given || given[0] !== from) return given;          // nothing there, or in quotes
     const word = text.slice(...given);
     return (word.length < MIN_SECRET || proseWord(word) || nameInSentence(word, m[1], text, given[1])) && !testAt(SWITCHES, text, given[1]) ? null : given;
   }],
   // PsExec [\\host | @file] [its options] -p value program …
-  [new RegExp(`(?<![\\w-])psexec(?:64)?${EXE}(?:${NEXT}(?:(?:\\\\\\\\|@)${ARG}|[/-](?:[uwrnag]${NEXT}(?![/-])${ARG}|i(?!\\S)(?:${NEXT}\\d+(?!\\S))?|(?![uwrnagip](?!\\S))${ARG}))){0,16}${NEXT}[/-]p${NEXT}`, 'gi'), (text, from) => givenPassword(text, from, false)],
-  [new RegExp(`(?<![\\w.-])az(?:\\.cmd)?${NEXT}login(?:${NEXT}-${ARG}(?:${NEXT}(?!-)${ARG})?){0,16}?${NEXT}(?:-p(?:${NEXT})?|--password(?:=|${NEXT}))`, 'g'), (text, from) => givenPassword(text, from)],
+  ['psexec', new RegExp(`(?<![\\w-])psexec(?:64)?${EXE}(?:${NEXT}(?:(?:\\\\\\\\|@)${ARG}|[/-](?:[uwrnag]${NEXT}(?![/-])${ARG}|i(?!\\S)(?:${NEXT}\\d+(?!\\S))?|(?![uwrnagip](?!\\S))${ARG}))){0,16}${NEXT}[/-]p${NEXT}`, 'iy'), (text, from) => givenPassword(text, from, false)],
+  [String.raw`az(?:\.cmd)?[\s^\u0060\\]+login`, new RegExp(`(?<![\\w.-])az(?:\\.cmd)?${NEXT}login(?:${NEXT}-${ARG}(?:${NEXT}(?!-)${ARG})?){0,16}?${NEXT}(?:-p(?:${NEXT})?|--password(?:=|${NEXT}))`, 'y'), (text, from) => givenPassword(text, from)],
 ];
-// Whether one of the commands is named at all is asked first: a text without one is not read by any of the patterns.
-const WINDOWS_HINT = /setx|SetEnvironmentVariable|ConvertTo-SecureString|sqlcmd|osql|cmdkey|psexec|net(?:\.exe)?[\s"'^`\\]+user|az(?:\.cmd)?[\s^`\\]+login/i;
+// The names are looked for together, in one walk over the text, and a pattern is read only where its command stands.
+const COMMAND = new RegExp(WINDOWS.map(([name]) => `(${name})`).join('|'), 'gi');
+const COMMAND_HINT = new RegExp(COMMAND.source, 'i');
 const LINE_END = /\n/g;
-const windowsPasswords = (text) => merged(WINDOWS.flatMap(([re, read]) => {
+/** The passwords given to the commands of Windows. @returns {Array<[number, number]>} see spansOf */
+function windowsPasswords(text) {
+  const found = spansOf(COMMAND, text, (named) => {
+    const [, pattern, read] = WINDOWS[named.findIndex((name, i) => i > 0 && name !== undefined) - 1];
+    pattern.lastIndex = named.index;
+    const m = pattern.exec(text);
+    return m && read(text, pattern.lastIndex, m);
+  }).sort((x, y) => x[0] - y[0]);
   const lineEnd = following(LINE_END, text);
-  return spansOf(re, text, (m) => {
-    const span = read(text, m.index + m[0].length, m);
-    return span?.[1] === REST ? [span[0], lineEnd(span[0])?.index ?? text.length] : span;
-  });
-}));
+  for (const span of found) if (span[1] === REST) span[1] = lineEnd(span[0])?.index ?? text.length;
+  return merged(found);
+}
 
 // ── reading the rules together ──────────────────────────────────────────────────────────────────
 // The rules are read one after another, each on the text the ones before it left: what a rule finds in a
@@ -792,8 +798,10 @@ function standIns(parts) {
 
 /**
  * A step of the masking. `read`: the edits it makes to the text as the steps before it left it. `every`: what
- * each of its rules finds in the text as written ([from, to), and true for an email).
- * @typedef {{read:(text:string)=>Array<[number, number, string]>, every:(text:string)=>Array<[number, number, boolean?]>}} Step
+ * each of its rules finds in the text as written ([from, to), and true for an email). `hint`: matches every text the
+ * step finds something in. It is asked once, of the text as written: a stand-in begins and ends with a character no hint
+ * matches (‹ ›), so masking makes no text a hint matches out of one it does not.
+ * @typedef {{read:(text:string)=>Array<[number, number, string]>, every:(text:string)=>Array<[number, number, boolean?]>, hint?:RegExp}} Step
  */
 /** @param {(text:string)=>Array<[number, number]>} rule @returns {Step} */
 const step = (rule) => ({ read: (text) => rule(text).map(([from, to]) => [from, to, MASK]), every: rule });
@@ -856,8 +864,8 @@ const EMAILS = {
  * @type {Step[]}
  */
 const LAST = [
-  step((text) => (HEAD_HINT.test(text) ? spansOf(HEADED_TOKEN, text) : [])),
-  step((text) => (WINDOWS_HINT.test(text) ? windowsPasswords(text) : [])),
+  { ...step((text) => spansOf(HEADED_TOKEN, text)), hint: HEAD_HINT },
+  { ...step(windowsPasswords), hint: COMMAND_HINT },
 ];
 const STEPS = [...FIRST, ...LAST];
 const STEPS_WITH_EMAILS = [...FIRST, EMAILS, ...LAST];
@@ -881,8 +889,9 @@ export function redact(text, opts = {}) {
   try { return maskedBy(text, opts.emails ? STEPS_WITH_EMAILS : STEPS); } catch { return MASK; }
 }
 
-/** `text` as the steps leave it. @param {string} text @param {Step[]} steps */
-function maskedBy(text, steps) {
+/** `text` as the steps leave it. @param {string} text @param {Step[]} all */
+function maskedBy(text, all) {
+  const steps = all.filter(({ hint }) => !hint || hint.test(text));
   let parts = null;
   let out = text;
   let first = -1;           // the first step that masked anything: it and those before it read the text as written
