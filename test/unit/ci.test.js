@@ -330,12 +330,13 @@ test('every job of the workflow but ci quality and the push-only ones has a repo
   for (const job of PUSH_ONLY) assert.ok(!JOBS[job].some((s) => /gh pr comment/.test(s.join('\n'))), `${job}: runs on a push to main, where there is no pull request to post on`);
 });
 
+const setsNode = (step) => /^actions\/setup-node@/.test(field(step, 'uses') ?? '');
 /**
  * The steps that run something before the job's setup-node step has, by name or by what they run; every one when the job
  * has no such step. They run on whatever Node the runner has.
  */
 const beforeNode = (steps) => {
-  const at = steps.findIndex((s) => /^actions\/setup-node@/.test(field(s, 'uses') ?? ''));
+  const at = steps.findIndex(setsNode);
   return steps.slice(0, at < 0 ? steps.length : at).filter((s) => field(s, 'run') !== null).map((s) => field(s, 'name') ?? field(s, 'run'));
 };
 // The install and ledger jobs have the order of all their steps in tests of their own, below.
@@ -344,11 +345,10 @@ test('the check, render and e2e jobs run nothing before their setup-node step: a
     const steps = JOBS[job];
     assert.deepEqual(beforeNode(steps), [], `${job}: move the setup-node step above these, which run on whatever Node the runner has`);
     // The rule on the steps in another order, and without that step: every step that runs something is found.
-    const setup = steps.find((s) => /setup-node/.test(s[0]));
-    const others = steps.filter((s) => s !== setup);
+    const others = steps.filter((s) => !setsNode(s));
     const running = others.filter((s) => s.some((l) => /^run: /.test(l)));
     assert.ok(running.length >= 2, `${job}: its suite and its report`);
-    for (const order of [[...others, setup], others]) assert.equal(beforeNode(order).length, running.length, job);
+    for (const order of [[...others, ...steps.filter(setsNode)], others]) assert.equal(beforeNode(order).length, running.length, job);
   }
 });
 
