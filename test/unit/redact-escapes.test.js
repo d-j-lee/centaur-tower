@@ -45,8 +45,10 @@ test('escapes: a token or a command right after an escaped line break, tab, or a
   for (const before of ['\\u000a', '\\u000A', '\\u0009', '\\\\u000a', '\\u0020', '\\x0a', '\\\\x0A']) maskedAfter(before);
   for (const before of ['\\u0026\\u0026', '\\\\u0026\\\\u0026']) maskedAfter(before);       // && as Go's JSON writes it
   // They are no blanks: what a flag has after it here is the end of a tag, not a value.
-  const html = '\\u003ccode\\u003e--token\\u003c/code\\u003e takes one';
-  assert.equal(redact(html), html);
+  for (const tag of ['code', 'strong', 'blockquote']) {
+    const html = `\\u003c${tag}\\u003e--token\\u003c/${tag}\\u003e takes one`;
+    assert.equal(redact(html), html);
+  }
 });
 
 test('escapes: a token or a command right after a colour code of a terminal is masked as at the start of a word', () => {
@@ -66,6 +68,12 @@ test('escapes: a script in the text of a JSON string, itself in the text of anot
     assert.ok(out.includes('cd app') && out.includes('echo') && out.includes('r.example') && out.includes('exit 0'), out);
     text = JSON.stringify({ script: text });
   }
+});
+
+test('escapes: an address found only behind an escape is shown as an address, not as a secret', () => {
+  const row = (name) => JSON.stringify({ to: `hi\n${name}, bye` });
+  assert.equal(redact(row('"kim lee"@corp.example'), { emails: true }), row('‹email›'));
+  assert.equal(redact(row('"kim lee"@corp.example')), row('"kim lee"@corp.example'));
 });
 
 test('escapes: a value that ends its line takes the command or the key of the next line with it, and what that one is given is masked all the same', () => {
