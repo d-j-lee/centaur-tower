@@ -117,7 +117,7 @@ test('net user NAME value: the password of an account that is made or changed, a
 test('net user in a sentence: a file, a host or a product with a digit in its name stays; the same word after an account is a password', () => {
   keeps([
     'net user 목록을 accounts_2026.csv로 저장했습니다.', 'net user 명령이 Windows11에서 실패했다', 'net user 대신 New-LocalUser2를 쓴다', 'use net user in setup_accounts.ps1 to add accounts', 'I will run net user on srv-web01 to check',
-    'net user 결과는 users_2026.txt', 'net user bob users01.txt를 연다', 'net user 확인: srv-db01에서는 bob이 없다', 'net user 대신 New-LocalUser2 명령을 쓴다', 'net user 추가는 scripts\\add-user2.ps1이 한다.', 'NET USER ON SERVER01 FAILS', 'net user on srv-web01, then on srv-web02',
+    'net user 결과는 users_2026.txt', 'net user bob users01.txt를 연다', 'net user 확인: srv-db01에서는 bob이 없다', 'net user 대신 New-LocalUser2 명령을 쓴다', 'net user 추가는 scripts\\add-user2.ps1이 한다.', 'NET USER ON SERVER01 FAILS', 'net user 실행은 srv-web01에서', 'net user on srv-web01, then on srv-web02',
   ]);
   const names = ['Summer2026', 'srv-web01', 'New-LocalUser2', 'v1.2.3_a'];
   masksAt([
@@ -184,11 +184,13 @@ test('Windows commands: a quote doubled in a string, or written after a backtick
       assert.equal(redact(inJson(`${command}${string}${end}`)), inJson(`${command}${quote}${MASK}${quote}${end}`), `${command}${string}, inside JSON`);
     }
     // In single quotes a backtick is a character like another; and where no quote follows, the one after it closes the string.
-    assert.equal(redact(`${command}'S3cr3t!x9\`'${end}`), `${command}'${MASK}'${end}`, command);
+    assert.equal(redact(`${command}'S3cr3t!x9\`'${end} 'x'`), `${command}'${MASK}'${end} 'x'`, command);
     assert.equal(redact(`${command}"S3cr3t!x9\`"`), `${command}"${MASK}"`, command);
   }
   assert.equal(redact('ConvertTo-SecureString "S3cr3t`"x9!" -AsPlainText'), `ConvertTo-SecureString "${MASK}" -AsPlainText`);
   assert.equal(redact('cmdkey /add:srv "/pass:S3cr3t""x9!" /user:bob'), `cmdkey /add:srv "/pass:${MASK}" /user:bob`);
+  assert.equal(redact('powershell -c "sqlcmd -S db -P "S3cr3t!x9""\nnext "line"'), `powershell -c "sqlcmd -S db -P "${MASK}""\nnext "line"`, 'not when no quote of the same line closes the string after it');
+  assert.equal(redact('setx DB_PASSWORD " S3cr3t!x9"'), `setx DB_PASSWORD "${MASK}"`);
   keeps(['setx DB_PASSWORD "a""b"', '[Environment]::SetEnvironmentVariable("DB_PASSWORD","%PW%")']);
 });
 
@@ -197,8 +199,10 @@ test('Windows commands: a quoted value goes whole however long it is; past the l
   for (const start of ['setx DB_PASSWORD "', '[Environment]::SetEnvironmentVariable("DB_PASSWORD", "', 'ConvertTo-SecureString -AsPlainText "', 'ConvertTo-SecureString "', 'sqlcmd -S db -P "', 'cmdkey /add:srv /pass:"', 'cmdkey /add:srv "/pass:', 'net user bob "', 'psexec -u bob -p "', 'az login -u app -p "']) {
     assert.equal(redact(`${start}${long(1000)}" -AsPlainText\nnext`), `${start}${MASK}" -AsPlainText\nnext`, start);
     for (const value of [long(5000), `it""s ${long(5000)}`]) assert.equal(redact(`${start}${value}" -AsPlainText\nnext "line"`), `${start}${MASK}\nnext "line"`, start);
-    assert.equal(redact(`${start}${long(5000)}`), `${start}${MASK}`, `${start}, cut off before its closing quote`);
+    for (const value of [long(5000), 'x'.repeat(5000)]) assert.equal(redact(`${start}${value}`), `${start}${MASK}`, `${start}, cut off before its closing quote`);
   }
+  // Each with the rest of its own line, in whatever order the commands and their values stand.
+  assert.equal(redact(`cmdkey /add:x net user bob '${'L1'.repeat(1000)}' ^\n /pass:"${long(2000)}" x\nnext`), `cmdkey /add:x net user bob '${MASK}\n /pass:"${MASK}\nnext`);
 });
 
 const STARTS = [

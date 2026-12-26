@@ -613,7 +613,7 @@ const EXE = `(?:\\.exe)?\\\\*["']?`;                  // the rest of a command's
 const OPEN_QUOTE = /\\*["']/y;
 // An apostrophe inside an unquoted word is one of its characters (O'Brien2026!). One that closes a string around the
 // command is not: after it stands a blank, another quote, what ends a command or nothing, closing punctuation aside.
-const APOSTROPHE = `'(?!'?[)\\]},.:]*(?:[\\s\`;|&<>]|\\\\*"|$)|[)\\]},.:]+')`;
+const APOSTROPHE = `'(?![)\\]},.:]*(?:[\\s\`;|&<>]|\\\\*"|$)|[)\\]},.:]+')`;
 const BARE_ARG = new RegExp(`(?:\\^.|[^\\s"'\`;|&<>]|${APOSTROPHE})*`, 'y');      // ^ writes the next character as it is in cmd
 const SETX_VALUE = new RegExp(`(?:[^\\s"'\`]|${APOSTROPHE})*`, 'y');
 /** What a sentence has after a flag in place of a password: a word with no Latin letter or digit ("-P 값을 준다"), a sign ("-P:"). */
@@ -678,10 +678,7 @@ function givenPassword(text, from, last = true) {
 function givenValue(text, name, from) {
   if (!CREDENTIAL_NAME.test(name) || COUNTER_KEY.test(name)) return null;
   const [start, to, inQuotes] = argument(text, from);
-  if (inQuotes) {
-    if (/[ \t]/.test(text[start] ?? '')) return null;      // as in quoted()
-    return to === REST || (to - start >= MIN_SECRET && !isPlaceholder(text.slice(start, to))) ? [start, to] : null;
-  }
+  if (inQuotes) return to === REST || (to - start >= MIN_SECRET && !isPlaceholder(text.slice(start, to))) ? [start, to] : null;
   SETX_VALUE.lastIndex = from;
   const value = withoutTrailingPunctuation(SETX_VALUE.exec(text)[0]);
   return value.length < MIN_SECRET || isPlaceholder(value) || NOT_A_VALUE.test(value) || FLAG_NOUN.test(value) ? null : [from, from + value.length];
