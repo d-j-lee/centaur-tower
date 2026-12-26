@@ -57,6 +57,7 @@ test('ConvertTo-SecureString: the plain text it is given, wherever -AsPlainText 
   masksAt([
     'ConvertTo-SecureString "▮" -AsPlainText -Force', "ConvertTo-SecureString '▮' -AsPlainText", 'ConvertTo-SecureString -String "▮" -AsPlainText -Force', 'convertto-securestring "▮" -Force -asplaintext',
     'ConvertTo-SecureString -AsPlainText "▮" -Force', "ConvertTo-SecureString -AsPlainText -Force -String '▮'", 'ConvertTo-SecureString ▮ -AsPlainText -Force', 'ConvertTo-SecureString -String:"▮" -AsPlainText',
+    'ConvertTo-SecureString -AsPlainText:$true "▮"', 'ConvertTo-SecureString -Force:$true -AsPlainText:$True -String "▮"', 'ConvertTo-SecureString "▮" -Force:$true -AsPlainText:$true', 'pwsh -c "ConvertTo-SecureString -AsPlainText:\\$true \'▮\'"',
     'ConvertTo-SecureString `\r\n  -String "▮" `\r\n  -AsPlainText -Force', '{"command":"$s = ConvertTo-SecureString \\"▮\\" -AsPlainText -Force"}', '$cred = [pscredential]::new("bob", (ConvertTo-SecureString "▮" -AsPlainText -Force))',
   ]);
   // The name before it takes the cmdlet's own name for its value; the password goes as well.
@@ -69,7 +70,7 @@ test('ConvertTo-SecureString: the plain text it is given, wherever -AsPlainText 
   assert.equal(redact('ConvertTo-SecureString "abc" -AsPlainText'), `ConvertTo-SecureString "${MASK}" -AsPlainText`, 'however short');
   keeps([
     'ConvertTo-SecureString $pw -AsPlainText -Force', 'ConvertTo-SecureString "$pw" -AsPlainText -Force', 'ConvertTo-SecureString -AsPlainText -Force -String $env:DB_PW', 'ConvertTo-SecureString (Get-Content pw.txt) -AsPlainText -Force',
-    'ConvertTo-SecureString "01000000d08c9ddf0115d1118c7a00c04fc297eb" -Key $key', 'Get-Content pw.txt | ConvertTo-SecureString', 'ConvertTo-SecureString "" -AsPlainText', 'ConvertTo-SecureString -AsPlainText is needed before PowerShell 7',
+    'ConvertTo-SecureString "01000000d08c9ddf0115d1118c7a00c04fc297eb" -Key $key', 'Get-Content pw.txt | ConvertTo-SecureString', 'ConvertTo-SecureString -AsPlainText:$false "01000000d08c9ddf0115d1118c7a00c04fc297eb"', 'ConvertTo-SecureString "" -AsPlainText', 'ConvertTo-SecureString -AsPlainText is needed before PowerShell 7',
     'the ConvertTo-SecureString cmdlet with -AsPlainText takes a string', 'ConvertTo-SecureString -AsPlainText 옵션은 평문을 받는다', 'Use `ConvertTo-SecureString -AsPlainText`.',
   ]);
 });
@@ -103,10 +104,13 @@ test('net user NAME value: the password of an account that is made or changed, a
   masksAt([
     'net user bob ▮ /add', 'net user bob ▮', 'net.exe user "Bob Lee" "▮" /add /fullname:"Bob Lee"', 'NET USER bob ▮ /ADD /DOMAIN', 'net user /add bob ▮', 'net user /domain bob ▮ /times:M-F,8am-5pm', 'net user /add /domain /active:yes bob ▮', 'net ^\r\n user bob ▮ /add', 'net user /? net user bob ▮ /add', 'net user bob ▮ /add && net localgroup administrators bob /add',
     'net user bob ▮ > nul', '"C:\\Windows\\System32\\net.exe" user bob ▮ /add', 'Run `net user bob ▮ /add` as an administrator.', 'net user bob ▮ 로 바꾼다', '{"command":"net user bob \\"▮\\" /add"}', 'cmd /c "net user bob ▮ /add"',
+    'net user bob /add ▮', 'net user bob /active:yes ▮', 'net user "Bob Lee" /add /fullname:"Bob Lee" /times:M-F,8am-5pm "▮"', 'net user bob /add ▮ /domain', 'net user /domain bob /add ▮', 'net user bob ^\r\n /add ^\r\n ▮', 'cmd /c "net user bob /add ▮"',
   ]);
-  masksAt(['net user bob ▮ /add', 'net user bob "▮" /add', 'net user bob ▮ /add /active:yes'], ['hunter', '1234', 'Ab1!', 'a']);
+  masksAt(['net user bob ▮ /add', 'net user bob "▮" /add', 'net user bob ▮ /add /active:yes', 'net user bob /add ▮ /domain'], ['hunter', '1234', 'Ab1!', 'a']);
   masksAt(['net user bob "▮"', 'net user bob ▮'], ['12345678', 'summer2026']);
   keeps([
+    'net user bob /delete and then go on', 'net user bob /delete 뒤에는 남지 않는다', 'net user bob /delete && net user', 'net user bob /delete; dir', 'net user bob /delete | more', 'net user bob /delete\nhostname srv-web01', 'cmd /c "net user bob /delete" && ssh srv-web01 dir', '{"command":"net user bob /delete","by":"kim lee1234 x"}', 'Run "net user bob /delete" then "ssh srv-web01"',
+    'net user bob /add *', 'net user bob /add * /domain', 'net user bob /add %PW%', 'net user bob /add <password>', 'net user bob /add > out2026.txt', 'net user bob /add makes the account, and /delete removes it',
     'net user', 'net user bob', 'net user bob /delete', 'net user bob /active:no', 'net user bob *', 'net user bob * /add', 'net user bob /random /add', 'net user /domain', 'net user /domain bob', 'net user /domain bob2026x', 'net user > users2026.txt', 'net user bob ""',
     'net user %USERNAME% %PW% /add', 'net user bob <password> /add', 'net user bob $pw /add', 'net user > users.txt', 'net user bob > bob.txt', 'net user bob 2>nul', 'net user bob | findstr Active', 'net user bob && echo there', 'net localgroup administrators bob /add', 'net use \\\\srv\\share',
     'The net user command lists the accounts.', 'Net user growth was strong this quarter.', 'net user additions slowed', 'Net user additions: 1,200,000', 'net user additions 1,200,000', 'net user adds 12.5%', 'net user adds year-over-year', 'run net user with the /add option', 'use net user to add a user',

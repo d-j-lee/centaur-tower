@@ -689,7 +689,8 @@ function givenValue(text, name, from) {
   const value = withoutTrailingPunctuation(SETX_VALUE.exec(text)[0]);
   return value.length < MIN_SECRET || isPlaceholder(value) || NOT_A_VALUE.test(value) || FLAG_NOUN.test(value) ? null : [from, from + value.length];
 }
-const AS_PLAIN_TEXT = new RegExp(`\\\\*["']?(?:${NEXT}-Force)?${NEXT}-AsPlainText`, 'iy');
+const SWITCHED_ON = '(?::\\\\*\\$true)?';                // -Force:$true is -Force
+const AS_PLAIN_TEXT = new RegExp(`\\\\*["']?(?:${NEXT}-Force${SWITCHED_ON})?${NEXT}-AsPlainText`, 'iy');
 /** The options that end a net user command: no word of a sentence comes after them. */
 const SWITCHES = new RegExp(`(?:${NEXT}/${ARG})+(?![^\\s"'\`;|&])(?!${NEXT}[A-Za-z])`, 'y');
 
@@ -703,7 +704,7 @@ const WINDOWS = [
   // [Environment]::SetEnvironmentVariable("NAME", "value"): what stands there without quotes is code
   ['SetEnvironmentVariable', /SetEnvironmentVariable\(\s*\\*["']([^\s"'\\]+)\\*["']\s*,\s*(?=\\*["'])/iy, (text, from, m) => givenValue(text, m[1], from)],
   // ConvertTo-SecureString "value" -AsPlainText: without that switch the string is an encrypted one
-  ['ConvertTo-SecureString', new RegExp(`ConvertTo-SecureString((?:${NEXT}-(?:AsPlainText|Force)){0,2})${NEXT}(?:-String(?::|${NEXT}))?`, 'iy'), (text, from, m) => {
+  ['ConvertTo-SecureString', new RegExp(`ConvertTo-SecureString((?:${NEXT}-(?:AsPlainText|Force)${SWITCHED_ON}){0,2})${NEXT}(?:-String(?::|${NEXT}))?`, 'iy'), (text, from, m) => {
     const given = /[$(@[]/.test(text[from] ?? '') ? null : givenPassword(text, from);
     return given && (given[1] === REST || /plain/i.test(m[1]) || testAt(AS_PLAIN_TEXT, text, given[1])) ? given : null;
   }],
@@ -715,9 +716,10 @@ const WINDOWS = [
     const to = stringEnd(text, from, m[1]);
     return to === from || (to !== REST && isPlaceholder(text.slice(from, to))) ? null : [from, to];
   }],
-  // net user NAME value [/options]. The words are those of a sentence as well ("net user growth was strong"): one that
+  // net user NAME value [/options], or the value after them: from the name on, an option ends at a quote that closes the
+  // string around the command. The words are those of a sentence as well ("net user growth was strong"): one that
   // could stand in it is a password only when the command's options, and no more words, come after it.
-  [String.raw`net(?:\.exe)?[\s"'^\u0060\\]+user`, new RegExp(`(?<![\\w.-])net${EXE}${NEXT}user(?:${NEXT}/${ARG}){0,8}${NEXT}(?![/<>])(${ARG})${NEXT}(?![/<>])`, 'iy'), (text, from, m) => {
+  [String.raw`net(?:\.exe)?[\s"'^\u0060\\]+user`, new RegExp(`(?<![\\w.-])net${EXE}${NEXT}user(?:${NEXT}/${ARG}){0,8}${NEXT}(?![/<>])(${ARG})(?:${NEXT}/(?:\\w+:\\\\*"[^"\\n]*"|[^\\s"'\`;|&]+)){0,8}${NEXT}(?![/<>])`, 'iy'), (text, from, m) => {
     const given = givenPassword(text, from, false);
     if (!given || given[0] !== from) return given;          // nothing there, or in quotes
     const word = text.slice(...given);
