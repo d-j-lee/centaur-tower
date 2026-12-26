@@ -133,9 +133,10 @@ test('PsExec: the value of -p among its own options, not one of the program it r
   masksAt([
     'PsExec -u bob -p ▮', 'psexec \\\\srv -u corp\\bob -p ▮ cmd', 'PsExec64.exe -accepteula -nobanner \\\\srv1,srv2 -u bob -p "▮" -h cmd /c dir', 'psexec @hosts.txt -i 2 -d -s -w C:\\t -n 30 -u bob -p ▮ notepad', 'psexec /accepteula /u bob /p ▮ cmd',
     '"C:\\Sysinternals\\PsExec.exe" \\\\srv -u bob -p ▮ ipconfig /all', '{"command":"psexec \\\\\\\\srv -u bob -p \\"▮\\" cmd"}', 'psexec \\\\srv -u bob -p ▮ cmd /c ssh -p 2222 host',
+    'psexec "\\\\srv" -u bob -p ▮ cmd', "psexec '\\\\srv' -u bob -p ▮ cmd", 'psexec "\\\\$server" -u bob -p ▮ cmd', 'psexec "@hosts.txt" -u bob -p ▮ cmd', '{"command":"psexec \\"\\\\\\\\srv\\" -u bob -p ▮ cmd"}', '& "C:\\Tools\\PsExec.exe" "\\\\$computer" -u $user -p "▮" -h cmd /c dir',
   ]);
   masksAt(['psexec \\\\srv -u bob -p ▮ cmd'], ['hunter', 'a']);
-  keeps(['psexec \\\\srv cmd', 'psexec -u bob -p -h cmd', 'psexec -s cmd /c ssh -p 2222 host', 'psexec \\\\srv -s cmd /c mkdir -p logs', 'psexec \\\\srv docker run -p 8080:80 web', 'psexec \\\\srv -u bob cmd', 'psexec \\\\srv -u bob -p %PW% cmd', 'psexec -u user [-p psswd]', 'the psexec -p option', 'psexec 뒤에 -p 값을 준다', 'psexec -u bob -p 뒤에 비밀번호를 쓴다']);
+  keeps(['psexec \\\\srv cmd', 'psexec "\\\\srv" cmd /c ssh -p 2222 host', 'psexec "\\\\srv" -u bob -p "%PW%" cmd', 'psexec "a.exe" -p 8080', 'psexec -u bob -p -h cmd', 'psexec -s cmd /c ssh -p 2222 host', 'psexec \\\\srv -s cmd /c mkdir -p logs', 'psexec \\\\srv docker run -p 8080:80 web', 'psexec \\\\srv -u bob cmd', 'psexec \\\\srv -u bob -p %PW% cmd', 'psexec -u user [-p psswd]', 'the psexec -p option', 'psexec 뒤에 -p 값을 준다', 'psexec -u bob -p 뒤에 비밀번호를 쓴다']);
 });
 
 test('az login: the value of -p and --password among its options', () => {

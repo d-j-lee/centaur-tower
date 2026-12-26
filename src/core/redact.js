@@ -724,7 +724,7 @@ const WINDOWS = [
     return (word.length < MIN_SECRET || proseWord(word) || nameInSentence(word, m[1], text, given[1])) && !testAt(SWITCHES, text, given[1]) ? null : given;
   }],
   // PsExec [\\host | @file] [its options] -p value program …
-  ['psexec', new RegExp(`(?<![\\w-])psexec(?:64)?${EXE}(?:${NEXT}(?:(?:\\\\\\\\|@)${ARG}|[/-](?:[uwrnag]${NEXT}(?![/-])${ARG}|i(?!\\S)(?:${NEXT}\\d+(?!\\S))?|(?![uwrnagip](?!\\S))${ARG}))){0,16}${NEXT}[/-]p${NEXT}`, 'iy'), (text, from) => givenPassword(text, from, false)],
+  ['psexec', new RegExp(`(?<![\\w-])psexec(?:64)?${EXE}(?:${NEXT}(?:(?=\\\\*["']?(?:\\\\\\\\|@))${ARG}|[/-](?:[uwrnag]${NEXT}(?![/-])${ARG}|i(?!\\S)(?:${NEXT}\\d+(?!\\S))?|(?![uwrnagip](?!\\S))${ARG}))){0,16}${NEXT}[/-]p${NEXT}`, 'iy'), (text, from) => givenPassword(text, from, false)],
   [String.raw`az(?:\.cmd)?[\s^\u0060\\]+login`, new RegExp(`(?<![\\w.-])az(?:\\.cmd)?${NEXT}login(?:${NEXT}-${ARG}(?:${NEXT}(?!-)${ARG})?){0,16}?${NEXT}(?:-p${NO_CLOSING_QUOTE}(?:${NEXT})?|--password(?:=${NO_CLOSING_QUOTE}|${NEXT}))`, 'y'), (text, from) => givenPassword(text, from)],
 ];
 // The names are looked for together, in one walk over the text, and a pattern is read only where its command stands.
