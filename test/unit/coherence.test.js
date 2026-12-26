@@ -624,13 +624,13 @@ test('a turn that ended with no text is said so wherever a finished turn\'s repo
 test('a report nobody has read is told on every row through the turns nobody typed after it that left none; once all of it is looked at, the last turn is said to have ended with none', async () => {
   const rack = await rackModule();
   const report = '옮겼습니다. 옛 표를 지울까요?';
-  // Two background tasks done after the report; the first turn said no more than what it was about to do. (Not one of
-  // FIXTURES: the feed keeps a latest turn nobody typed that said nothing to itself, so a later look lists one fewer.)
+  // A background task done after the report, whose turn said no more than what it was about to do. (Not one of FIXTURES:
+  // the feed keeps a latest turn nobody typed that said nothing to itself, so a later look lists one fewer.)
   const fixture = {
     name: 'report-then-wakes',
     make: (s, now) => {
-      endWithNoText(s.prompt('DB 옮겨 줘').end(report).tick(1000).wake('task', { taskId: 'w1', status: 'completed' }).say('결과를 봅니다.').tool('Read', { file_path: `${s.cwd}/a.js` }, { text: 'x' }));
-      return endWithNoText(s.wake('task', { taskId: 'w2', status: 'completed' })).live('idle', { pid: process.pid, startedAt: now - 5000, procStart: procStartOf(process.pid) });
+      s.prompt('DB 옮겨 줘').end(report).tick(1000).wake('task', { taskId: 'w1', status: 'completed' }).say('결과를 봅니다.').tool('Read', { file_path: `${s.cwd}/a.js` }, { text: 'x' });
+      return endWithNoText(s).live('idle', { pid: process.pid, startedAt: now - 5000, procStart: procStartOf(process.pid) });
     },
   };
   for (const lang of ['ko', 'en']) {
@@ -646,8 +646,10 @@ test('a report nobody has read is told on every row through the turns nobody typ
     assert.ok(r.lines.cockpitFleet.endsWith(` ${t('wd.report')}`), `${lang} cockpitFleet: ${r.lines.cockpitFleet}`);
     assert.ok(r.whole.statusline.includes(` ${t('wd.report')} │`), `${lang} status line, both rows: ${r.whole.statusline}`);
     for (const surface of ['liveLine', 'statusline', 'glance', 'watch', 'cockpit', 'cockpitFleet']) assert.ok(!r.lines[surface].includes('결과를 봅니다'), `${lang} ${surface}: words said to go on are no report — ${r.lines[surface]}`);
+    for (const surface of ['liveLine', 'watch', 'cockpit']) assert.ok(r.lines[surface].includes(`▸ ${report}`), `${lang} ${surface}: it says the report as the rows do — ${r.lines[surface]}`);
     // Looked at, the row is the last turn's: it left no report.
     assert.deepEqual([read.row.unread, read.row.attention, read.entry.intent], [false, [], null], lang);
+    for (const surface of ['liveLine', 'watch', 'cockpit']) assert.ok(!read.lines[surface].includes('▸'), `${lang} ${surface}, looked at: no words but the turn's own — ${read.lines[surface]}`);
     for (const [what, x] of [['strip', read.row], ['deck', read.detail], ['snapshot', read.snapshot]]) {
       const line = rack.stripNow(x, NOW);
       assert.deepEqual([line.tag, line.text, line.report], [t('w.noReport'), '', undefined], `${lang} ${what}, looked at: ${JSON.stringify(line)}`);

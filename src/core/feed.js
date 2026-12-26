@@ -826,14 +826,16 @@ export function liveCountsKey(row) {
  */
 export function liveOf(view) {
   const turn = view.story.turns.at(-1);
-  const phase = turn ? turn.phases.findLast((p) => (p.title && !NOT_INTENTION.has(p.src)) || (HUMAN.has(p.src) && p.note)) : null;
+  // At rest, what the rows say (fleet.js glanceOf): the report nobody has read, no words of a turn that left none.
+  const { report = null, noReport } = view.status;
+  const phase = report === null && noReport !== true && turn ? turn.phases.findLast((p) => (p.title && !NOT_INTENTION.has(p.src)) || (HUMAN.has(p.src) && p.note)) : null;
   const top = (view.attention ?? []).find((a) => a.level >= 2 && TOLD_SIGNALS.has(a.code));
   const agents = agentCounts(view.agents, { since: view.lastPromptTs });
   const jobs = jobCounts(view.jobs);
   return {
     sid: view.id, title: view.title ?? null, state: view.status.state, reason: view.status.reason, since: view.status.since ?? null,
     until: finite(view.status.until) ? view.status.until : null, ...(view.status.auto === true ? { auto: true } : {}),
-    turnStart: turn?.start ?? null, phase: phase ? (HUMAN.has(phase.src) ? phase.note : phase.title) : null, tool: view.activity?.tool ?? null, task: view.activity?.task ?? null,
+    turnStart: turn?.start ?? null, phase: phase ? (HUMAN.has(phase.src) ? phase.note : phase.title) : report, tool: view.activity?.tool ?? null, task: view.activity?.task ?? null,
     evidence: view.evidence?.state ?? null, editsAfter: view.evidence?.editsAfter ?? 0, context: view.context?.pct ?? null,
     agents: { running: agents.running, failed: agents.failed }, jobs: { running: jobs.running, unknown: jobs.unknown },
     signal: top ? liveSignalOf(top) : null,

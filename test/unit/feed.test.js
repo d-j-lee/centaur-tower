@@ -132,6 +132,16 @@ test('what the live line shows: where the session stands and what it is doing no
   assert.deepEqual([live.state, live.phase, live.tool.label], ['working', '빌드를 확인합니다.', 'npm run build']);
 });
 
+test('a finished session\'s live line says what its rows say: the report nobody has read, before any words a turn nobody typed said to go on; no words where the last turn left none', () => {
+  const f = fake().prompt('go').say('빌드를 확인합니다.').tool('Read', { file_path: `${P}a.js` }, { text: 'x' }).end('끝냈습니다. 배포할까요?').tick(SEC);
+  const own = liveOf(view(f));
+  assert.deepEqual([own.reason, own.phase], ['turn_done', '빌드를 확인합니다.'], 'its last turn\'s own report: the end line has it');
+  endWithNoText(f.wake('task', { taskId: 'w1', status: 'completed' }).say('결과를 봅니다.').tool('Read', { file_path: `${P}b.js` }, { text: 'x' }));
+  const at = (seenTs) => { const { reason, phase } = liveOf(view(f, { registry: { alive: true, status: 'idle', updatedAt: load(f).lastTs + 1 }, ctx: { seenTs } })); return [reason, phase]; };
+  assert.deepEqual(at(0), ['turn_done', '끝냈습니다. 배포할까요?']);
+  assert.deepEqual(at(Infinity), ['turn_done', null]);
+});
+
 test('a check that passed is named by its own command; one that hid its result by the line it was typed on, not the first line', () => {
   const f = fake().prompt('go').say('고칩니다.')
     .tool('Edit', { file_path: `${P}a.js`, old_string: 'a', new_string: 'b' })
