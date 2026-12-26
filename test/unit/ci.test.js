@@ -25,6 +25,8 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const YML = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
 const LAB = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'win-probe.yml'), 'utf8');
 
+/** The line that names a job, with a comment after the name or without one. */
+const JOB = /^ {2}([A-Za-z0-9_-]+):(?: +#.*)?\s*$/;
 /** The jobs of the workflow, each with its steps as written: the lines of each `- ` item under `steps:`. */
 function jobsOf(yml) {
   const jobs = {};
@@ -33,7 +35,7 @@ function jobsOf(yml) {
   for (const line of yml.split('\n')) {
     if (/^jobs:\s*$/.test(line)) { inJobs = true; continue; }
     if (/^\S/.test(line)) inJobs = false;
-    const job = inJobs && /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
+    const job = inJobs && JOB.exec(line);
     if (job) { steps = []; jobs[job[1]] = steps; continue; }
     if (!steps) continue;
     if (/^ {6}- /.test(line)) steps.push([line.slice(8)]);
@@ -49,7 +51,8 @@ function runOf(step) {
   for (const l of step.slice(at + 1)) { if (l.trim() && !/^ {2}/.test(l)) break; body.push(l.slice(2)); }
   return `${body.join('\n').replace(/\n+$/, '')}\n`;
 }
-const field = (step, key) => step.map((l) => new RegExp(`^(?:- )?${key}: (.*)$`).exec(l)?.[1]).find((v) => v !== undefined) ?? null;
+/** A step's own value for a key, without the blanks and the comment after it; null when it has none. */
+const field = (step, key) => step.map((l) => new RegExp(`^(?:- )?${key}: (.*?)(?: +#.*)?\\s*$`).exec(l)?.[1]).find((v) => v !== undefined) ?? null;
 /** Each job's own time limit, in minutes (its `timeout-minutes`); null when it has none. */
 function jobLimits(yml) {
   const out = {};
@@ -58,7 +61,7 @@ function jobLimits(yml) {
   for (const line of yml.split('\n')) {
     if (/^jobs:\s*$/.test(line)) { inJobs = true; continue; }
     if (/^\S/.test(line)) inJobs = false;
-    const named = inJobs && /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
+    const named = inJobs && JOB.exec(line);
     if (named) { job = named[1]; out[job] = null; continue; }
     const limit = job && /^ {4}timeout-minutes: (\d+)\b/.exec(line);
     if (limit) out[job] = Number(limit[1]);
@@ -87,7 +90,7 @@ function jobKeys(yml) {
   for (const line of yml.split('\n')) {
     if (/^jobs:\s*$/.test(line)) { inJobs = true; continue; }
     if (/^\S/.test(line)) inJobs = false;
-    const named = inJobs && /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
+    const named = inJobs && JOB.exec(line);
     if (named) { job = named[1]; out[job] = {}; continue; }
     const kv = job && inJobs && /^ {4}([a-z-]+):(?: (.*?))?\s*(?:#.*)?$/.exec(line);
     if (kv) out[job][kv[1]] = kv[2] ?? '';
@@ -100,11 +103,11 @@ function jobKeys(yml) {
  */
 function jobText(yml, name) {
   const lines = yml.split('\n');
-  const at = lines.findIndex((l) => l === `  ${name}:`);
+  const at = lines.findIndex((l) => JOB.exec(l)?.[1] === name);
   if (at < 0) return '';
   let start = at;
   while (start > 0 && /^ {2}#/.test(lines[start - 1])) start--;
-  const end = lines.findIndex((l, i) => i > at && (/^ {2}[A-Za-z0-9_-]+:\s*$/.test(l) || /^\S/.test(l)));
+  const end = lines.findIndex((l, i) => i > at && (JOB.test(l) || /^\S/.test(l)));
   let stop = end < 0 ? lines.length : end;
   while (stop > at + 1 && /^ {2}#/.test(lines[stop - 1])) stop--;
   return lines.slice(start, stop).join('\n');
@@ -266,7 +269,7 @@ test('CI runs on Windows runners only (D101): check and render on Node 22 and 26
   const matrices = {};
   let job = null;
   for (const line of YML.split('\n')) {
-    const named = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
+    const named = JOB.exec(line);
     if (named) { job = named[1]; matrices[job] = {}; continue; }
     const kv = job && /^ {8}(os|node): \[(.*)\]\s*$/.exec(line);
     if (kv) matrices[job][kv[1]] = kv[2].split(',').map((v) => v.trim());
@@ -291,10 +294,27 @@ test('CI runs on Windows runners only (D101): check and render on Node 22 and 26
   assert.doesNotMatch(YML, /ubuntu|macos/i, 'no other runner anywhere in the workflow');
 });
 
-test('every job of the workflow but ci quality and the push-only ones has a report step that posts its failure on the pull request', () => {
-  assert.deepEqual(Object.keys(JOBS), ['check', 'render', 'e2e', 'install', 'quality', 'ledger']);
+// A comment may follow a job's name. Read past, the job would count as more steps of the one above it, and nothing below
+// would ask whether ci quality waits for it.
+test('a comment after a job\'s name hides no job: its steps, its keys, its limit and its text are read as without it', () => {
+  for (const [yml, jobs] of [[YML, JOBS], [LAB, LAB_JOBS]]) {
+    for (const job of Object.keys(jobs)) {
+      const noted = yml.replace(new RegExp(`^  ${job}:.*$`, 'm'), () => `  ${job}:   # a note: on it`);
+      assert.notEqual(noted, yml, job);
+      assert.deepEqual([jobsOf(noted), jobKeys(noted), jobLimits(noted)], [jobs, jobKeys(yml), jobLimits(yml)], job);
+      const below = (text) => text.split('\n').filter((l) => !l.startsWith(`  ${job}:`));
+      for (const name of Object.keys(jobs)) assert.deepEqual(below(jobText(noted, name)), below(jobText(yml, name)), `${job} noted, ${name}'s text`);
+    }
+  }
+});
+
+test('every job of the workflow but ci quality and the push-only ones has a report step that posts its failure on the pull request, as its last step', () => {
+  const names = Object.keys(JOBS);
+  assert.deepEqual(names, ['check', 'render', 'e2e', 'install', 'quality', 'ledger'], `ci.yml's jobs are ${names.join(', ')}: name a new one here. One that runs on a pull request goes in ci quality's needs (left out, its failure blocks nothing) and gets a time limit and a last step that posts its failure; one that runs on a push to main alone goes in PUSH_ONLY`);
   assert.deepEqual(Object.keys(REPORTS), ['check', 'render', 'e2e', 'install']);
   for (const [job, script] of Object.entries(REPORTS)) assert.ok(script, `${job}: no step runs gh pr comment`);
+  const early = REPORTING.filter((job) => !runOf(JOBS[job].at(-1))?.includes('gh pr comment'));
+  assert.deepEqual(early, [], `${early.join(', ')}: move the step that posts the failure to the end of the job. Its if: is failure(), which is false until a step above it has failed, so a failure below it is never posted`);
   // ci quality fails only when a job it waits for did not succeed, and that job's report is already on the pull request.
   assert.deepEqual((JOBS[GATHER] ?? []).map(runOf).filter((r) => r?.includes('gh pr comment')), [], 'ci quality posts no report');
   for (const job of PUSH_ONLY) assert.ok(!JOBS[job].some((s) => /gh pr comment/.test(s.join('\n'))), `${job}: runs on a push to main, where there is no pull request to post on`);
@@ -331,7 +351,7 @@ test('ci quality waits for every job that runs on a pull request, runs whatever 
   assert.equal(keys.strategy, undefined, 'no matrix: one name');
   assert.ok(Number.isInteger(jobLimits(YML)[GATHER]), 'a time limit of its own');
   const needs = /^\[(.*)\]$/.exec(keys.needs ?? '')?.[1].split(',').map((s) => s.trim());
-  assert.deepEqual(needs, REPORTING, 'every job that runs on a pull request');
+  assert.deepEqual(needs, REPORTING, `every job that runs on a pull request, since one left out blocks nothing when it fails: write needs: [${REPORTING.join(', ')}], on one line`);
   const steps = JOBS[GATHER];
   assert.equal(steps.length, 1, 'one step');
   assert.deepEqual(steps.flat().filter((l) => /^\s*(?:- )?uses:/.test(l)), [], 'no action: nothing checked out or set up');
@@ -372,7 +392,7 @@ test('a line that switches a step or a job off, or could hide one that does, is 
   const missed = [];
   const added = (what, from, to) => {
     const yml = YML.replace(from, () => to);
-    assert.notEqual(yml, YML, what);
+    assert.notEqual(yml, YML, `${what}: this test edits a copy of ci.yml, and what the edit replaces is not there: ${from}. Write that line as it was, or change it here too`);
     if (waysOut(yml).join('\n') === now) missed.push(what);
   };
   const step = '      - name: e2e\n';
@@ -394,7 +414,7 @@ test('a line that switches a step or a job off, or could hide one that does, is 
   added('a job in flow style', '\njobs:\n', '\njobs:\n  x: { if: false }\n');
   added('the workflow\'s shell', '\njobs:\n', '\ndefaults:\n  run:\n    shell: bash {0}\njobs:\n');
   added('the workflow\'s shell in flow style', '\njobs:\n', '\ndefaults: { run: { shell: "bash {0}" } }\njobs:\n');
-  added('another value of one that is named', "    if: always()\n", "    if: success()\n");
+  added('another value of one that is named', /^ {4}if: always\(\) *(?: #.*)?$/m, '    if: success()');
   assert.deepEqual(missed, []);
   // An ordinary line may be refused too, by its letters or its quotes alone, so the finding says why.
   for (const line of ['# 정적 검사', "id: 'e2e'"]) {
@@ -456,7 +476,7 @@ test('no job leaves the workflow\'s token in its checkout, where npm ci and the 
   assert.deepEqual([tokenLeaks(YML), tokenLeaks(LAB)], [[], []]);
   // What the rule sees, by the ways it could be broken.
   const broken = (from, to) => { const yml = YML.replace(from, to); assert.notEqual(yml, YML, String(from)); return tokenLeaks(yml).length; };
-  const E2E = /\n  e2e:\n/;
+  const E2E = /\n  e2e:(?: +#.*)?\n/;
   assert.equal(broken('persist-credentials: false', 'fetch-depth: 1'), 1, 'a checkout without the key');
   assert.equal(broken(/- uses: (actions\/checkout@v\d+)\n\s+with:\n\s+persist-credentials: false/, '- name: checkout\n        uses: $1'), 1, 'a named one');
   assert.equal(broken(/- uses: (actions\/checkout@v\d+)\n\s+with:\n\s+persist-credentials: false/, "- uses: '$1'"), 1, 'a quoted one');
@@ -545,17 +565,30 @@ test('every step that writes a log a report quotes has a time limit of its own, 
   assert.deepEqual(wrong, []);
 });
 
+/**
+ * The steps whose `if:` reads a step (`steps.<id>.…`) that is not above them, each with what to do about it. A step's
+ * result is there only once it has run: read earlier it is empty, so a suite that runs when it is 'success' or 'failure'
+ * is skipped on every run, and its job succeeds with no test run.
+ */
+const readsAhead = (steps) => steps.flatMap((s, i) => [...new Set([...condOf(s).matchAll(/\bsteps\.([\w-]+)/g)].map((m) => m[1]))]
+  .filter((id) => !steps.slice(0, i).some((above) => field(above, 'id') === id))
+  .map((id) => `${field(s, 'name')}: its if: reads steps.${id}, and no step above it has id: ${id}. Until that step has run its outcome is empty, neither 'success' nor 'failure': move this step below it, or write the id it has now`));
 test('the unit tests run after the static checks whether those passed or failed, and not when the job failed before them', () => {
   const steps = JOBS.check;
+  assert.deepEqual(Object.values(JOBS).flatMap(readsAhead), []);
   const check = steps.find((s) => field(s, 'name') === 'check');
   const unit = steps.find((s) => field(s, 'name') === 'unit tests');
   assert.ok(check && unit, 'the check job has a check step and a unit tests step');
+  // A comment or a blank after a value is no part of it.
+  assert.deepEqual(['id: check   # read below', 'id: check ', 'id: a#b'].map((line) => field([line], 'id')), ['check', 'check', 'a#b']);
   const id = field(check, 'id');
   assert.ok(id, 'the check step has an id the unit tests step can name');
   const cond = field(unit, 'if') ?? '';
   // `!cancelled()` alone also runs them after a failed checkout or setup-node, on whatever Node the runner has.
-  assert.match(cond, new RegExp(`steps\\.${id}\\.outcome == 'success'`), cond);
-  assert.match(cond, new RegExp(`steps\\.${id}\\.outcome == 'failure'`), cond);
+  for (const outcome of ['success', 'failure']) assert.ok(cond.includes(`steps.${id}.outcome == '${outcome}'`), `the check step's id reads "${id}", so the unit tests step's if: needs steps.${id}.outcome == '${outcome}': ${cond}`);
+  // The rule on the steps in another order: with the static checks last, both suites read them too early.
+  const late = readsAhead([...steps.filter((s) => s !== check), check]);
+  assert.deepEqual(late.map((l) => l.split(':')[0]), ['unit tests', 'unit tests in far time zones']);
 });
 
 // A test that expects a bare "01:00" where the code rightly prints "12/14 01:00" fails only where local midnight falls
@@ -752,7 +785,7 @@ test('on Windows the e2e job samples the socket table around the e2e step, and n
 const UNLIMITED = { check: 1, render: 1, e2e: 4.5, install: 1.5, quality: 1, ledger: 1 };
 test('in every job, the steps\' own limits, used up one after another, and the steps without one, as long as they have taken, end before the job\'s own limit', () => {
   const limits = jobLimits(YML);
-  assert.deepEqual(Object.keys(UNLIMITED), Object.keys(JOBS), 'a time for the steps without a limit, in every job');
+  assert.deepEqual(Object.keys(UNLIMITED), Object.keys(JOBS), 'a time for the steps without a limit, in every job: UNLIMITED names them in ci.yml\'s order');
   const wrong = [];
   for (const [job, steps] of Object.entries(JOBS)) {
     const total = UNLIMITED[job] + steps.reduce((sum, s) => sum + (parseInt(field(s, 'timeout-minutes') ?? '0', 10) || 0), 0);
