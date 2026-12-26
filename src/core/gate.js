@@ -824,20 +824,22 @@ function sendsKeys(seg) {
 }
 
 /**
- * PowerShell: an expression that calls the console input API's WriteConsoleInput (W or A), which types into the console the
- * process is attached to: `[N.K]::WriteConsoleInputW(…)`, on whatever type the member was declared. It returns whether it
- * wrote, so it also stands behind an assignment, a cast, `-not` or `-and`. In `words` quoted text and what stands in brackets
- * are blank, so a mention in a string is not a call, nor is the C# declaration handed to Add-Type: declaring types nothing, and
- * the call that does names the member itself. A quoted member name (`[N.K]::"WriteConsoleInputW"(…)`) is read from the raw text
- * in front of any other quote or bracket. What a statement begins with says whether it is an expression at all: among a
- * command's words (`echo [N.K]::WriteConsoleInputW`) the name is text. That is words[0] — argv[0] is cut at a slash in the
- * call's own arguments —, or, behind an assignment, what it assigns: a command's name, else the variable. (`:`: what follows a
- * leading bracket is a statement of its own here, `(Add-Type …)::WriteConsoleInputW(…)`.)
+ * PowerShell: an expression that calls one of the Win32 functions that type, on whatever type it was declared:
+ * WriteConsoleInput (W or A), into the console the process is attached to (`[N.K]::WriteConsoleInputW(…)`), SendInput and
+ * keybd_event, into the window in front. The first two return a value, so they also stand behind an assignment, a cast, `-not`
+ * or `-and`. In `words` quoted text and what stands in brackets are blank, so a mention in a string is not a call, nor is the
+ * C# declaration handed to Add-Type: declaring types nothing, and the call that does names the member itself (a C# method that
+ * wraps it under another name is code of another language, which no rule reads: D15). A quoted member name
+ * (`[N.K]::"WriteConsoleInputW"(…)`) is read from the raw text in front of any other quote or bracket. What a statement begins
+ * with says whether it is an expression at all: among a command's words (`echo [N.K]::WriteConsoleInputW`) the name is text.
+ * That is words[0] — argv[0] is cut at a slash in the call's own arguments —, or, behind an assignment, what it assigns: a
+ * command's name, else the variable. (`:`: what follows a leading bracket is a statement of its own here,
+ * `(Add-Type …)::WriteConsoleInputW(…)`.)
  */
-const EXPRESSION = /^(?:[$[@"\d:!-]|return$)/i;
+const EXPRESSION = /^(?:[$[@"\d:!,+-]|(?:return|exit|throw)$)/i;
 const ASSIGNS = /^[-+*/%?]{0,2}=$/;
-const WRITES_INPUT = /::writeconsoleinput[aw]?(?![\w-])/i;
-const WRITES_INPUT_QUOTED = /^[^("']*::["']writeconsoleinput[aw]?["']/i;
+const WRITES_INPUT = /::(?:writeconsoleinput[aw]?|sendinput|keybd_event)(?![\w-])/i;
+const WRITES_INPUT_QUOTED = /^[^("']*::["'](?:writeconsoleinput[aw]?|sendinput|keybd_event)["']/i;
 function writesInput(seg) {
   const { words, argv } = seg;
   if (readAs(seg) !== 'powershell' || !EXPRESSION.test((ASSIGNS.test(words[1] ?? '') ? argv[0] : words[0]) ?? '')) return false;
@@ -913,7 +915,7 @@ const SHELL_RULES = [
   { id: 'terminal-input', tools: TERMINAL_TOOLS, why: TERMINAL_WHY, test: typesKeys },
 ];
 const GATED_TOOLS = new Set(SHELL_RULES.flatMap((r) => [...r.tools]));
-/** The name the rules know a command by: every `mkfs.<type>` is mkfs; a PowerShell first word that calls SendKeys, or an expression that calls WriteConsoleInput, is sendkeys. */
+/** The name the rules know a command by: every `mkfs.<type>` is mkfs; a PowerShell first word that calls SendKeys, or an expression that calls a Win32 function that types (writesInput()), is sendkeys. */
 const ruleName = (seg) => { const name = seg.argv[0] ?? ''; return name.startsWith('mkfs.') ? 'mkfs' : sendsKeys(seg) ? 'sendkeys' : name; };
 
 // ── commands that run somewhere else ────────────────────────────────────────────────────────────

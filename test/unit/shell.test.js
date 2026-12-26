@@ -1809,7 +1809,7 @@ test('gate: typing into a terminal asks, in every spelling the rule names and ca
 test('gate: the Windows console input API called from PowerShell types into a terminal: WriteConsoleInput, W and A, wherever an expression calls it', () => {
   const call = '[N.K]::WriteConsoleInputW($h, $b, 1, [ref]$w)';
   for (const cmd of [call, '[N.K]::WriteConsoleInputA($h, $b, 1, [ref]$w)', '[K32]::WriteConsoleInput($h, $b, 1, [ref]$w)', '[n.k]::writeconsoleinputw($h,$b,1,[ref]$w)',
-    `[void]${call}`, `[void] ${call}`, `$null = ${call}`, `$ok=${call}`, `[bool]$ok = ${call}`, `$n += ${call}`, `$ok = $ok -and ${call}`, `return ${call}`, `Return ${call}`, `'sent: ' + ${call}`, `1 -band ${call}`, `@(1) + ${call}`,
+    `[void]${call}`, `[void] ${call}`, `$null = ${call}`, `$ok=${call}`, `[bool]$ok = ${call}`, `$n += ${call}`, `$ok = $ok -and ${call}`, `return ${call}`, `Return ${call}`, `exit [int]${call}`, `throw ${call}`, `,${call}`, `+${call}`, `'sent: ' + ${call}`, `1 -band ${call}`, `@(1) + ${call}`,
     `${call} | Out-Null`, `1..3 | ForEach-Object { ${call} }`, `[N.K]::AttachConsole(4242); ${call}`, `& { ${call} }`, `function Send-Key { ${call} }; Send-Key`,
     // it returns whether it wrote, so it stands in conditions
     `if (${call}) { 'ok' }`, `if (-not ${call}) { throw 'no' }`, `if (!${call}) { throw 'no' }`, `Write-Host (${call})`, `"wrote: $(${call})"`,
@@ -1843,6 +1843,32 @@ test('gate: the Windows console input API called from PowerShell types into a te
     assert.equal(gateAs('PowerShell', command), name === 'never' ? null : 'terminal-input', name);
     const took = growth(command, shapes(50_000)[name], (c) => gateCheck('PowerShell', { command: c }, {}));
     assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
+test('gate: SendInput and keybd_event called from PowerShell press keys in the window in front, and are read as WriteConsoleInput is', () => {
+  for (const [member, call] of [['SendInput', '[W.U]::SendInput(1, $inputs, 40)'], ['keybd_event', '[W.U]::keybd_event(13, 0, 0, [UIntPtr]::Zero)']]) {
+    for (const cmd of [call, `[w.u]::${member.toUpperCase()}(13, 0, 0, 0)`, `[void]${call}`, `$null = ${call}`, `$n=${call}`, `return ${call}`, `exit ${call}`, `${call} | Out-Null`, `1..3 | ForEach-Object { ${call} }`,
+      `foreach ($k in $keys) { ${call} }`, `function Send-Key { ${call} }; Send-Key`, `if (${call} -ne 1) { throw 'no' }`, `Write-Host (${call})`, `[W.U]::SetForegroundWindow($h); Start-Sleep 1; ${call}`,
+      `$u = Add-Type -MemberDefinition $sig -Name U -PassThru; $u::${member}(1, 2, 3, 4)`, `[W.U]::"${member}"(1, 2, 3, 4)`, `[W.U]::${member}.Invoke(1, 2, 3, 4)`]) {
+      assert.equal(gateAs('PowerShell', cmd), 'terminal-input', cmd);
+      assert.equal(gateAs('Bash', `powershell.exe -NoProfile -Command '${cmd.replace(/'/g, "'\\''")}'`), 'terminal-input', `powershell.exe -Command ${cmd}`);
+    }
+    assert.equal(gateCheck('PowerShell', { command: `[W.U]::SetForegroundWindow($h); ${call}` }, {}).segment, call, 'the human is shown the call that types');
+    assert.equal(gateAs('PowerShell', call, { disable: ['terminal-input'] }), null);
+    // declared, mentioned, or the beginning of another name; what brings a window to the front, moves the pointer or reads
+    const declared = `[DllImport("user32.dll")] public static extern uint ${member}(uint n, IntPtr i, int s);`;
+    for (const cmd of [`$sig = '${declared}'`, `Add-Type -Namespace W -Name U -MemberDefinition '${declared}'`, `Write-Host '${call}'`, `'${call}'`, `[Console]::WriteLine('${call}')`, `echo [W.U]::${member}`, `$hits = Select-String ::${member} *.cs`,
+      `Select-String -Pattern '::${member}' *.cs`, `Get-Help ${member}`, `$${member} = 1`, `[W.U]::${member}s(1)`, `[W.U]::Get${member}(1)`, `# ${call}`, '[W.U]::SetForegroundWindow($h)', '[W.U]::SetCursorPos(1, 2)', '[W.U]::GetLastInputInfo([ref]$i)']) {
+      assert.equal(gateAs('PowerShell', cmd), null, cmd);
+    }
+    for (const cmd of [`grep -rn '${member}' src`, `git commit -m '${call}'`, `echo '${call}'`, `rg '::${member}' src`]) assert.equal(gate(cmd), null, cmd);
+    const shapes = (n) => ({ chain: `${'[W.U]::Beep(1); '.repeat(n / 16)}${call}`, args: `[W.U]::${member}('${'y'.repeat(n)}')`, terms: `$n = ${`$a::${member}s + `.repeat(n / (member.length + 8))}${call}` });
+    for (const [name, command] of Object.entries(shapes(200_000))) {
+      assert.equal(gateAs('PowerShell', command), 'terminal-input', name);
+      const took = growth(command, shapes(50_000)[name], (c) => gateCheck('PowerShell', { command: c }, {}));
+      assert.ok(took.ok, `${name}: ${took.detail}`);
+    }
   }
 });
 
