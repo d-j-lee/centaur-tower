@@ -403,6 +403,20 @@ test('the live line of a turn a usage limit stopped says Claude Code continues o
   } finally { setLang('ko'); }
 });
 
+test('an earlier turn that died on an API error is told as a failed turn, not as a report, when its end is first seen with the next turn open', () => {
+  const ways = {
+    'API Error: 529': (f, text) => { f.openMsg = null; f.block({ type: 'text', text }, 'stop_sequence').isApiErrorMessage = true; f.openMsg = null; return f.tick(500); },
+    'You have hit your limit.': (f) => f.rateLimited(), '끝냈습니다.': (f, text) => f.end(text),
+  };
+  for (const [text, end] of Object.entries(ways)) {
+    const f = read(fake().prompt('go'), 'a.js');
+    const mem = newMemory();
+    observe(mem, view(f));
+    const ends = observe(mem, view(end(f, text).prompt('이어서'))).filter((b) => b.kind === 'end').map((b) => [b.turn, b.failed, b.report]);
+    assert.deepEqual(ends, [[1, text !== '끝냈습니다.', text]]);
+  }
+});
+
 test('a wake turn whose limit lifted with nobody continuing is told in full, as a failed one is: never folded into a line', () => {
   const mem = newMemory();
   const f = fake().prompt('go').end('끝났습니다.');

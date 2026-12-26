@@ -160,21 +160,22 @@ test('whether a finished turn left a report is said as the story says it, whatev
 
 /**
  * The report a session whose human has looked at nothing still has to tell, by its story: the last turn's own; else the
- * one before the turns nobody typed, back to the first. A directive a Stop hook handed over opens no turn in the story: the
- * report there is the last thing said before it, as at any turn's end. A turn the human typed ends the search.
+ * one before the turns nobody typed, back to the first, an API error passed over: that turn left none. A directive a Stop
+ * hook handed over opens no turn in the story: the report there is the last thing said before it, as at any turn's end. A
+ * turn the human typed ends the search.
  */
 function unreadReport(order, turns) {
   const parts = [{ typed: true, steps: [] }];
   order.forEach((n, i) => { if (n === 'prompt' || n === 'wake') parts.push({ typed: n === 'prompt', steps: [] }); else if (!['quiet', 'thought', 'local'].includes(n)) parts.at(-1).steps.push([n, i]); });
   assert.equal(parts.length, turns.length, order.join(' '));
   for (let p = parts.length - 1; p >= 0; p -= 1) {
-    if (turns[p].final) return turns[p].final.text;
+    if (turns[p].final && (p === parts.length - 1 || !turns[p].final.apiError)) return turns[p].final.text;
     const { typed, steps } = parts[p];
     for (let b = steps.length - 1; b > 0; b -= 1) {
       if (steps[b][0] !== 'back') continue;
       const before = steps.slice(0, b);
       const [name, i] = before.findLast(([n]) => n !== 'tasks') ?? [];
-      const words = { say: '봅니다', unsaid: '정리했습니다', ...(before.at(-1)[0] === 'tasks' ? {} : { end: '끝났습니다', failed: 'API Error: 529' }) }[name];
+      const words = { say: '봅니다', unsaid: '정리했습니다', ...(before.at(-1)[0] === 'tasks' ? {} : { end: '끝났습니다' }) }[name];
       if (words) return `${words} ${i}`;
     }
     if (typed) return null;
@@ -237,6 +238,8 @@ test('an unread report is told on through any number of wakes that said nothing,
     'a directive, then a wake': (f) => endWithNoText(task(endWithNoText(f.stopFeedback('d_1', '테스트도 돌려 줘')))),
     'a turn the tower woke': (f) => endWithNoText(read(f.promptRaw(words))),
     'words beside a task list in a wake\'s turn, which a directive of the tower then sent on': (f) => endWithNoText(joined(STEPS.tasks(task(f).say('목록을 정리합니다.')))),
+    'an API error, then a wake': (f) => endWithNoText(task(STEPS.failed(task(f), 0))),
+    'a usage limit, then a wake': (f) => endWithNoText(task(task(f).rateLimited())),
     'a compaction': (f) => endWithNoText(task(f.compact())),
     'a command of Claude Code\'s own': (f) => endWithNoText(task(f.localCommand('cost', 'x'))),
   };
@@ -268,6 +271,15 @@ test('what a turn said last beside a call that only keeps the task list is its r
     assert.deepEqual(review(f, s.events.filter((ev) => ev.k === 'A')[1].t), ['none', ''], 'looked at, the one before it is not dug up');
   }
   assert.deepEqual(review(endWithNoText(listed(reported()).directivesIn(d))), ['report', REPORT], 'handed over at a tool call');
+});
+
+test('the text of an API error an earlier turn died on is no report: a wake that said nothing after it leaves the turn said to have left none; the last turn\'s own stays its status', () => {
+  const task = (f) => f.wake('task', { taskId: 'w1', status: 'completed' });
+  for (const [reason, die] of Object.entries({ turn_failed: (f) => STEPS.failed(f, 0), rate_limited: (f) => f.rateLimited() })) {
+    const f = die(fake().prompt('go').tool('Read', { file_path: '/work/shop-api/a.js' }, { text: 'x' }));
+    assert.equal(atRest(load(f), 0).reason, reason);
+    assert.deepEqual(review(endWithNoText(task(f))), ['none', ''], reason);
+  }
 });
 
 test('words the human cut a turn at are no report for a wake after it to leave unread; the report before them is', () => {

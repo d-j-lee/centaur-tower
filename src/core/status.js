@@ -112,9 +112,10 @@ export const handedAtEnd = (ev) => ev.k === 'D' && ev.hook === 'Stop';
  * needs no story: the last thing said, unless a call came after it, or it was said to go on (tool_use) and the last turn
  * is unfinished. A call that only keeps the task list is passed over as there, though a text that had closed the turn
  * (end_turn, an API error) before one is no longer its end. Before a directive that joined the turn at work (handedAtEnd
- * says which did not), and before the human's cut, it is only a text that had closed it. A compaction changes none of it: the
- * story files a report before one ahead of it, here it is still the turn's. A prompt the human typed, or words of theirs
- * mid-turn, ends the search: what came of those is what they ask about.
+ * says which did not), and before the human's cut, it is only a text that had closed it. The API error an earlier turn died
+ * on is no report: that turn left none, and the search goes on. A compaction changes none of it: the story files a report
+ * before one ahead of it, here it is still the turn's. A prompt the human typed, or words of theirs mid-turn, ends the
+ * search: what came of those is what they ask about.
  * @param {number} seenTs up to when the human has looked at the session
  * @returns {object|null} the text's event (session.js `A`)
  */
@@ -129,6 +130,7 @@ export function reportTold(s, seenTs) {
     else if (ev.k === 'I') sentOn = true;
     else if (ev.k === 'P' && !ev.local) return null;
     else if (ev.k === 'U') after = ev.cls === 'plan' ? after ?? 'listed' : 'worked';
+    else if (ev.k === 'A' && ev.apiError && !last) after = 'worked';
     else if (ev.k === 'A' && after !== 'worked') {
       const closed = ev.stop === 'end_turn' || ev.apiError === true;
       if (closed ? after === null : !sentOn && !(last && ev.stop === 'tool_use' && unfinishedOf(s))) return last || ev.t > seenTs ? ev : null;

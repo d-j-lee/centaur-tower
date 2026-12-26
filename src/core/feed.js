@@ -339,7 +339,8 @@ function tellTurn(mem, view, turn, latest, until, opts, beats) {
     beats.push({
       // The story calls the latest turn open where its report was compacted: told here, it is done.
       kind: 'end', sid, turn: turn.n, ts: turn.end, state: turn.state === 'open' ? 'done' : turn.state, report: report ? headline(report.text, 240) : null,
-      failed: latest && view.status.reason === 'turn_failed', yourTurn: latest && view.status.state === 'your_turn',
+      // An earlier turn's end told only now says how it ended by itself: one that died on an API error left no report.
+      failed: latest ? view.status.reason === 'turn_failed' : turn.final?.apiError === true, yourTurn: latest && view.status.state === 'your_turn',
       // A usage limit stopped it: when the limit lifts (null when the record does not say), as the status has it, and
       // whether Claude Code is expected to continue then (D87). One that lifted with nobody continuing: the human's to
       // prompt again, a lifted limit and not a failed turn.
