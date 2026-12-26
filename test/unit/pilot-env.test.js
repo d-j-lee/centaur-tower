@@ -9,9 +9,9 @@ const LINUX = { HOME: '/home/a', PATH: '/usr/bin', TMPDIR: '/tmp', LANG: 'ko_KR.
 const WIN = { SystemRoot: 'C:\\Windows', windir: 'C:\\Windows', ComSpec: 'C:\\Windows\\system32\\cmd.exe', Path: 'C:\\Windows', PATHEXT: '.COM;.EXE', TEMP: 'C:\\T', TMP: 'C:\\T', USERPROFILE: 'C:\\Users\\A', APPDATA: 'C:\\Users\\A\\AppData\\Roaming', LOCALAPPDATA: 'C:\\Users\\A\\AppData\\Local', GH_TOKEN: 'gho_x' };
 const where = { configDir: '/home/a/.claude', centaurHome: '/home/a/.centaur' };
 
-test('env: the lists, in order and frozen — twenty-five credential and provider variables, the variables each OS needs (with where Claude Code finds Git Bash on Windows), the proxy ones with the TLS material a company\'s proxy needs, the platform names it knows', () => {
+test('env: the lists, in order and frozen — twenty-six credential and provider variables, the variables each OS needs (with where Claude Code finds Git Bash on Windows), the proxy ones with the TLS material a company\'s proxy needs, the platform names it knows', () => {
   assert.deepEqual([...CREDENTIAL_VARS], [
-    'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'CLAUDE_CODE_USE_MANTLE', 'CLAUDE_CODE_USE_GATEWAY_AUTH',
+    'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'CLAUDE_CODE_USE_MANTLE', 'CLAUDE_CODE_USE_GATEWAY', 'CLAUDE_CODE_USE_GATEWAY_AUTH',
     'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_PROFILE', 'ANTHROPIC_CONFIG_DIR', 'ANTHROPIC_FEDERATION_RULE_ID', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_UNIX_SOCKET', 'ANTHROPIC_CUSTOM_HEADERS',
     'AWS_BEARER_TOKEN_BEDROCK', 'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_AUTH_TOKEN', 'ANTHROPIC_AWS_API_KEY', 'ANTHROPIC_IDENTITY_TOKEN', 'ANTHROPIC_IDENTITY_TOKEN_FILE',
     'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', 'CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR',
@@ -153,7 +153,7 @@ test('env: ANTHROPIC_CUSTOM_HEADERS is a credential variable — it can carry a 
 // Names Claude Code 2.1.358 knows and few people set by hand (GROUND-TRUTH §8 gives each one's grade): a provider's
 // switch, a provider's or the API's own credential, where the profiles are, a socket for the requests. Each is found by
 // its name, dropped from a made session and refused by the allow list unless the account declared it.
-const MORE_CREDENTIALS = ['CLAUDE_CODE_USE_GATEWAY_AUTH', 'AWS_BEARER_TOKEN_BEDROCK', 'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_AUTH_TOKEN', 'ANTHROPIC_AWS_API_KEY', 'ANTHROPIC_IDENTITY_TOKEN', 'ANTHROPIC_IDENTITY_TOKEN_FILE', 'ANTHROPIC_CONFIG_DIR', 'ANTHROPIC_UNIX_SOCKET', 'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', 'CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR'];
+const MORE_CREDENTIALS = ['CLAUDE_CODE_USE_GATEWAY', 'CLAUDE_CODE_USE_GATEWAY_AUTH', 'AWS_BEARER_TOKEN_BEDROCK', 'ANTHROPIC_FOUNDRY_API_KEY', 'ANTHROPIC_FOUNDRY_AUTH_TOKEN', 'ANTHROPIC_AWS_API_KEY', 'ANTHROPIC_IDENTITY_TOKEN', 'ANTHROPIC_IDENTITY_TOKEN_FILE', 'ANTHROPIC_CONFIG_DIR', 'ANTHROPIC_UNIX_SOCKET', 'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', 'CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR'];
 
 for (const name of MORE_CREDENTIALS) {
   test(`env: ${name} is a credential or provider variable — seen by its name, dropped from a made session, refused by the allow list unless declared, without case on Windows`, () => {

@@ -367,15 +367,18 @@ function loginFolder(env, roots) {
  */
 const GATEWAY_VARS = Object.freeze(['ANTHROPIC_BASE_URL', 'ANTHROPIC_UNIX_SOCKET', 'ANTHROPIC_CUSTOM_HEADERS']);
 /**
- * A provider's own key, and the switches that choose that provider: Claude Code signs in with the key at that provider
- * alone (GROUND-TRUTH §8), and people set one for other tools too. So it is named only beside its switch. A switch in a
- * settings file is not seen here, as nothing a settings file sets is (GUIDE).
+ * The variables Claude Code does not use alone, each with those it counts beside, any one of them (GROUND-TRUTH §8): a
+ * provider's own key and the switches that choose that provider, the federation rule and the organization it signs in to,
+ * and the gateway switch and the gateway's address. People set a provider's key for other tools too, so each is named
+ * only beside one of its own. One set in a settings file is not seen here, as nothing a settings file sets is (GUIDE).
  */
-const PROVIDER_KEYS = Object.freeze({
+const COUNTS_BESIDE = Object.freeze({
   AWS_BEARER_TOKEN_BEDROCK: ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_MANTLE'],
   ANTHROPIC_FOUNDRY_API_KEY: ['CLAUDE_CODE_USE_FOUNDRY'],
   ANTHROPIC_FOUNDRY_AUTH_TOKEN: ['CLAUDE_CODE_USE_FOUNDRY'],
   ANTHROPIC_AWS_API_KEY: ['CLAUDE_CODE_USE_ANTHROPIC_AWS'],
+  ANTHROPIC_FEDERATION_RULE_ID: ['ANTHROPIC_ORGANIZATION_ID'],
+  CLAUDE_CODE_USE_GATEWAY: ['ANTHROPIC_BASE_URL'],
 });
 /**
  * The variables set in `env` that a run may use before the folder's login, and those that change where its requests go or
@@ -384,9 +387,12 @@ const PROVIDER_KEYS = Object.freeze({
  */
 function sendingVars(env) {
   const set = Object.fromEntries(Object.entries(env).filter(([, value]) => value));
-  const names = credentialNames(set, { platform: process.platform === 'win32' ? 'win32' : 'linux' });
-  const chosen = (name) => !Object.hasOwn(PROVIDER_KEYS, name) || PROVIDER_KEYS[name].some((on) => names.includes(on));
-  return { credentials: names.filter((name) => !GATEWAY_VARS.includes(name) && chosen(name)), gateway: names.filter((name) => GATEWAY_VARS.includes(name)) };
+  const win = process.platform === 'win32';
+  const names = credentialNames(set, { platform: win ? 'win32' : 'linux' });
+  // The organization is no credential variable, so it is looked for by its own name: without case on Windows.
+  const held = Object.keys(set).map((key) => (win ? key.toUpperCase() : key));
+  const counts = (name) => !Object.hasOwn(COUNTS_BESIDE, name) || COUNTS_BESIDE[name].some((other) => held.includes(other));
+  return { credentials: names.filter((name) => !GATEWAY_VARS.includes(name) && counts(name)), gateway: names.filter((name) => GATEWAY_VARS.includes(name)) };
 }
 
 /**

@@ -323,9 +323,11 @@ const PROVIDER_KEYS = {
   ANTHROPIC_FOUNDRY_API_KEY: ['CLAUDE_CODE_USE_FOUNDRY'], ANTHROPIC_FOUNDRY_AUTH_TOKEN: ['CLAUDE_CODE_USE_FOUNDRY'],
   ANTHROPIC_AWS_API_KEY: ['CLAUDE_CODE_USE_ANTHROPIC_AWS'],
 };
+// A variable that signs nothing in alone, and the one it counts with (the same section).
+const PARTNERS = { ANTHROPIC_FEDERATION_RULE_ID: 'ANTHROPIC_ORGANIZATION_ID', CLAUDE_CODE_USE_GATEWAY: 'ANTHROPIC_BASE_URL' };
 test('a preview names the variables of the run\'s environment that may sign it in before the folder\'s login does: their names and no value; and apart from them those that change where its requests go or what they carry. An empty one is not set', () => {
   const gateway = ['ANTHROPIC_BASE_URL', 'ANTHROPIC_UNIX_SOCKET', 'ANTHROPIC_CUSTOM_HEADERS'];
-  for (const name of CREDENTIAL_VARS.filter((n) => !Object.hasOwn(PROVIDER_KEYS, n))) {
+  for (const name of CREDENTIAL_VARS.filter((n) => !Object.hasOwn(PROVIDER_KEYS, n) && !Object.hasOwn(PARTNERS, n))) {
     const p = previewWith({ CLAUDE_CONFIG_DIR: '/home/me/.claude-work', [name]: 'the-value-of-it' });
     assert.deepEqual([p.credentials, p.gateway], gateway.includes(name) ? [[], [name]] : [[name], []], name);
     assert.ok(!JSON.stringify(p).includes('the-value-of-it'), name);
@@ -337,7 +339,7 @@ test('a preview names the variables of the run\'s environment that may sign it i
 });
 
 test('a preview names a provider\'s own key only where the run\'s environment chooses that provider: by the documentation, without its switch the key signs nothing in', () => {
-  const switches = CREDENTIAL_VARS.filter((name) => name.startsWith('CLAUDE_CODE_USE_'));
+  const switches = CREDENTIAL_VARS.filter((name) => name.startsWith('CLAUDE_CODE_USE_') && !Object.hasOwn(PARTNERS, name));
   for (const [key, own] of Object.entries(PROVIDER_KEYS)) {
     const named = (env) => previewWith({ [key]: 'the-value-of-it', ...env }).credentials;
     assert.deepEqual(named({}), [], `${key} alone`);
@@ -345,6 +347,24 @@ test('a preview names a provider\'s own key only where the run\'s environment ch
     for (const on of switches) assert.deepEqual(named({ [on]: '1' }), own.includes(on) ? [on, key] : [on], `${key} with ${on}`);
     assert.deepEqual(named({ [own[0]]: '' }), [], `${key}, its switch empty`);
   }
+});
+
+test('a preview names the federation rule only beside the organization, and the gateway switch only beside the gateway\'s address: alone Claude Code does not use either', () => {
+  for (const [name, partner] of Object.entries(PARTNERS)) {
+    const named = (env) => previewWith({ [name]: 'the-value-of-it', ...env }).credentials;
+    assert.deepEqual(named({}), [], `${name} alone`);
+    assert.deepEqual(named({ [partner]: '' }), [], `${name}, ${partner} empty`);
+    assert.deepEqual(named({ [partner]: 'x' }), [name], `${name} with ${partner}`);
+    for (const other of Object.values(PARTNERS).filter((p) => p !== partner)) assert.deepEqual(named({ [other]: 'x' }), [], `${name} with ${other}`);
+  }
+  // On Windows a variable's name has no case, whichever way the shell spelled it; elsewhere it is another variable.
+  const mixed = { ANTHROPIC_FEDERATION_RULE_ID: 'x', Anthropic_Organization_Id: 'x' };
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const on = (value) => {
+    Object.defineProperty(process, 'platform', { ...platform, value });
+    try { return previewWith(mixed).credentials; } finally { Object.defineProperty(process, 'platform', platform); }
+  };
+  assert.deepEqual([on('win32'), on('linux')], [['ANTHROPIC_FEDERATION_RULE_ID'], []]);
 });
 
 test('one run: its owner\'s pid file lies beside its directory, never in it, and the record is kept once', async () => {
