@@ -139,9 +139,10 @@ function onlyShows({ argv, quoted }) {
  * Does a cmdlet the rules ask about by its name alone run here, and not only show its dry run or its help? A quoted name is a string
  * where nothing runs it: alone (`'Clear-Disk' | Get-Help`), in a list, as a switch's clause or a table's key. The reader leaves out
  * the `&` that runs one, so what tells is what stands around the name: parameters behind it (`& 'Clear-Disk' -Number 1`), or a pipe
- * into it, which feeds no string.
+ * into it, which feeds no string. cmd runs no cmdlet, so in its reading of a line (`rg "Clear-Disk|Format-Volume"`, whose | starts a
+ * command there) the name is text; what a PowerShell that cmd starts runs is seen in the other readings of the line.
  */
-const runsCmdlet = (c) => !(c.quoted.has(0) && !c.feeding.length && /^[,{=]/.test(c.argv[1] ?? ',')) && !onlyShows(c);
+const runsCmdlet = (c) => c.dialect !== 'cmd' && !(c.quoted.has(0) && !c.feeding.length && /^[,{=]/.test(c.argv[1] ?? ',')) && !onlyShows(c);
 // cmd's removers take their switches alone or glued together (`/s/q`), each `/` doubled as Git Bash has it written (`//s`):
 // RD and RMDIR take /S and /Q; DEL and ERASE take /P, /F, /S, /Q and /A with the attributes it selects (`/a:h`, `/a-r`, `/ahs`).
 const RD_SWITCHES = /^(?:\/\/?[sq?])+$/i;

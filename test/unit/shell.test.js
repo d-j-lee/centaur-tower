@@ -1726,6 +1726,13 @@ test('gate: the PowerShell cmdlets that wipe a disk, a volume, an Azure resource
     ["New-ModuleManifest -Path x.psd1 -FunctionsToExport @('Clear-Disk')", null], ['switch ($c) { "Clear-Disk" { 1 } }', null], ["$list = @('Remove-AzResourceGroup')", null], ["$list = @('Remove-S3Bucket', 'Get-S3Bucket')", null],
     ["$seen = @{ 'Get-Disk' = 1; 'Clear-Disk' = 2 }", null], ["@(\n  'Get-Disk'\n  'Clear-Disk'\n)", null],
     ["& 'Clear-Disk' -Number 1", 'recursive-delete'], ["& 'Clear-Disk' 1,2", 'recursive-delete'], ['& "Remove-AzResourceGroup" rg1', 'infra-destroy'], ["& 'Remove-S3Bucket' @bucket", 'recursive-delete'], ["Get-Disk 1 | & 'Clear-Disk'", 'recursive-delete'], ["Get-AzResourceGroup | & 'Remove-AzResourceGroup'", 'infra-destroy'],
+    // a pattern handed to a program that may be a batch shim is read as cmd reads it too, where its | starts a command: cmd runs no cmdlet …
+    ['rg "Clear-Disk|Format-Volume" .', null], ['git grep -nE "Clear-Disk|Format-Volume"', null], ['npx vitest run -t "Get-Volume|Initialize-Volume"', null], ["rg 'x&Clear-Disk' .", null],
+    ['rg "Remove-AzVM|Remove-AzResourceGroup"', null], ['findstr /r "Get-S3Bucket|Remove-S3Bucket" *.ps1', null],
+    // … but what it starts may: PowerShell, or a host that answers with one
+    ['cmd /c powershell -Command "Clear-Disk 1"', 'recursive-delete'], ['cmd /c "pwsh -c Remove-S3Bucket b -Force"', 'recursive-delete'], ['cmd /c "pwsh -c Remove-AzResourceGroup rg1 -Force"', 'infra-destroy'],
+    ['cmd /c "powershell -Command Get-Disk ^| Clear-Disk"', 'recursive-delete'], ['cmd /c "ssh win Clear-Disk -Number 1"', 'recursive-delete'], ["az vm list '&' pwsh -c Remove-AzResourceGroup rg1", 'infra-destroy'],
+    ['powershell -NoProfile Get-Disk|Clear-Disk', 'recursive-delete'], ['ssh win Clear-Disk -Number 1', 'recursive-delete'],
   ];
   for (const [command, want] of rows) {
     assert.equal(gateCheck('PowerShell', { command }, {})?.id ?? null, want, command);
