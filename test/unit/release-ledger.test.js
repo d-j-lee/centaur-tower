@@ -105,10 +105,6 @@ test('what each verdict does to the job: a missing tag fails unless it is a know
   const backfilled = report(ledger(h, { 'v1.0.0': 'a', 'v1.1.0': 'b' }), { known: { '1.1.0': 'released before the check' } });
   assert.equal(backfilled.entries.find((e) => e.version === '1.1.0').level, 'warn');
   assert.match(backfilled.entries.find((e) => e.version === '1.1.0').text, /KNOWN_UNTAGGED/);
-  // Listed but still the current version, untagged (the history as it was before the next version): pending, nothing more.
-  const early = report(ledger(history(['1.0.0', 'a'], ['1.1.0', 'b']), { 'v1.0.0': 'a' }), { known: { '1.1.0': 'released before the check' } });
-  assert.deepEqual(early.entries.map((e) => [e.version, e.level]), [['1.0.0', 'ok'], ['1.1.0', 'warn']]);
-  assert.doesNotMatch(early.entries[1].text, /KNOWN_UNTAGGED/);
   // Nothing judged, nothing failed.
   assert.deepEqual(report([], { known: {} }), { entries: [], failed: false });
 });
@@ -155,13 +151,19 @@ test('had the check run from 0.5.0 on each push to main, 0.5.2\'s merge would ha
 
 // A version that reached main and was withdrawn, or renumbered before its tag: nothing was released, so there is no commit
 // to tag, and it stays in the history for good. A line in KNOWN_UNTAGGED is its way out, at the baseline or above it too.
-test('a version that reached main and was never released passes once it is listed with its reason, however new it is', () => {
+test('a version that reached main and was never released passes once it is listed with its reason, however new it is, the current one too', () => {
   const withdrawn = ledger(history(['0.7.0', 'a'], ['0.8.0', 'b'], ['0.7.0', 'c'], ['0.7.1', 'd']), { 'v0.7.0': 'a', 'v0.7.1': 'd' }, { since: SINCE });
   assert.deepEqual(brief(withdrawn), [['0.7.0', 'tagged-one-of-n', 2], ['0.8.0', 'missing', 1], ['0.7.1', 'tagged', 1]]);
   assert.equal(report(withdrawn, { known: {} }).failed, true, 'a number above the current version counts too');
   const listed = report(withdrawn, { known: { '0.8.0': 'reverted before it was released' } });
   assert.equal(listed.failed, false);
   assert.deepEqual(listed.entries.map((e) => e.level), ['ok', 'note', 'ok']);
+  // While it is still the current version too: the same line with its reason, and nobody is told to tag it.
+  const current = ledger(history(['0.7.0', 'a'], ['0.8.0', 'b']), { 'v0.7.0': 'a' }, { since: SINCE });
+  assert.deepEqual(brief(current), [['0.7.0', 'tagged', 1], ['0.8.0', 'pending', 1]]);
+  const early = report(current, { known: { '0.8.0': 'withdrawn before it was released' } });
+  assert.deepEqual(early.entries[1], { version: '0.8.0', verdict: 'pending', level: 'note', text: 'v0.8.0 has no tag, a known gap: withdrawn before it was released' });
+  assert.equal(report(current, { known: {} }).entries[1].level, 'warn', 'not listed, it is waiting for its tag');
 });
 
 test('the baseline is a version, and each known gap says why it has no tag', () => {
@@ -326,6 +328,15 @@ test('a tag on an annotated tag reads as its commit, and a tag on something that
   const { repo, m } = oddOnce();
   assert.deepEqual(Object.fromEntries(readTags(repo)), { 'v1.0.0': m.v100, 'v1.1.0': null, 'v1.3.0': m.v130 });
   assert.deepEqual([...readTags(emptyRepo())], [], 'no tags at all');
+});
+
+test('a history whose newest commit alone has no version is judged all the same, with no current version', { skip: !hasGit && 'git is not installed' }, () => {
+  const { repo, m } = oddOnce();
+  const r = command(repo, ['--ref', m.gone]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /, current none\n/);
+  assert.match(r.stdout, /ok\s+1\.0\.0\s+tagged/);
+  assert.match(r.stdout, /warn\s+1\.1\.0\s+tag-off-history/);
 });
 
 test('the command says the same from any folder of the checkout, one with a package.json of its own too', { skip: !hasGit && 'git is not installed' }, () => {

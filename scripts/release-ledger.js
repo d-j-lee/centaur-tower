@@ -8,7 +8,7 @@
 // A version's commits are the first-parent commits whose package.json carries it: a version merged over two pull
 // requests has two, and its tag may be on either (which one is the version is the owner's call). Verdicts:
 //   missing          no v<version> tag, and the version is not the current one      fails, unless KNOWN_UNTAGGED lists it
-//   pending          no v<version> tag, and the version is the current one          warns
+//   pending          no v<version> tag, and the version is the current one          warns, unless KNOWN_UNTAGGED lists it
 //   tagged           the tag is on the version's one commit                          passes
 //   tagged-one-of-n  the tag is on one of the version's n commits                    passes
 //   tag-off-history  the tag is on none of them: a branch commit, another version's   warns
@@ -32,10 +32,11 @@ import { startedItself } from './started.js';
 export const SINCE = '0.6.0';
 
 /**
- * Versions that reached main with no tag, each with why: a run names them as known gaps instead of failing. 0.5.2 and
- * 0.5.3 are older than SINCE, so only a run from further back (--since 0.5.0) meets them. A version from SINCE on belongs
- * here when it was never released (withdrawn, or renumbered before its tag): there is no release to tag, and it stays in
- * the history, so without its line every later push to main would fail. When the owner tags one late, its line comes off.
+ * Versions that reached main with no tag, each with why: a run names them as known gaps instead of failing, or of asking
+ * for the current one's tag. 0.5.2 and 0.5.3 are older than SINCE, so only a run from further back (--since 0.5.0) meets
+ * them. A version from SINCE on belongs here when it was never released (withdrawn, or renumbered before its tag): there
+ * is no release to tag, and it stays in the history, so without its line every later push to main would fail. When the
+ * owner tags one late, its line comes off.
  */
 export const KNOWN_UNTAGGED = Object.freeze({
   '0.5.2': 'merged into main on 2026-12-19 UTC (#21) while the tag rule was written down alone; no v0.5.2 tag was made',
@@ -92,7 +93,7 @@ export function report(rows, { known = KNOWN_UNTAGGED } = {}) {
     const why = Object.hasOwn(known, version) ? known[version] : null;
     let level;
     let text;
-    if (verdict === 'missing' && why) {
+    if (why && (verdict === 'missing' || verdict === 'pending')) {
       level = 'note';
       text = `${v} has no tag, a known gap: ${why}`;
     } else if (verdict === 'missing') {
@@ -111,7 +112,7 @@ export function report(rows, { known = KNOWN_UNTAGGED } = {}) {
       text = n > 1 ? `${v} is on ${short(tag)}, ${target}` : `${v} is on ${short(tag)}`;
     }
     // A known gap that has a tag now: its line comes off the list.
-    if (why && verdict !== 'missing' && verdict !== 'pending') {
+    if (why && level !== 'note') {
       level = 'warn';
       text += `; KNOWN_UNTAGGED in scripts/release-ledger.js still lists ${version}: take it off the list`;
     }
