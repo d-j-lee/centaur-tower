@@ -542,8 +542,9 @@ export async function handleHook(input, env = {}) {
     if (got.control.stop) return stopped(event);
     return main && got.directives.length ? context(event, directiveText(got.directives)) : null;
   };
-  // The hook's own notes in meta.json, where more comes after them. One that cannot be written (a full disk, a read-only
-  // folder) must not stop that: it is logged as a hook's failure is (rule 4). Says whether it was written.
+  // The hook's own notes in meta.json, where more comes after them. One that cannot be written must not stop that: it is
+  // logged as a hook's failure is (rule 4). Says whether it was written. A full disk also stops the tower's own write: it
+  // then hands no directive out, and what waits goes at the first hook point with room (Desk.claim).
   const noteMeta = (patch) => { try { state.setMeta(sessionId, patch); return true; } catch (err) { logHookError(state.home, event, err); return false; } };
   // The hook's own line of a north star it put in (D105): which point, why, how long and when the pin was set —
   // never its words (rule 7). Not one of Claude Code's events (D86): the index folds it as its own.

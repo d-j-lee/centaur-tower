@@ -27,11 +27,14 @@ const events = (state) => { try { return fs.readFileSync(state.eventsFile(SID), 
 const said = (out) => out?.hookSpecificOutput?.additionalContext ?? null;
 /** The entries of hook-errors.log, one a failure: its time, the event and the error's first line. */
 const logged = (home) => { try { return fs.readFileSync(path.join(home, 'hook-errors.log'), 'utf8').match(/^\d{4}-\d\d-\d\dT[^\n]*/gm) ?? []; } catch { return []; } };
-/** From here on this session's meta.json reads as it is and cannot be written, as on a full disk (root may write anywhere). */
-function metaStuck(t, state) {
+/**
+ * From here on this session's meta.json — or, `name` null, every file of the session, the desk's too — reads as it is and
+ * cannot be written, as on a full disk (root may write anywhere).
+ */
+function stuck(t, state, name = 'meta.json') {
   const real = fs.writeFileSync;
-  const file = path.join(state.sessionDir(SID), 'meta.json');
-  t.mock.method(fs, 'writeFileSync', (f, ...rest) => { if (typeof f === 'string' && f.startsWith(`${file}.`)) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); return real(f, ...rest); });
+  const files = path.join(state.sessionDir(SID), name === null ? '' : `${name}.`);
+  t.mock.method(fs, 'writeFileSync', (f, ...rest) => { if (typeof f === 'string' && f.startsWith(files)) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); return real(f, ...rest); });
 }
 
 /** A hook environment: a state directory with `config`, and (unless `tower` is false) a live tower over a session that states its work. */
@@ -149,7 +152,7 @@ test('a prompt count that cannot be written stops nothing after it: the directiv
   const e = await env(t, { config: { northStar: { everyPrompts: 2 } } });
   e.desk.setNorthStar(SID, PIN);
   await prompts(e, 1);
-  metaStuck(t, e.state);
+  stuck(t, e.state);
   const d = e.desk.queueDirective(SID, '테스트부터 돌려줘');
   const out = await e.run({ hook_event_name: 'UserPromptSubmit', prompt: 'p2' });
   assert.ok(said(out)?.includes(`[centaur:directive:${d.id}]`), `the directive goes: ${JSON.stringify(out)}`);
@@ -160,13 +163,25 @@ test('a prompt count that cannot be written stops nothing after it: the directiv
   assert.equal(logged(e.home).length, 2);
 });
 
+test('a directive the tower cannot note as handed out, on a full disk, goes with the first prompt after there is room, and with no other', async (t) => {
+  for (const everyPrompts of [0, 5]) {
+    const e = await env(t, { config: { northStar: { everyPrompts } } });
+    const d = e.desk.queueDirective(SID, '테스트부터 돌려줘');
+    stuck(t, e.state, null);
+    assert.equal(await e.run({ hook_event_name: 'UserPromptSubmit', prompt: 'p1' }), null, `${everyPrompts}: the disk is full`);
+    t.mock.restoreAll();
+    assert.ok(said(await e.run({ hook_event_name: 'UserPromptSubmit', prompt: 'p2' }))?.includes(`[centaur:directive:${d.id}]`), `${everyPrompts}: room again`);
+    assert.equal(await e.run({ hook_event_name: 'UserPromptSubmit', prompt: 'p3' }), null, `${everyPrompts}: once`);
+  }
+});
+
 test('the note of a compaction\'s focus that cannot be cleared stops nothing after it: what it says stands, and the failure is logged', async (t) => {
   const e = await env(t, { config: { northStar: { onCompact: true } } });
   e.desk.setNorthStar(SID, PIN);
   for (const [focus, goes] of [[null, true], ['focus on the rollout', false]]) {
     await e.run({ hook_event_name: 'PreCompact', trigger: 'manual', custom_instructions: focus });
     const before = logged(e.home).length;
-    metaStuck(t, e.state);
+    stuck(t, e.state);
     const out = await e.run({ hook_event_name: 'SessionStart', source: 'compact' });
     assert.equal(said(out)?.includes(PIN) ?? false, goes, `${focus}: ${JSON.stringify(out)}`);
     assert.deepEqual(logged(e.home).slice(before).map((l) => /SessionStart Error: ENOSPC/.test(l)), [true], String(focus));

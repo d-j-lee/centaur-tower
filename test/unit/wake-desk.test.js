@@ -179,6 +179,23 @@ test('the guard (D35): a wake hands over only what the human sent for this rest 
   assert.equal(e.desk.getDirective(SID, early.id).status, 'pending', 'the earlier rest\'s word waits for the next hook point');
 });
 
+test('a hand-over that cannot be written down wakes nobody: the item waits as sent, the waiter goes on waiting, and the next try hands it over once', async () => {
+  const e = env();
+  const { poll } = armed(e);
+  e.clock.t += 1_000;
+  const made = now(e);
+  const sent = e.desk.authorizeWake(SID, made.id, { ack: null, rev: made.rev });
+  const wake = () => e.desk.tryWake(SID, { resting: true, turnTs: 1_000 });
+  e.state.write = () => { throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); };
+  assert.throws(wake, /ENOSPC/);
+  delete e.state.write;
+  assert.deepEqual(e.desk.getDirective(SID, sent.id), sent);
+  assert.ok(e.desk.wakeHanging(SID), 'its poll was not answered');
+  e.clock.t += 1_000;
+  assert.deepEqual([wake(), wake()], [[sent.id], []]);
+  assert.deepEqual((await poll).wake.items.map((d) => d.id), [sent.id]);
+});
+
 test('the budget: the items of one wake fit in WAKE_BUDGET, at least one goes; the ack is the strongest of what was confirmed', async () => {
   const e = env();
   const { a, poll } = armed(e);

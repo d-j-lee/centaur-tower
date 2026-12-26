@@ -57,6 +57,45 @@ test('claim: PostToolBatch and UserPromptSubmit hand out now items, oldest first
   }
 });
 
+/** Runs `fn` with one file of a session that cannot be written, as on a full disk: the items' journal, or the flag the hooks read. */
+function unwritable(state, name, fn) {
+  const write = state.write;
+  state.write = (id, file, ...rest) => { if (file === name) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); return write.call(state, id, file, ...rest); };
+  try { return fn(); } finally { delete state.write; }
+}
+
+test('claim: what cannot be written down is handed to nobody and stays as it was, so the next hook point with room hands it out, once', () => {
+  for (const via of ['PreToolUse', 'PostToolBatch', 'UserPromptSubmit', 'Stop']) {
+    for (const file of ['directives', 'inbox']) {
+      const what = `${via}, ${file}`;
+      const { desk, state, now } = mk();
+      for (const text of ['첫째', '둘째']) desk.queueDirective(SID, text);
+      const before = desk.listDirectives(SID);
+      // More often than an item is offered again (MAX_ATTEMPTS): a failure to write is no attempt.
+      for (let i = 0; i < 5; i += 1) assert.throws(() => unwritable(state, file, () => desk.claim(SID, { via, release: () => ok })), /ENOSPC/, what);
+      assert.deepEqual(desk.listDirectives(SID), before, what);
+      assert.deepEqual([state.read(SID, 'directives').map((d) => d.status), state.inbox(SID).pending], [['pending', 'pending'], 2], `${what}: the journal and the flag say so too`);
+      now.t += 1000;
+      assert.deepEqual(texts(desk.claim(SID, { via, release: () => ok })), ['첫째', '둘째'], `${what}: at once, not after the time a lost claim is waited for`);
+      assert.deepEqual(desk.listDirectives(SID).map((d) => [d.status, d.attempts, d.via]), [['claimed', 1, via], ['claimed', 1, via]], what);
+      assert.deepEqual(desk.claim(SID, { via, release: () => ok }), [], `${what}: once`);
+    }
+  }
+});
+
+test('claim: a turn-end item that was held keeps why and since when it was held where its release cannot be written down', () => {
+  const { desk, state, now } = mk();
+  const { id } = desk.queueDirective(SID, '다음 프롬프트', { when: 'turnEnd' });
+  assert.deepEqual(desk.claim(SID, { via: 'Stop', release: () => ({ ok: false, why: 'chain' }) }), []);
+  const held = desk.getDirective(SID, id);
+  assert.deepEqual([held.status, held.heldWhy, held.heldAt], ['held', 'chain', now.t]);
+  now.t += 1000;
+  assert.throws(() => unwritable(state, 'directives', () => desk.claim(SID, { via: 'Stop', release: () => ok })), /ENOSPC/);
+  assert.deepEqual(desk.getDirective(SID, id), held);
+  assert.deepEqual(texts(desk.claim(SID, { via: 'Stop', release: () => ok })), ['다음 프롬프트']);
+  assert.deepEqual(['heldWhy', 'heldAt'].filter((k) => k in desk.getDirective(SID, id)), []);
+});
+
 test('claim: Stop at the end of a human turn hands out the now items when there are any, and leaves the turn-end items', () => {
   const { desk } = mk();
   const end = desk.queueDirective(SID, '다음 프롬프트', { when: 'turnEnd' });
