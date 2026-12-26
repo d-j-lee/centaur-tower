@@ -178,6 +178,9 @@ test('a turn whose closing text may still come is not said to have left none: wh
   // Its message is finished and held no text: another record of the same message may be a moment away, and nothing in the records says so.
   const over = load(thought(again().prompt('b'), 'end_turn'));
   assert.equal(inferStatus(over, { now: at(over, 300) }).noReport, true);
+  // A local command typed after a turn with no text is no message to the model: nothing answers it, and the turn stays over.
+  const asked = load(thought(again().prompt('b'), 'end_turn').localCommand('cost', 'x'));
+  for (const ctx of [{}, { registry: { alive: true, status: 'idle', updatedAt: asked.last.ts } }]) assert.equal(inferStatus(asked, { now: at(asked, 300), ...ctx }).noReport, true);
   // What Claude Code writes about a turn after it, later than the entry's idle, is no part of the turn.
   const f = read(again().prompt('b'));
   const ended = f.clock;
