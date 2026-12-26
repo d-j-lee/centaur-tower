@@ -121,23 +121,27 @@ function switchOf(argv, i) {
   const on = spaced ? null : switchValue(value);
   return [on === false || (on === null && /^-whatif$/i.test(name)) ? null : name, spaced ? 2 : 1];
 }
-/** Is a cmdlet's call its dry run, read as recursiveDelete() reads Remove-Item's: a bare -WhatIf, or one given a value PowerShell reads as true? */
-function whatIf({ argv, quoted }) {
+/**
+ * Does a cmdlet's call only show something: its dry run, read as recursiveDelete() reads Remove-Item's (a bare -WhatIf, or one given
+ * a value PowerShell reads as true), or its help (-?)? Quoted, either is a value.
+ */
+function onlyShows({ argv, quoted }) {
   for (let i = 1; i < argv.length && argv[i] !== '--'; i += 1) {
     const bare = !quoted.has(i);
     const [w, took] = switchOf(argv, i);
     i += took - 1;                                                          // w: null for a -WhatIf that is, or may be, off
-    if (bare && /^-whatif$/i.test(w)) return true;
+    if (bare && /^-(?:whatif|\?)$/i.test(w)) return true;
     if (PS_VALUED.test(w)) i += 1;
   }
   return false;
 }
 /**
- * Does a cmdlet the rules ask about by its name alone run here, and not as its dry run? A quoted name is a string where nothing runs
- * it: alone (`'Clear-Disk' | Get-Help`), in a list, as a switch's clause or a table's key. The reader leaves out the `&` that runs one,
- * so what tells is what stands around the name: parameters behind it (`& 'Clear-Disk' -Number 1`), or a pipe into it, which feeds no string.
+ * Does a cmdlet the rules ask about by its name alone run here, and not only show its dry run or its help? A quoted name is a string
+ * where nothing runs it: alone (`'Clear-Disk' | Get-Help`), in a list, as a switch's clause or a table's key. The reader leaves out
+ * the `&` that runs one, so what tells is what stands around the name: parameters behind it (`& 'Clear-Disk' -Number 1`), or a pipe
+ * into it, which feeds no string.
  */
-const runsCmdlet = (c) => !(c.quoted.has(0) && !c.feeding.length && /^[,{=]/.test(c.argv[1] ?? ',')) && !whatIf(c);
+const runsCmdlet = (c) => !(c.quoted.has(0) && !c.feeding.length && /^[,{=]/.test(c.argv[1] ?? ',')) && !onlyShows(c);
 // cmd's removers take their switches alone or glued together (`/s/q`), each `/` doubled as Git Bash has it written (`//s`):
 // RD and RMDIR take /S and /Q; DEL and ERASE take /P, /F, /S, /Q and /A with the attributes it selects (`/a:h`, `/a-r`, `/ahs`).
 const RD_SWITCHES = /^(?:\/\/?[sq?])+$/i;
