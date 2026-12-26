@@ -387,10 +387,10 @@ function codeChain(text, from) {
  * Where a quoted value stops: before its closing quote, or at the end of the line when the text
  * was cut off before one. `depth` is how many backslashes escaped the opening quote (JSON inside a
  * string): a quote written with more than that belongs to the value, unless the extra ones pair up
- * into backslashes of its own.
+ * into backslashes of its own. `limit`: how far the text is read for that quote; it is what is returned when none stands before it.
  */
-function quotedEnd(text, from, quote, depth) {
-  for (let i = from; i < text.length; i += 1) {
+function quotedEnd(text, from, quote, depth, limit = text.length) {
+  for (let i = from; i < limit; i += 1) {
     const ch = text[i];
     if (ch === '\n') return i;
     if (ch !== quote) continue;
@@ -400,7 +400,7 @@ function quotedEnd(text, from, quote, depth) {
     if (extra <= 0) return i - slashes;
     if (extra % (depth + 1) === 0 && (extra / (depth + 1)) % 2 === 0) return i - depth;
   }
-  return text.length;
+  return limit;
 }
 
 const MAX_QUOTE_DEPTH = 8;
@@ -611,7 +611,11 @@ const NEXT = '(?:[ \\t]|[\\\\^`]\\r?\\n)+';
 const ARG = `(?:[^\\s"'\`;|&]|"[^"\\n]*"|'[^'\\n]*')+`;
 const EXE = `(?:\\.exe)?\\\\*["']?`;                  // the rest of a command's name, and the quote after a path with a space in it
 const OPEN_QUOTE = /\\*["']/y;
-const BARE_ARG = /(?:\^.|[^\s"'`;|&<>])*/y;           // ^ writes the next character as it is in cmd
+// An apostrophe inside an unquoted word is one of its characters (O'Brien2026!). One that closes a string around the
+// command is not: after it stands a blank, another quote, what ends a command or nothing, closing punctuation aside.
+const APOSTROPHE = `'(?!'?[)\\]},.:]*(?:[\\s\`;|&<>]|\\\\*"|$)|[)\\]},.:]+')`;
+const BARE_ARG = new RegExp(`(?:\\^.|[^\\s"'\`;|&<>]|${APOSTROPHE})*`, 'y');      // ^ writes the next character as it is in cmd
+const SETX_VALUE = new RegExp(`(?:[^\\s"'\`]|${APOSTROPHE})*`, 'y');
 /** What a sentence has after a flag in place of a password: a word with no Latin letter or digit ("-P 값을 준다"), a sign ("-P:"). */
 const notTyped = (word) => !/[A-Za-z0-9]/.test(word) && (word.length < MIN_SECRET || /[^\x00-\x7f]/.test(word));
 const WORD_AFTER = /[ \t]+[A-Za-z]/y;
@@ -619,24 +623,43 @@ const WORD_AFTER = /[ \t]+[A-Za-z]/y;
 const proseWord = (word) => /^[^\d!@#$%^&*+=?~|\\_]*$/.test(word) || (/^[\d.,:%+$-]+$/.test(word) && /\D/.test(word)) || /^\w+:\/\//.test(word);
 const testAt = (re, text, at) => { re.lastIndex = at; return re.test(text); };
 
+/**
+ * Where the string that `open` (a quote, with its backslashes inside JSON) opened before `from` ends. Written twice a
+ * quote belongs to it ('it''s'), and so does a double quote after a backtick, in PowerShell. Every command of a line may
+ * open a string that runs on to the end of it, so each is followed only so far: a longer one ends at REST, and takes the
+ * rest of its line.
+ */
+const MAX_STRING = 1024;
+const REST = Infinity;
+function stringEnd(text, from, open) {
+  const quote = open.at(-1);
+  const limit = Math.min(text.length, from + MAX_STRING);
+  const next = (at) => { const end = quotedEnd(text, at, quote, open.length - 1, limit); return end === limit && limit < text.length ? REST : end; };
+  let to = next(from);
+  while (to < text.length && text[to] !== '\n') {
+    OPEN_QUOTE.lastIndex = to;
+    const close = OPEN_QUOTE.exec(text)[0];
+    const after = to + close.length;
+    const ticked = quote === '"' && text[to - 1] === '`';
+    if (!ticked && !text.startsWith(close, after)) return to;
+    const further = next(ticked ? after : after + close.length);
+    if (further === text.length || text[further] === '\n') return to;      // no quote after this one closes the string: it does
+    to = further;
+  }
+  return to;
+}
 /** The argument at `from`: [from, to, whether it stands in quotes]. The quotes may be escaped, as inside JSON. */
 function argument(text, from) {
   OPEN_QUOTE.lastIndex = from;
   const open = OPEN_QUOTE.exec(text)?.[0];
-  if (!open) { BARE_ARG.lastIndex = from; return [from, from + withoutTrailingPunctuation(BARE_ARG.exec(text)[0]).length, false]; }
-  const quote = open.at(-1);
-  const start = from + open.length;
-  let to = quotedEnd(text, start, quote, open.length - 1);
-  while (text[to] === quote && text[to + 1] === quote) {          // written twice, a quote belongs to the string: 'it''s'
-    const next = quotedEnd(text, to + 2, quote, 0);
-    if (text[next] !== quote) break;
-    to = next;
-  }
-  return [start, to, true];
+  if (open) return [from + open.length, stringEnd(text, from + open.length, open), true];
+  BARE_ARG.lastIndex = from;
+  return [from, from + withoutTrailingPunctuation(BARE_ARG.exec(text)[0]).length, false];
 }
 /** A password given at `from`; `last`: no word follows it but the command's own options, so one that does is a sentence's. */
 function givenPassword(text, from, last = true) {
   const [start, to, inQuotes] = argument(text, from);
+  if (to === REST) return [start, to];
   const word = text.slice(start, to);
   if (word === '' || isPlaceholder(word)) return null;
   if (!inQuotes && (word.startsWith('-') || FLAG_NOUN.test(word) || notTyped(word) || (last && /^[a-z]+$/.test(word) && testAt(WORD_AFTER, text, to)))) return null;
@@ -645,14 +668,13 @@ function givenPassword(text, from, last = true) {
 /** The value at `from` that a command gives a name, by the judgement a value after NAME= gets. */
 function givenValue(text, name, from) {
   if (!CREDENTIAL_NAME.test(name) || COUNTER_KEY.test(name)) return null;
-  OPEN_QUOTE.lastIndex = from;
-  const open = OPEN_QUOTE.exec(text)?.[0];
-  if (open) {
-    const value = quoted(text, from + open.length, open.at(-1), open.length - 1);
-    return value && !value.standIn ? [value.from, value.to] : null;
+  const [start, to, inQuotes] = argument(text, from);
+  if (inQuotes) {
+    if (/[ \t]/.test(text[start] ?? '')) return null;      // as in quoted()
+    return to === REST || (to - start >= MIN_SECRET && !isPlaceholder(text.slice(start, to))) ? [start, to] : null;
   }
-  BARE_VALUE.lastIndex = from;
-  const value = withoutTrailingPunctuation(BARE_VALUE.exec(text)[0]);
+  SETX_VALUE.lastIndex = from;
+  const value = withoutTrailingPunctuation(SETX_VALUE.exec(text)[0]);
   return value.length < MIN_SECRET || isPlaceholder(value) || NOT_A_VALUE.test(value) || FLAG_NOUN.test(value) ? null : [from, from + value.length];
 }
 const AS_PLAIN_TEXT = new RegExp(`\\\\*["']?(?:${NEXT}-Force)?${NEXT}-AsPlainText`, 'iy');
@@ -671,15 +693,15 @@ const WINDOWS = [
   // ConvertTo-SecureString "value" -AsPlainText: without that switch the string is an encrypted one
   [new RegExp(`ConvertTo-SecureString((?:${NEXT}-(?:AsPlainText|Force)){0,2})${NEXT}(?:-String(?::|${NEXT}))?`, 'gi'), (text, from, m) => {
     const given = /[$(@[]/.test(text[from] ?? '') ? null : givenPassword(text, from);
-    return given && (/plain/i.test(m[1]) || testAt(AS_PLAIN_TEXT, text, given[1])) ? given : null;
+    return given && (given[1] === REST || /plain/i.test(m[1]) || testAt(AS_PLAIN_TEXT, text, given[1])) ? given : null;
   }],
   // sqlcmd and osql -P: their -p is another option. An option takes one word, -v also NAME=value after NAME=value.
   [new RegExp(`(?<![\\w-])(?:[Ss][Qq][Ll][Cc][Mm][Dd]|[Oo][Ss][Qq][Ll])(?:\\.[Ee][Xx][Ee])?\\\\*["']?(?:${NEXT}(?:[/-]${ARG}(?:${NEXT}(?![/-]|\\w+=)${ARG})?|\\w+=${ARG})){0,24}?${NEXT}(?:-P(?:${NEXT})?|/P${NEXT})`, 'g'), (text, from) => givenPassword(text, from)],
   // cmdkey /pass:value, and the whole of it in quotes: "/pass:value"
   [new RegExp(`(?<![\\w-])cmdkey${EXE}(?:${NEXT}${ARG}){0,8}?${NEXT}(["']?)/pass:`, 'gi'), (text, from, m) => {
     if (!m[1]) return givenPassword(text, from);
-    const to = quotedEnd(text, from, m[1], 0);
-    return to === from || isPlaceholder(text.slice(from, to)) ? null : [from, to];
+    const to = stringEnd(text, from, m[1]);
+    return to === from || (to !== REST && isPlaceholder(text.slice(from, to))) ? null : [from, to];
   }],
   // net user NAME value [/options]. The words are those of a sentence as well ("net user growth was strong"): one that
   // could stand in it is a password only when the command's options, and no more words, come after it.
@@ -695,7 +717,14 @@ const WINDOWS = [
 ];
 // Whether one of the commands is named at all is asked first: a text without one is not read by any of the patterns.
 const WINDOWS_HINT = /setx|SetEnvironmentVariable|ConvertTo-SecureString|sqlcmd|osql|cmdkey|psexec|net(?:\.exe)?[\s"'^`\\]+user|az(?:\.cmd)?[\s^`\\]+login/i;
-const windowsPasswords = (text) => merged(WINDOWS.flatMap(([re, read]) => spansOf(re, text, (m) => read(text, m.index + m[0].length, m))));
+const LINE_END = /\n/g;
+const windowsPasswords = (text) => merged(WINDOWS.flatMap(([re, read]) => {
+  const lineEnd = following(LINE_END, text);
+  return spansOf(re, text, (m) => {
+    const span = read(text, m.index + m[0].length, m);
+    return span?.[1] === REST ? [span[0], lineEnd(span[0])?.index ?? text.length] : span;
+  });
+}));
 
 // ── reading the rules together ──────────────────────────────────────────────────────────────────
 // The rules are read one after another, each on the text the ones before it left: what a rule finds in a

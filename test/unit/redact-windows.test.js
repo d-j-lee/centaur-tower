@@ -148,6 +148,44 @@ test('Windows commands: a value ends where it does for the shells, and nothing o
   assert.deepEqual(redactDeep({ 'net user bob S3cr3t!x9 /add': ['sqlcmd -S db -P S3cr3t!x9'] }), { [`net user bob ${MASK} /add`]: [`sqlcmd -S db -P ${MASK}`] });
 });
 
+test('Windows commands: an apostrophe inside an unquoted value belongs to it, and one that closes a string around the command does not', () => {
+  const inner = ["O'Brien2026!", "It'sS3cret!", "S3cr3t'x9!", "it''s1secret", "S3cr3t').x9", "a'b'c'd1!"];
+  masksAt([
+    'net user bob ▮ /add', 'net user bob ▮', 'cmdkey /add:srv /user:bob /pass:▮', 'sqlcmd -S db -U sa -P ▮ -Q "x"', 'osql -S . -U sa -P▮', 'psexec64 \\\\srv -accepteula -u bob -p ▮ cmd', 'az login --service-principal -u id -p ▮ --tenant t', 'az login -u app --password ▮',
+    'setx DB_PASSWORD ▮', 'setx API_KEY ▮ /M', "cmd /c 'net user bob ▮ /add'", 'sqlcmd -S db -U sa -P ▮;dir',
+  ], inner);
+  masksAt([
+    "cmd /c 'net user bob ▮'", "cmd /c 'net user bob ▮' && dir", "ssh win 'sqlcmd -S db -P ▮' > out.txt", "run('sqlcmd -S db -P ▮');", "['sqlcmd -S db -P ▮','dir']", "{'a':'psexec -u bob -p ▮'}", "It was 'az login -u app -p ▮'.", "('setx DB_PASSWORD ▮')", "'setx DB_PASSWORD ▮', then",
+    "powershell -c '& sqlcmd -S db -P ▮'", "\"cmd /c 'cmdkey /add:srv /pass:▮'\"", '{"command":"sh -c \\"cmd /c \'net user bob ▮\'\\""}',
+  ], [...SECRETS, ...inner]);
+});
+
+test('Windows commands: a quote doubled in a string, or written after a backtick in double quotes, does not end it', () => {
+  for (const [command, end] of [['setx DB_PASSWORD ', ' /m'], ['[Environment]::SetEnvironmentVariable("DB_PASSWORD",', ',"User")'], ['ConvertTo-SecureString -AsPlainText ', ' -Force'], ['sqlcmd -S db -P ', ' -Q "SELECT 1"'], ['cmdkey /add:srv /pass:', ' /user:bob'], ['net user bob ', ' /add'], ['psexec -u bob -p ', ' cmd'], ['az login -u app -p ', ' --tenant t']]) {
+    for (const string of ['"S3cr3t""x9!"', '"S3cr3t`"x9!"', '"it`"s ""1"" secret`""', "'S3cr3t''x9!'", "'''S3cr3t x9'"]) {
+      const quote = string[0];
+      assert.equal(redact(`${command}${string}${end}`), `${command}${quote}${MASK}${quote}${end}`, `${command}${string}`);
+      const inJson = (text) => JSON.stringify({ command: text });
+      assert.equal(redact(inJson(`${command}${string}${end}`)), inJson(`${command}${quote}${MASK}${quote}${end}`), `${command}${string}, inside JSON`);
+    }
+    // In single quotes a backtick is a character like another; and where no quote follows, the one after it closes the string.
+    assert.equal(redact(`${command}'S3cr3t!x9\`'${end}`), `${command}'${MASK}'${end}`, command);
+    assert.equal(redact(`${command}"S3cr3t!x9\`"`), `${command}"${MASK}"`, command);
+  }
+  assert.equal(redact('ConvertTo-SecureString "S3cr3t`"x9!" -AsPlainText'), `ConvertTo-SecureString "${MASK}" -AsPlainText`);
+  assert.equal(redact('cmdkey /add:srv "/pass:S3cr3t""x9!" /user:bob'), `cmdkey /add:srv "/pass:${MASK}" /user:bob`);
+  keeps(['setx DB_PASSWORD "a""b"', '[Environment]::SetEnvironmentVariable("DB_PASSWORD","%PW%")']);
+});
+
+test('Windows commands: a quoted value goes whole however long it is; past the length one is followed for, with the rest of its line', () => {
+  const long = (n) => 'S3cr3t!x9 '.repeat(n / 10);
+  for (const start of ['setx DB_PASSWORD "', '[Environment]::SetEnvironmentVariable("DB_PASSWORD", "', 'ConvertTo-SecureString -AsPlainText "', 'ConvertTo-SecureString "', 'sqlcmd -S db -P "', 'cmdkey /add:srv /pass:"', 'cmdkey /add:srv "/pass:', 'net user bob "', 'psexec -u bob -p "', 'az login -u app -p "']) {
+    assert.equal(redact(`${start}${long(1000)}" -AsPlainText\nnext`), `${start}${MASK}" -AsPlainText\nnext`, start);
+    for (const value of [long(5000), `it""s ${long(5000)}`]) assert.equal(redact(`${start}${value}" -AsPlainText\nnext "line"`), `${start}${MASK}\nnext "line"`, start);
+    assert.equal(redact(`${start}${long(5000)}`), `${start}${MASK}`, `${start}, cut off before its closing quote`);
+  }
+});
+
 const STARTS = [
   'setx DB_PASSWORD ', 'setx /m ', '[Environment]::SetEnvironmentVariable("DB_PASSWORD","', 'SetEnvironmentVariable(', 'ConvertTo-SecureString "', 'ConvertTo-SecureString -AsPlainText ', 'ConvertTo-SecureString -String ', 'sqlcmd -S db -P ', 'osql -P', 'sqlcmd -v a=1 ',
   'cmdkey /add:x /pass:', 'cmdkey "/pass:', 'net user ', 'net user bob ', 'net user /add ', 'psexec -u bob -p ', 'psexec \\\\srv -i ', 'az login -p ', 'az login --password ', 'az login -u ',
@@ -178,6 +216,11 @@ test('Windows commands: hostile input stays linear — commands again and again,
     shapes[`${start}…with an open quote each`] = (n) => rep(`${start.trimEnd()} -a "b 'c `, n);
     shapes[`${start}…with carets`] = (n) => start + '^'.repeat(n);
     shapes[`${start}…with brackets`] = (n) => start + ')'.repeat(n);
+    shapes[`${start}…and a word of apostrophes`] = (n) => start + rep("a'b').", n);
+    shapes[`${start}…and an apostrophe before brackets`] = (n) => `${start}a'${')'.repeat(n)}`;
+    // Every quote that opens a value is followed by quotes that do not close it: escaped, doubled, or after a backtick.
+    for (const quotes of ['\\"""', "\\'''", '"""', "'''", '\\"\\"\\"', '"`"`"', '\\"`\\"`\\"', '"\\"""`"', '`""']) shapes[`${start}${quotes} again and again`] = (n) => rep(`${start}${quotes}`, n);
+    shapes[`${start}…and a quote with one more backslash each time`] = (n) => { let text = ''; for (let k = 0; text.length < n; k += 1) text += `${start}${'\\'.repeat(k)}"a `; return text.slice(0, n); };
   }
   for (const [name, make] of Object.entries(shapes)) {
     const g = growth(make(60_000), make(15_000), (text) => { redact(text); });
