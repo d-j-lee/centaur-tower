@@ -369,31 +369,37 @@ test('a preview names the federation rule only beside the organization, and the 
   assert.deepEqual(['win32', 'linux'].map((platform) => namedOn(platform, mixed)[0]), [['ANTHROPIC_FEDERATION_RULE_ID'], []]);
 });
 
-// The address of a provider's own endpoint, and the switch that chooses that provider (GROUND-TRUTH §8).
-const PROVIDER_ADDRESSES = {
+// What says where a provider's requests go, its own address or the name its address is built from, and the switch that
+// chooses that provider (GROUND-TRUTH §8).
+const PROVIDER_ENDPOINTS = {
   ANTHROPIC_BEDROCK_BASE_URL: 'CLAUDE_CODE_USE_BEDROCK', ANTHROPIC_BEDROCK_MANTLE_BASE_URL: 'CLAUDE_CODE_USE_MANTLE',
-  ANTHROPIC_VERTEX_BASE_URL: 'CLAUDE_CODE_USE_VERTEX', ANTHROPIC_FOUNDRY_BASE_URL: 'CLAUDE_CODE_USE_FOUNDRY',
+  ANTHROPIC_VERTEX_BASE_URL: 'CLAUDE_CODE_USE_VERTEX',
+  ANTHROPIC_FOUNDRY_BASE_URL: 'CLAUDE_CODE_USE_FOUNDRY', ANTHROPIC_FOUNDRY_RESOURCE: 'CLAUDE_CODE_USE_FOUNDRY',
   ANTHROPIC_AWS_BASE_URL: 'CLAUDE_CODE_USE_ANTHROPIC_AWS', ANTHROPIC_GOOGLE_CLOUD_BASE_URL: 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
 };
-test('a preview names a cloud provider\'s own address among those that change where a run\'s requests go, only where the run\'s environment chooses that provider', () => {
-  for (const [address, own] of Object.entries(PROVIDER_ADDRESSES)) {
+test('a preview names a cloud provider\'s own address, or the resource its address is built from, among those that change where a run\'s requests go, only where the run\'s environment chooses that provider', () => {
+  for (const [address, own] of Object.entries(PROVIDER_ENDPOINTS)) {
     const env = { [address]: 'https://the-value-of-it.example' };
     assert.deepEqual(named(env), [[], []], `${address} alone`);
     assert.deepEqual(named({ ...env, [own]: '1' }), [[own], [address]], `${address} with ${own}`);
     assert.ok(!JSON.stringify(previewWith({ ...env, [own]: '1' })).includes('the-value-of-it'), `${address}: its name and no value`);
-    for (const other of Object.values(PROVIDER_ADDRESSES).filter((s) => s !== own)) assert.deepEqual(named({ ...env, [other]: '1' }), [[other], []], `${address} with ${other}`);
+    for (const other of Object.values(PROVIDER_ENDPOINTS).filter((s) => s !== own)) assert.deepEqual(named({ ...env, [other]: '1' }), [[other], []], `${address} with ${other}`);
     assert.deepEqual([named({ ...env, [own]: '' }), named({ [address]: '', [own]: '1' })], [[[], []], [[own], []]], `${address}, one of the two empty`);
   }
   // Every one at once, after the gateway's, and as Windows spells them.
-  const all = { ...Object.fromEntries(Object.entries(PROVIDER_ADDRESSES).flatMap(([address, own]) => [[address, 'x'], [own, '1']])), ANTHROPIC_BASE_URL: 'x' };
-  assert.deepEqual(named(all)[1], ['ANTHROPIC_BASE_URL', ...Object.keys(PROVIDER_ADDRESSES)]);
+  const all = { ...Object.fromEntries(Object.entries(PROVIDER_ENDPOINTS).flatMap(([address, own]) => [[address, 'x'], [own, '1']])), ANTHROPIC_BASE_URL: 'x' };
+  assert.deepEqual(named(all)[1], ['ANTHROPIC_BASE_URL', ...Object.keys(PROVIDER_ENDPOINTS)]);
+  // A project or a workspace is no part of the host, and a region only picks among the provider's own: none is named.
+  assert.deepEqual(named({ CLAUDE_CODE_USE_VERTEX: '1', CLAUDE_CODE_USE_ANTHROPIC_AWS: '1', ANTHROPIC_VERTEX_PROJECT_ID: 'x', ANTHROPIC_AWS_WORKSPACE_ID: 'x', CLOUD_ML_REGION: 'x', AWS_REGION: 'x' })[1], []);
   const mixed = { Anthropic_Vertex_Base_Url: 'x', Claude_Code_Use_Vertex: '1' };
   assert.deepEqual(['win32', 'linux'].map((platform) => namedOn(platform, mixed)), [[['CLAUDE_CODE_USE_VERTEX'], ['ANTHROPIC_VERTEX_BASE_URL']], [[], []]]);
 });
 
-test('a provider switched off by its value, as Claude Code reads it, is not named, nor its key or its address; whatever sets a variable for a program still sees it by its name', () => {
+// The off values, in any letter case, are Claude Code's (GROUND-TRUTH §8). That blanks around one change nothing is not
+// documented: it is read so here.
+test('a provider switched off by its value is not named, nor its key or its address; whatever sets a variable for a program still sees it by its name', () => {
   const switches = CREDENTIAL_VARS.filter((name) => name.startsWith('CLAUDE_CODE_USE_'));
-  const beside = (own) => Object.fromEntries([...Object.keys(PROVIDER_KEYS).filter((key) => PROVIDER_KEYS[key].includes(own)), ...Object.keys(PROVIDER_ADDRESSES).filter((a) => PROVIDER_ADDRESSES[a] === own)].map((name) => [name, 'x']));
+  const beside = (own) => Object.fromEntries([...Object.keys(PROVIDER_KEYS).filter((key) => PROVIDER_KEYS[key].includes(own)), ...Object.keys(PROVIDER_ENDPOINTS).filter((a) => PROVIDER_ENDPOINTS[a] === own)].map((name) => [name, 'x']));
   const partner = { ANTHROPIC_BASE_URL: 'x' };        // the gateway switch counts beside it alone
   for (const own of switches) {
     const env = { ...beside(own), ...partner };

@@ -381,18 +381,25 @@ const COUNTS_BESIDE = Object.freeze({
   CLAUDE_CODE_USE_GATEWAY: ['ANTHROPIC_BASE_URL'],
 });
 /**
- * A cloud provider's own address, and the switch that chooses that provider: beside it the provider's requests go there,
- * alone it is not used (GROUND-TRUTH §8). It signs nothing in, so it is no credential variable.
+ * What says where a cloud provider's requests go, each with the switch that chooses that provider (GROUND-TRUTH §8): the
+ * provider's own address, and for Foundry also the resource whose name Claude Code builds that address from (it takes one
+ * of the two). A project or a workspace is no part of the host and a region only picks among the provider's own, so none
+ * is here. That one of these alone is not used is inferred: the documentation gives each beside its switch and does not
+ * say what it does without. They sign nothing in, so they are no credential variables.
  */
-const PROVIDER_ADDRESS = Object.freeze({
+const PROVIDER_ENDPOINT = Object.freeze({
   ANTHROPIC_BEDROCK_BASE_URL: 'CLAUDE_CODE_USE_BEDROCK',
   ANTHROPIC_BEDROCK_MANTLE_BASE_URL: 'CLAUDE_CODE_USE_MANTLE',
   ANTHROPIC_VERTEX_BASE_URL: 'CLAUDE_CODE_USE_VERTEX',
   ANTHROPIC_FOUNDRY_BASE_URL: 'CLAUDE_CODE_USE_FOUNDRY',
+  ANTHROPIC_FOUNDRY_RESOURCE: 'CLAUDE_CODE_USE_FOUNDRY',
   ANTHROPIC_AWS_BASE_URL: 'CLAUDE_CODE_USE_ANTHROPIC_AWS',
   ANTHROPIC_GOOGLE_CLOUD_BASE_URL: 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
 });
-/** The values that switch a provider off, in any case and with blanks around them (GROUND-TRUTH §8). */
+/**
+ * The values that switch a provider off, in any letter case (GROUND-TRUTH §8). The documentation does not say whether
+ * Claude Code reads one with blanks around it as off: taking it so is this code's choice.
+ */
 const OFF = Object.freeze(['0', 'false', 'no', 'off']);
 /**
  * The variables set in `env` that a run may use before the folder's login, and those that change where its requests go or
@@ -405,12 +412,12 @@ function sendingVars(env) {
   const off = (key, value) => (win ? key.toUpperCase() : key).startsWith('CLAUDE_CODE_USE_') && OFF.includes(value.trim().toLowerCase());
   const set = Object.fromEntries(Object.entries(env).filter(([key, value]) => value && !off(key, value)));
   const names = credentialNames(set, { platform: win ? 'win32' : 'linux' });
-  // The organization and a provider's address are no credential variables, so they are looked for by their own names:
-  // without case on Windows.
+  // The organization and what says where a provider's requests go are no credential variables, so they are looked for by
+  // their own names: without case on Windows.
   const held = Object.keys(set).map((key) => (win ? key.toUpperCase() : key));
   const counts = (name) => !Object.hasOwn(COUNTS_BESIDE, name) || COUNTS_BESIDE[name].some((other) => held.includes(other));
-  const addresses = Object.keys(PROVIDER_ADDRESS).filter((name) => held.includes(name) && held.includes(PROVIDER_ADDRESS[name]));
-  return { credentials: names.filter((name) => !GATEWAY_VARS.includes(name) && counts(name)), gateway: [...names.filter((name) => GATEWAY_VARS.includes(name)), ...addresses] };
+  const endpoints = Object.keys(PROVIDER_ENDPOINT).filter((name) => held.includes(name) && held.includes(PROVIDER_ENDPOINT[name]));
+  return { credentials: names.filter((name) => !GATEWAY_VARS.includes(name) && counts(name)), gateway: [...names.filter((name) => GATEWAY_VARS.includes(name)), ...endpoints] };
 }
 
 /**
