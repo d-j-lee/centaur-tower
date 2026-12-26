@@ -11,7 +11,7 @@ import { tmpDir } from '../helpers.js';
 import { running, leftovers } from '../procs.js';
 import { locateClaude } from '../../src/assist/locate.js';
 import { assistArgv, runAssist, assistOnce, liveRuns, killAll, commandFor, previewOf } from '../../src/assist/run.js';
-import { CREDENTIAL_VARS } from '../../src/core/pilot/env.js';
+import { CREDENTIAL_VARS, allowListEnv, credentialNames, subtractEnv } from '../../src/core/pilot/env.js';
 import { DEFAULT_CONFIG } from '../../src/store/state.js';
 import { procStartOf, pidNamespace } from '../../src/store/index.js';
 
@@ -296,6 +296,13 @@ test('one run: the assisting session is told which state directory is in use (CE
 
 /** What a preview says of a run started with `env`. */
 const previewWith = (env, roots = []) => previewOf({ detail: { sessions: [], approvals: [] }, kind: 'fleet', now: 0, policy: policy(), env, roots });
+/** The variables it names: what may sign the run in, and what changes where its requests go; and those it names on another platform. */
+const named = (env) => { const p = previewWith(env); return [p.credentials, p.gateway]; };
+function namedOn(value, env) {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { ...platform, value });
+  try { return named(env); } finally { Object.defineProperty(process, 'platform', platform); }
+}
 
 test('a relative CLAUDE_CONFIG_DIR is the folder beside where this process runs: the preview names that one, and the run, which starts in a directory of its own, is given its whole path; an absolute one, an empty one and none are left as they are', async () => {
   const configDir = async (given) => {
@@ -359,12 +366,54 @@ test('a preview names the federation rule only beside the organization, and the 
   }
   // On Windows a variable's name has no case, whichever way the shell spelled it; elsewhere it is another variable.
   const mixed = { ANTHROPIC_FEDERATION_RULE_ID: 'x', Anthropic_Organization_Id: 'x' };
-  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
-  const on = (value) => {
-    Object.defineProperty(process, 'platform', { ...platform, value });
-    try { return previewWith(mixed).credentials; } finally { Object.defineProperty(process, 'platform', platform); }
-  };
-  assert.deepEqual([on('win32'), on('linux')], [['ANTHROPIC_FEDERATION_RULE_ID'], []]);
+  assert.deepEqual(['win32', 'linux'].map((platform) => namedOn(platform, mixed)[0]), [['ANTHROPIC_FEDERATION_RULE_ID'], []]);
+});
+
+// The address of a provider's own endpoint, and the switch that chooses that provider (GROUND-TRUTH §8).
+const PROVIDER_ADDRESSES = {
+  ANTHROPIC_BEDROCK_BASE_URL: 'CLAUDE_CODE_USE_BEDROCK', ANTHROPIC_BEDROCK_MANTLE_BASE_URL: 'CLAUDE_CODE_USE_MANTLE',
+  ANTHROPIC_VERTEX_BASE_URL: 'CLAUDE_CODE_USE_VERTEX', ANTHROPIC_FOUNDRY_BASE_URL: 'CLAUDE_CODE_USE_FOUNDRY',
+  ANTHROPIC_AWS_BASE_URL: 'CLAUDE_CODE_USE_ANTHROPIC_AWS', ANTHROPIC_GOOGLE_CLOUD_BASE_URL: 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
+};
+test('a preview names a cloud provider\'s own address among those that change where a run\'s requests go, only where the run\'s environment chooses that provider', () => {
+  for (const [address, own] of Object.entries(PROVIDER_ADDRESSES)) {
+    const env = { [address]: 'https://the-value-of-it.example' };
+    assert.deepEqual(named(env), [[], []], `${address} alone`);
+    assert.deepEqual(named({ ...env, [own]: '1' }), [[own], [address]], `${address} with ${own}`);
+    assert.ok(!JSON.stringify(previewWith({ ...env, [own]: '1' })).includes('the-value-of-it'), `${address}: its name and no value`);
+    for (const other of Object.values(PROVIDER_ADDRESSES).filter((s) => s !== own)) assert.deepEqual(named({ ...env, [other]: '1' }), [[other], []], `${address} with ${other}`);
+    assert.deepEqual([named({ ...env, [own]: '' }), named({ [address]: '', [own]: '1' })], [[[], []], [[own], []]], `${address}, one of the two empty`);
+  }
+  // Every one at once, after the gateway's, and as Windows spells them.
+  const all = { ...Object.fromEntries(Object.entries(PROVIDER_ADDRESSES).flatMap(([address, own]) => [[address, 'x'], [own, '1']])), ANTHROPIC_BASE_URL: 'x' };
+  assert.deepEqual(named(all)[1], ['ANTHROPIC_BASE_URL', ...Object.keys(PROVIDER_ADDRESSES)]);
+  const mixed = { Anthropic_Vertex_Base_Url: 'x', Claude_Code_Use_Vertex: '1' };
+  assert.deepEqual(['win32', 'linux'].map((platform) => namedOn(platform, mixed)), [[['CLAUDE_CODE_USE_VERTEX'], ['ANTHROPIC_VERTEX_BASE_URL']], [[], []]]);
+});
+
+test('a provider switched off by its value, as Claude Code reads it, is not named, nor its key or its address; whatever sets a variable for a program still sees it by its name', () => {
+  const switches = CREDENTIAL_VARS.filter((name) => name.startsWith('CLAUDE_CODE_USE_'));
+  const beside = (own) => Object.fromEntries([...Object.keys(PROVIDER_KEYS).filter((key) => PROVIDER_KEYS[key].includes(own)), ...Object.keys(PROVIDER_ADDRESSES).filter((a) => PROVIDER_ADDRESSES[a] === own)].map((name) => [name, 'x']));
+  const partner = { ANTHROPIC_BASE_URL: 'x' };        // the gateway switch counts beside it alone
+  for (const own of switches) {
+    const env = { ...beside(own), ...partner };
+    for (const off of ['0', 'false', 'no', 'off', 'FALSE', 'Off', 'nO', ' 0 ', '\tfalse', 'off ']) {
+      assert.deepEqual(named({ ...env, [own]: off }), [[], ['ANTHROPIC_BASE_URL']], `${own}=${JSON.stringify(off)}`);
+    }
+    for (const on of ['1', 'true', 'yes', 'on', '00', 'none', 'false?']) assert.ok(named({ ...env, [own]: on })[0].includes(own), `${own}=${on}`);
+  }
+  // Another switch of the same key still counts, and only a switch is read by its value: a key may be any text.
+  assert.deepEqual(named({ AWS_BEARER_TOKEN_BEDROCK: 'x', ANTHROPIC_BEDROCK_BASE_URL: 'x', CLAUDE_CODE_USE_BEDROCK: '0', CLAUDE_CODE_USE_MANTLE: '1' }), [['CLAUDE_CODE_USE_MANTLE', 'AWS_BEARER_TOKEN_BEDROCK'], []]);
+  assert.deepEqual(named({ ANTHROPIC_API_KEY: '0', ANTHROPIC_BASE_URL: 'no' }), [['ANTHROPIC_API_KEY'], ['ANTHROPIC_BASE_URL']]);
+  const mixed = { claude_code_use_foundry: 'False', ANTHROPIC_FOUNDRY_API_KEY: 'x', ANTHROPIC_FOUNDRY_BASE_URL: 'x' };
+  assert.deepEqual(namedOn('win32', mixed), [[], []]);
+  // What a run is given and what is kept from one go by the name, whatever the value (GROUND-TRUTH §8).
+  const contract = { platform: 'linux', configDir: '/home/me/.claude-work', centaurHome: '/home/me/.centaur' };
+  for (const own of switches) {
+    assert.deepEqual(credentialNames({ [own]: '0' }, contract), [own]);
+    assert.deepEqual(allowListEnv({ [own]: '0' }, contract), { refused: 'pilot_env_credential', names: [own] });
+    assert.ok(!Object.hasOwn(subtractEnv({ [own]: '0' }, contract), own), own);
+  }
 });
 
 test('one run: its owner\'s pid file lies beside its directory, never in it, and the record is kept once', async () => {

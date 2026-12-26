@@ -381,18 +381,36 @@ const COUNTS_BESIDE = Object.freeze({
   CLAUDE_CODE_USE_GATEWAY: ['ANTHROPIC_BASE_URL'],
 });
 /**
+ * A cloud provider's own address, and the switch that chooses that provider: beside it the provider's requests go there,
+ * alone it is not used (GROUND-TRUTH §8). It signs nothing in, so it is no credential variable.
+ */
+const PROVIDER_ADDRESS = Object.freeze({
+  ANTHROPIC_BEDROCK_BASE_URL: 'CLAUDE_CODE_USE_BEDROCK',
+  ANTHROPIC_BEDROCK_MANTLE_BASE_URL: 'CLAUDE_CODE_USE_MANTLE',
+  ANTHROPIC_VERTEX_BASE_URL: 'CLAUDE_CODE_USE_VERTEX',
+  ANTHROPIC_FOUNDRY_BASE_URL: 'CLAUDE_CODE_USE_FOUNDRY',
+  ANTHROPIC_AWS_BASE_URL: 'CLAUDE_CODE_USE_ANTHROPIC_AWS',
+  ANTHROPIC_GOOGLE_CLOUD_BASE_URL: 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
+});
+/** The values that switch a provider off, in any case and with blanks around them (GROUND-TRUTH §8). */
+const OFF = Object.freeze(['0', 'false', 'no', 'off']);
+/**
  * The variables set in `env` that a run may use before the folder's login, and those that change where its requests go or
- * what they carry, by name: an empty one is not set.
+ * what they carry, by name: an empty one is not set, nor is a switch whose value says off. The value is read here alone:
+ * what a program is given goes by the name (core/pilot/env.js).
  * @returns {{credentials:string[], gateway:string[]}}
  */
 function sendingVars(env) {
-  const set = Object.fromEntries(Object.entries(env).filter(([, value]) => value));
   const win = process.platform === 'win32';
+  const off = (key, value) => (win ? key.toUpperCase() : key).startsWith('CLAUDE_CODE_USE_') && OFF.includes(value.trim().toLowerCase());
+  const set = Object.fromEntries(Object.entries(env).filter(([key, value]) => value && !off(key, value)));
   const names = credentialNames(set, { platform: win ? 'win32' : 'linux' });
-  // The organization is no credential variable, so it is looked for by its own name: without case on Windows.
+  // The organization and a provider's address are no credential variables, so they are looked for by their own names:
+  // without case on Windows.
   const held = Object.keys(set).map((key) => (win ? key.toUpperCase() : key));
   const counts = (name) => !Object.hasOwn(COUNTS_BESIDE, name) || COUNTS_BESIDE[name].some((other) => held.includes(other));
-  return { credentials: names.filter((name) => !GATEWAY_VARS.includes(name) && counts(name)), gateway: names.filter((name) => GATEWAY_VARS.includes(name)) };
+  const addresses = Object.keys(PROVIDER_ADDRESS).filter((name) => held.includes(name) && held.includes(PROVIDER_ADDRESS[name]));
+  return { credentials: names.filter((name) => !GATEWAY_VARS.includes(name) && counts(name)), gateway: [...names.filter((name) => GATEWAY_VARS.includes(name)), ...addresses] };
 }
 
 /**
