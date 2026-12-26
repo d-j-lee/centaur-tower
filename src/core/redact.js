@@ -678,7 +678,10 @@ function givenPassword(text, from, last = true) {
 function givenValue(text, name, from) {
   if (!CREDENTIAL_NAME.test(name) || COUNTER_KEY.test(name)) return null;
   const [start, to, inQuotes] = argument(text, from);
-  if (inQuotes) return to === REST || (to - start >= MIN_SECRET && !isPlaceholder(text.slice(start, to))) ? [start, to] : null;
+  if (inQuotes) {
+    if (/[ \t]/.test(text[start] ?? '')) return null;      // as in quoted()
+    return to === REST || (to - start >= MIN_SECRET && !isPlaceholder(text.slice(start, to))) ? [start, to] : null;
+  }
   SETX_VALUE.lastIndex = from;
   const value = withoutTrailingPunctuation(SETX_VALUE.exec(text)[0]);
   return value.length < MIN_SECRET || isPlaceholder(value) || NOT_A_VALUE.test(value) || FLAG_NOUN.test(value) ? null : [from, from + value.length];

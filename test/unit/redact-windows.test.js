@@ -28,13 +28,14 @@ test('setx NAME value: masked when the name is a credential\'s, by the judgement
   assert.equal(redact('setx DB_PASSWORD "two words 1"'), `setx DB_PASSWORD "${MASK}"`);
   // Name by name and value by value, setx reads as an assignment does.
   for (const name of ['DB_PASSWORD', 'my-secret', 'TOKEN', 'max_tokens', 'MAX_TOKENS', 'PATH', 'NODE_ENV', 'PASS', 'SecretaryName']) {
-    for (const value of ['S3cr3t!x9', '123456', 'abc12', 'true', 'undefined', '%DB%', '$DB', '${DB:-x}', '<your password>', 'xxxxxxxx', 'S3cr3t!x9,', '"S3cr3t!x9"', '"abc12"', '"%DB%"', 'C:\\keys\\a.txt']) {
+    for (const value of ['S3cr3t!x9', '123456', 'abc12', 'true', 'undefined', '%DB%', '$DB', '${DB:-x}', '<your password>', 'xxxxxxxx', 'S3cr3t!x9,', '"S3cr3t!x9"', '"abc12"', '"%DB%"', '" S3cr3t!x9"', 'C:\\keys\\a.txt']) {
       assert.equal(redact(`setx ${name} ${value}`), `setx ${redact(`${name}=${value}`).replace('=', ' ')}`, `${name} ${value}`);
     }
   }
   keeps([
     'setx PATH "%PATH%;C:\\tools\\bin"', 'setx JAVA_HOME "C:\\Program Files\\Java\\jdk-21" /M', 'setx CENTAUR_HOME D:\\centaur-state', 'setx DB_PASSWORD', 'setx DB_PASSWORD ""',
     'setx DB_PASSWORD /k HKLM\\Soft', 'Use setx to set the password permanently.', 'setx API_TOKEN values are kept in the registry', 'resetx DB_PASSWORD S3cr3t!x9', 'setx은 새 터미널부터 적용된다. DB_PASSWORD 같은 비밀은 넣지 않는다.',
+    'exec("setx DB_PASSWORD " + password + " /m")',         // the command put together in code: that quote closes a string
   ]);
 });
 
@@ -190,7 +191,6 @@ test('Windows commands: a quote doubled in a string, or written after a backtick
   assert.equal(redact('ConvertTo-SecureString "S3cr3t`"x9!" -AsPlainText'), `ConvertTo-SecureString "${MASK}" -AsPlainText`);
   assert.equal(redact('cmdkey /add:srv "/pass:S3cr3t""x9!" /user:bob'), `cmdkey /add:srv "/pass:${MASK}" /user:bob`);
   assert.equal(redact('powershell -c "sqlcmd -S db -P "S3cr3t!x9""\nnext "line"'), `powershell -c "sqlcmd -S db -P "${MASK}""\nnext "line"`, 'not when no quote of the same line closes the string after it');
-  assert.equal(redact('setx DB_PASSWORD " S3cr3t!x9"'), `setx DB_PASSWORD "${MASK}"`);
   keeps(['setx DB_PASSWORD "a""b"', '[Environment]::SetEnvironmentVariable("DB_PASSWORD","%PW%")']);
 });
 
