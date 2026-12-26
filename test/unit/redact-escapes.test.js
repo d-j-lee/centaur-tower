@@ -22,7 +22,7 @@ const TOKENS = {
 /** Secrets known by what stands around them, and the commands that take one: ▮ is the secret. */
 const PLACES = [
   glue('hooks.slack', '.com/serv', 'ices/▮'), 'Authorization: Basic ▮', 'https://me:▮@h.example/x', 'machine h.example login bob password ▮',
-  'curl -u me:▮ h.local/x', 'http -a me:▮ h.local/x', 'mysql -u root -p▮ shop', 'mariadb-dump -p▮ shop', 'sshpass -p ▮ ssh h', 'docker login -u me -p ▮ r.example', 'vault login ▮', 'aws configure set aws_secret_access_key ▮',
+  'curl -u me:▮ h.local/x', 'http -a me:▮ h.local/x', 'mysql -u root -p▮ shop', 'mariadb-dump -p▮ shop', 'sshpass -p ▮ ssh h', 'docker login -u me -p ▮ r.example', 'podman login -u me -p ▮ r.example', 'vault login ▮', 'aws configure set aws_secret_access_key ▮',
   'setx DB_PASSWORD ▮', 'SetEnvironmentVariable("DB_PASSWORD","▮")', 'ConvertTo-SecureString ▮ -AsPlainText', 'sqlcmd -S db -U sa -P ▮', 'osql -P ▮', 'cmdkey /add:s /user:b /pass:▮', 'net user bob ▮ /add', 'psexec -u bob -p ▮ cmd', 'az login -u app -p ▮',
   '--token ▮', '--password "▮"', 'DB_PASSWORD=▮', 'password: ▮',
 ];
