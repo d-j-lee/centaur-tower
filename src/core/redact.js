@@ -621,6 +621,15 @@ const notTyped = (word) => !/[A-Za-z0-9]/.test(word) && (word.length < MIN_SECRE
 const WORD_AFTER = /[ \t]+[A-Za-z]/y;
 /** A word of a sentence or a number of one, not a password: no digit or sign in it, digits with separators, or an address. */
 const proseWord = (word) => /^[^\d!@#$%^&*+=?~|\\_]*$/.test(word) || (/^[\d.,:%+$-]+$/.test(word) && /\D/.test(word)) || /^\w+:\/\//.test(word);
+// What stands after "net user NAME" may be a word of a sentence although it holds a digit. It is one when no option of the
+// command follows and it is the name of a file (accounts_2026.csv로) — or a plain name in a sentence that goes on: a Hangul
+// particle is glued to it (Windows11에서) or a word follows, and the word in the account's place is the sentence's as well
+// (on, 명령이). Everything else is masked: the same name after an account, at the end of a line, or before an option.
+const FILE_NAME = /^[\w가-힣./\\:-]+\.(?:txt|csv|log|md|json|xml|html?|ya?ml|ini|conf|cfg|reg|ps1|bat|cmd|vbs|sh|py|js|sql|xlsx?|docx?|pdf|zip|exe|msi)[가-힣]*$/i;
+const PLAIN_NAME = /^[\w./\\:-]+[가-힣]*$/;
+const SENTENCE_BEFORE = /^(?:in|on|at|to|of|by|for|from|with|and|or|as|is|was)$|(?:[을를은는이가에의로와과도]|대신|[가-힣]:)$/i;
+const SENTENCE_AFTER = /[.,;:)]*[ \t]+[A-Za-z가-힣]/y;
+const nameInSentence = (word, before, text, to) => FILE_NAME.test(word) || (SENTENCE_BEFORE.test(before) && PLAIN_NAME.test(word) && (/[가-힣]$/.test(word) || testAt(SENTENCE_AFTER, text, to)));
 const testAt = (re, text, at) => { re.lastIndex = at; return re.test(text); };
 
 /**
@@ -705,11 +714,11 @@ const WINDOWS = [
   }],
   // net user NAME value [/options]. The words are those of a sentence as well ("net user growth was strong"): one that
   // could stand in it is a password only when the command's options, and no more words, come after it.
-  [new RegExp(`(?<![\\w.-])net${EXE}${NEXT}user(?:${NEXT}/${ARG}){0,8}${NEXT}(?![/<>])${ARG}${NEXT}(?![/<>])`, 'gi'), (text, from) => {
+  [new RegExp(`(?<![\\w.-])net${EXE}${NEXT}user(?:${NEXT}/${ARG}){0,8}${NEXT}(?![/<>])(${ARG})${NEXT}(?![/<>])`, 'gi'), (text, from, m) => {
     const given = givenPassword(text, from, false);
     if (!given || given[0] !== from) return given;          // nothing there, or in quotes
     const word = text.slice(...given);
-    return (word.length < MIN_SECRET || proseWord(word)) && !testAt(SWITCHES, text, given[1]) ? null : given;
+    return (word.length < MIN_SECRET || proseWord(word) || nameInSentence(word, m[1], text, given[1])) && !testAt(SWITCHES, text, given[1]) ? null : given;
   }],
   // PsExec [\\host | @file] [its options] -p value program …
   [new RegExp(`(?<![\\w-])psexec(?:64)?${EXE}(?:${NEXT}(?:(?:\\\\\\\\|@)${ARG}|[/-](?:[uwrnag]${NEXT}(?![/-])${ARG}|i(?!\\S)(?:${NEXT}\\d+(?!\\S))?|(?![uwrnagip](?!\\S))${ARG}))){0,16}${NEXT}[/-]p${NEXT}`, 'gi'), (text, from) => givenPassword(text, from, false)],
