@@ -318,7 +318,7 @@ export class Desk {
     this.waiters = new Map();
     this.waiting = 0;
     this.unwritten = [];                // decided approvals the journal still owes a line, oldest first
-    this.unowned = new Set();           // sessions whose files takeOwnership() has not written yet, the next to try first
+    this.unowned = new Set();           // sessions whose files are still to be written (takeOwnership(), owe()), the next to try first
     this.watchingAt = 0;
     this.notifiedAt = 0;                // the last beat of a hidden tab with notifications on (D90)
     this.presence = new Map();          // actor → { kind, label, at, notifiedAt }, oldest beat first
@@ -463,16 +463,23 @@ export class Desk {
   }
 
   /**
-   * Writes the sessions takeOwnership() has not written yet, until `fails` of them could not be: each goes behind the
-   * others, and its failure stands in the state's write health until it is written. The tower calls it on every heartbeat,
+   * This session's file could not be written (`err`): it is tried again on every heartbeat (own()), behind the others that
+   * wait for one, and the failure stands in the state's write health until it is written.
+   */
+  owe(sessionId, err) {
+    this.unowned.delete(sessionId);
+    this.unowned.add(sessionId);
+    this.state.noteWrite(ownedFile(sessionId), err);
+  }
+
+  /**
+   * Writes the sessions still to be written, until `fails` of them could not be. The tower calls it on every heartbeat,
    * for one: a file another program holds takes 0.2 s, which no hook that waits for a decision is made to wait.
    */
   own(fails) {
     for (const sessionId of [...this.unowned]) {
       try { this.persist(sessionId); } catch (err) {
-        this.unowned.delete(sessionId);
-        this.unowned.add(sessionId);
-        this.state.noteWrite(ownedFile(sessionId), err);
+        this.owe(sessionId, err);
         fails -= 1;
         if (fails <= 0) return;
       }

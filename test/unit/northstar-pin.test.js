@@ -175,6 +175,24 @@ test('a directive the tower cannot note as handed out, on a full disk, goes with
   }
 });
 
+test('while a hand-over cannot be written down, every prompt still gets the pinned goal and the directive waits; the failure stands in the tower\'s write health until the file is written, and the directive goes once', async (t) => {
+  const e = await env(t, { config: { northStar: { everyPrompts: 1 } } });
+  e.desk.setNorthStar(SID, PIN);
+  await prompts(e, 1);
+  const d = e.desk.queueDirective(SID, '테스트부터 돌려줘');
+  /** What a prompt is given: the goal, the directive. */
+  const given = async (prompt) => { const text = said(await e.run({ hook_event_name: 'UserPromptSubmit', prompt })) ?? ''; return [text.includes(PIN), text.includes(`[centaur:directive:${d.id}]`)]; };
+  const health = () => { const { writable, lastError } = e.state.writeHealth(); return [writable, lastError?.startsWith(`sessions/${SID}/directives.json: ENOSPC`) ?? null]; };
+  stuck(t, e.state, 'directives.json');
+  for (const p of ['p1', 'p2']) assert.deepEqual([await given(p), e.desk.getDirective(SID, d.id).status, health()], [[true, false], 'pending', [false, true]], p);
+  e.desk.own(1);
+  assert.deepEqual(health(), [false, true], 'the tower\'s next beat, still no room');
+  t.mock.restoreAll();
+  e.desk.own(1);
+  assert.deepEqual(health(), [true, null], 'the first beat with room writes it');
+  assert.deepEqual([await given('p3'), await given('p4')], [[true, true], [true, false]]);
+});
+
 test('the note of a compaction\'s focus that cannot be cleared stops nothing after it: what it says stands, and the failure is logged', async (t) => {
   const e = await env(t, { config: { northStar: { onCompact: true } } });
   e.desk.setNorthStar(SID, PIN);
