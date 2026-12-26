@@ -154,18 +154,16 @@ const TELEGRAM = String.raw`(?<=(?<![A-Za-z0-9])(?:bot)?)\d{6,16}:AA[A-Za-z0-9_-
 const heads = (rows) => rows.map(([head]) => head).join('|');
 const HEADED_TOKEN = new RegExp(`(?<![A-Za-z0-9])(?:${[...HEADED, ...HEADED_BARE].map(([head, tail]) => head + tail).join('|')})|${TELEGRAM}`, 'g');
 // Tried at every character, so many heads cost as much as a quarter of all the other rules. Whether one of them stands
-// in the text at all is asked first, at the few places a long run follows "_", "-" or ".": a text without one is not read.
-const HEAD_HINT = new RegExp(`[_.-](?=[A-Za-z0-9+/=_-]{16})(?<=${heads(HEADED)})|${heads(HEADED_BARE)}|:AA`);
+// in the text at all, with a long run after it, is asked first: a text without one is not read.
+const HEAD_HINT = new RegExp(`[_.-](?=[A-Za-z0-9+/=_-]{16})(?<=${heads(HEADED)})|(?:${heads(HEADED_BARE)}|:AA)(?=[A-Za-z0-9=_-]{16})`);
 
 // Secrets recognisable by where they sit. Each keeps what is around the secret, so the text still reads.
 // They start as the tokens do: after anything but a letter or a digit.
 const SLACK_WEBHOOK = /(?<![A-Za-z0-9])(hooks\.slack\.com\/services\/)[A-Za-z0-9_/-]+/g;
 const BASIC_AUTH = /(?<![A-Za-z0-9])(Authorization\\*["']?\s*[:=]\s*\\*["']?Basic\s+)([A-Za-z0-9+/_-]{6,}={0,2})/gi;
-// scheme://user:password@host — the password runs to the last @ before the path.
-const URL_PASSWORD = /(?<![A-Za-z0-9])([a-z][a-z0-9+.-]{1,30}:\/\/[^\s:@/?#"']{0,256}:)([^\s/?#"']{1,512})(?=@)/gi;
-// Tried at every letter, that rule took a quarter of the time of all of them. It needs an @ in the run after "://", which
-// is asked first: a text without one is not read.
-const URL_AT = /:\/\/[^\s/?#"']*@/;
+// scheme://user:password@host — the password runs to the last @ before the path. The match starts at "://" and looks back
+// for the scheme: started at every letter that could begin one, this rule took a quarter of the time of all of them.
+const URL_PASSWORD = /(:\/\/(?<=(?<![A-Za-z0-9])[a-z][a-z0-9+.-]{1,30}:\/\/)[^\s:@/?#"']{0,256}:)([^\s/?#"']{1,512})(?=@)/gi;
 // A .netrc entry written on one line: machine <host>, then login, account or port, then password
 // <password>. The host has a dot in it, or a login follows it: "machine learning password strength" is prose.
 const NETRC = /(\bmachine[ \t]+(?:[^\s.]*\.\S*|\S+(?=[ \t]+(?:login|account|port)[ \t]))(?:[ \t]+(?:login|account|port)[ \t]+\S+)*[ \t]+password[ \t]+["']?)([^\s"'`]+)/g;
@@ -804,7 +802,7 @@ const FIRST = [
   ...TOKENS.map((re) => step((text) => spansOf(re, text))),
   step((text) => spansOf(SLACK_WEBHOOK, text, (m) => [m.index + m[1].length, m.index + m[0].length])),
   step((text) => spansOf(BASIC_AUTH, text, (m) => secretAt(m, m[1].length, m[2]))),
-  step((text) => (URL_AT.test(text) ? spansOf(URL_PASSWORD, text, (m) => secretAt(m, m[1].length, m[2])) : [])),
+  step((text) => spansOf(URL_PASSWORD, text, (m) => secretAt(m, m[1].length, m[2]))),
   step((text) => spansOf(NETRC, text, (m) => wordAt(m, m[1].length, m[2]))),
   FLAGS,
   step(keyedValues),

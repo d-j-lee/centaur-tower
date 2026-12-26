@@ -149,6 +149,15 @@ test('named tokens: any text is read without a throw — lone surrogates, NUL, a
   assert.ok(redact(line) === `${'x'.repeat(2_000_000)} ${MASK}`, 'the token at the end of the line is masked, and only it');
 });
 
+test('an address with a password in it: the scheme before :// is looked for backwards, and starts where a token may', () => {
+  const pw = 'hunter2hunter2';
+  for (const scheme of ['https', 'ab', 'git+ssh', 'x-http.v2', 'SMTP', 'x'.repeat(31), 'mcp__https', '첫https', '(postgres']) {
+    assert.equal(redact(`to ${scheme}://me:${pw}@h.example/x`), `to ${scheme}://me:${MASK}@h.example/x`, scheme);
+    assert.equal(redact(`${scheme}://me:${pw}@h ${scheme}://:${pw}@@h`), `${scheme}://me:${MASK}@h ${scheme}://:${MASK}@h`, `${scheme}, twice`);
+  }
+  for (const text of [`://me:${pw}@h`, `a://me:${pw}@h`, `7https://me:${pw}@h`, `${'x'.repeat(32)}://me:${pw}@h`, `https:/me:${pw}@h`, `https://h/me:${pw}@h`, `https://me:${pw}/h`]) assert.equal(redact(text), text, text);
+});
+
 test('a text too long for a pattern to be read through is masked whole: no text makes masking throw', () => {
   // V8 gives a pattern so much room to go back over what it matched, and a run of millions of characters takes more.
   for (const text of [`sk-${'a'.repeat(12_000_000)}`, `gsk_${'a'.repeat(12_000_000)}`, `sshpass ${'-a '.repeat(8_000_000)}`]) {
