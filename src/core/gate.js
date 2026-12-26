@@ -132,6 +132,12 @@ function whatIf({ argv, quoted }) {
   }
   return false;
 }
+/**
+ * Does a cmdlet the rules ask about by its name alone run here, and not as its dry run? A quoted name is a string where nothing runs
+ * it: alone (`'Clear-Disk' | Get-Help`), in a list, as a switch's clause or a table's key. The reader leaves out the `&` that runs one,
+ * so what tells is what stands around the name: parameters behind it (`& 'Clear-Disk' -Number 1`), or a pipe into it, which feeds no string.
+ */
+const runsCmdlet = (c) => !(c.quoted.has(0) && !c.feeding.length && /^[,{=]/.test(c.argv[1] ?? ',')) && !whatIf(c);
 // cmd's removers take their switches alone or glued together (`/s/q`), each `/` doubled as Git Bash has it written (`//s`):
 // RD and RMDIR take /S and /Q; DEL and ERASE take /P, /F, /S, /Q and /A with the attributes it selects (`/a:h`, `/a-r`, `/ahs`).
 const RD_SWITCHES = /^(?:\/\/?[sq?])+$/i;
@@ -262,8 +268,8 @@ function storageDeletes({ name, sub, rest, valued }) {
   return name === 'gcloud' && sub === 'storage' && rest[0] === 'rm' && (/[rR]/.test(letters(rest)) || flag(rest, '--recursive'));
 }
 
-/** PowerShell's cmdlets that erase a disk and a volume. */
-const DISK_CMDLETS = set('clear-disk format-volume');
+/** PowerShell's cmdlets that erase a disk and a volume; Windows' Storage module lists Initialize-Volume as an alias. */
+const DISK_CMDLETS = set('clear-disk format-volume initialize-volume');
 /** dd onto a device node — not onto the ones that are only sinks and streams. */
 const DISK = /^of=\/dev\/(?!(?:null|zero|full|stdout|stderr|tty|u?random)$|fd\/|shm\/|pts\/)/;
 
@@ -891,9 +897,9 @@ const SHELL_RULES = [
   { id: 'discard-changes', tools: set('git'), why: 'Uncommitted changes or a branch would be lost.', test: discards },
   { id: 'recursive-delete', tools: new Set([...DELETERS, 'find', 'rimraf', 'rsync', 'robocopy', 'aws', 'gsutil', 'gcloud', 'remove-s3bucket']), why: 'Deletes files in a way that cannot be undone.',
     test: (c) => recursiveDelete(c) || syncDeletes(c) || mirrors(c) || storageDeletes(c)
-      || (c.name === 'remove-s3bucket' && !whatIf(c)) },                     // AWS Tools for PowerShell: aws s3 rb
+      || (c.name === 'remove-s3bucket' && runsCmdlet(c)) },                  // AWS Tools for PowerShell: aws s3 rb
   { id: 'recursive-delete', tools: new Set(['dd', 'mkfs', ...DISK_CMDLETS]), why: 'Overwrites a whole disk or partition.',
-    test: (c) => (c.name === 'dd' ? c.argv.some((w) => DISK.test(w)) : DISK_CMDLETS.has(c.name) ? !whatIf(c) : !asksHelp(c)) },
+    test: (c) => (c.name === 'dd' ? c.argv.some((w) => DISK.test(w)) : DISK_CMDLETS.has(c.name) ? runsCmdlet(c) : !asksHelp(c)) },
   { id: 'merge-pr', tools: set('gh'), why: 'Merges a pull request into its base branch.', test: (c) => c.name === 'gh' && c.sub === 'pr' && operands(c.rest, c.valued)[0] === 'merge' && !asksHelp(c) },
   { id: 'publish', tools: set('npm pnpm yarn cargo twine gh docker'), why: 'Publishes a package, image or release to the outside world.',
     test: (c) => !asksHelp(c) && ((((c.sub === 'publish' && ['npm', 'pnpm', 'yarn', 'cargo'].includes(c.name)) || (c.name === 'yarn' && c.sub === 'npm' && c.rest[0] === 'publish')) && !dryRun(c.rest))
@@ -904,7 +910,7 @@ const SHELL_RULES = [
       || (c.name === 'kubectl' && c.sub === 'delete' && !dryRun(c.rest)) || (c.name === 'helm' && ['uninstall', 'delete', 'del', 'un'].includes(c.sub) && !dryRun(c.rest))
       || (c.name === 'docker' && (c.sub === 'system' || c.sub === 'volume') && operands(c.rest)[0] === 'prune')
       || ((c.name === 'gcloud' || c.name === 'az') && cloudDeletes(c))
-      || (c.name === 'remove-azresourcegroup' && !whatIf(c))                 // Azure PowerShell: az group delete
+      || (c.name === 'remove-azresourcegroup' && runsCmdlet(c))              // Azure PowerShell: az group delete
       || (c.name === 'aws' && /^(?:(?:batch-)?delete-|terminate-instances$)/.test(awsAction(c)) && !dryRun(c.rest))) },
   // The statement can stand among the client's own words, in a heredoc or here-string, or come down a pipe.
   { id: 'drop-data', tools: new Set([...DB_CLIENTS, ...DB_CARRIERS]), why: 'Deletes data.',

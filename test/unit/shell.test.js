@@ -1703,8 +1703,9 @@ test('gate: the PowerShell cmdlets that wipe a disk, a volume, an Azure resource
   const rows = [
     // [command, rule or null]
     ['Clear-Disk -Number 1 -RemoveData', 'recursive-delete'], ['clear-disk 1 -removedata -removeoem -Confirm:$false', 'recursive-delete'], ['Get-Disk 1 | Clear-Disk -RemoveData', 'recursive-delete'],
-    ['Storage\\Clear-Disk -Number 1 -RemoveData', 'recursive-delete'], ['Format-Volume -DriveLetter D', 'recursive-delete'], ['FORMAT-VOLUME -DriveLetter D -FileSystem NTFS -Force', 'recursive-delete'],
+    ['Storage\\Clear-Disk -Number 1 -RemoveData', 'recursive-delete'], ['Format-Volume -DriveLetter D', 'recursive-delete'], ['Format-Volume', 'recursive-delete'], ['FORMAT-VOLUME -DriveLetter D -FileSystem NTFS -Force', 'recursive-delete'],
     ['New-Partition -DiskNumber 1 -UseMaximumSize | Format-Volume', 'recursive-delete'], ['$v = Format-Volume -DriveLetter D', 'recursive-delete'],
+    ['Initialize-Volume -DriveLetter D -FileSystem NTFS -Confirm:$false', 'recursive-delete'], ['Initialize-Volume -DriveLetter D -WhatIf', null],
     ['Remove-AzResourceGroup -Name rg1 -Force', 'infra-destroy'], ['remove-azresourcegroup rg1', 'infra-destroy'], ['Az.Resources\\Remove-AzResourceGroup -Name rg1 -Force -AsJob', 'infra-destroy'],
     ['Get-AzResourceGroup -Name "rg-*" | Remove-AzResourceGroup -Force', 'infra-destroy'], ['Get-AzResourceGroup | ForEach-Object { Remove-AzResourceGroup -Name $_.ResourceGroupName -Force }', 'infra-destroy'],
     // a bucket is removed as aws s3 rb removes one, which asks with or without --force
@@ -1718,6 +1719,11 @@ test('gate: the PowerShell cmdlets that wipe a disk, a volume, an Azure resource
     // what only reads, formats text or removes one object, and the names where they are no command
     ['Get-Disk -Number 1', null], ['Get-Volume -DriveLetter D', null], ['Get-Process | Format-Table -AutoSize', null], ['Clear-Host', null], ['Get-AzResourceGroup -Name rg1', null], ['New-AzResourceGroup -Name rg1 -Location x', null],
     ['Get-S3Bucket -BucketName b', null], ['Remove-S3Object -BucketName b -Key k', null], ['Get-Help Clear-Disk', null], ["Write-Host 'Clear-Disk -Number 1 -RemoveData'", null], ['Select-String Format-Volume *.ps1', null],
+    // a quoted name is a string: alone, in a list, as a switch's clause or a table's key; behind & and with its parameters, or behind a pipe, it runs
+    ["'Clear-Disk','Format-Volume' | ForEach-Object { Get-Command $_ }", null], ["'Clear-Disk' | Get-Help", null], ["foreach ($c in @('Clear-Disk')) { Get-Command $c }", null], ["Get-Help ('Clear-Disk')", null],
+    ["New-ModuleManifest -Path x.psd1 -FunctionsToExport @('Clear-Disk')", null], ['switch ($c) { "Clear-Disk" { 1 } }', null], ["$list = @('Remove-AzResourceGroup')", null], ["$list = @('Remove-S3Bucket', 'Get-S3Bucket')", null],
+    ["$seen = @{ 'Get-Disk' = 1; 'Clear-Disk' = 2 }", null], ["@(\n  'Get-Disk'\n  'Clear-Disk'\n)", null],
+    ["& 'Clear-Disk' -Number 1", 'recursive-delete'], ['& "Remove-AzResourceGroup" rg1', 'infra-destroy'], ["& 'Remove-S3Bucket' @bucket", 'recursive-delete'], ["Get-Disk 1 | & 'Clear-Disk'", 'recursive-delete'], ["Get-AzResourceGroup | & 'Remove-AzResourceGroup'", 'infra-destroy'],
   ];
   for (const [command, want] of rows) {
     assert.equal(gateCheck('PowerShell', { command }, {})?.id ?? null, want, command);
