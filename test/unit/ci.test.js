@@ -43,9 +43,9 @@ function jobsOf(yml) {
   }
   return jobs;
 }
-/** A step's `run: |` block, dedented; null when it has none. */
+/** A step's `run: |` block (a comment may follow the bar), dedented; null when it has none. */
 function runOf(step) {
-  const at = step.findIndex((l) => /^run: \|\s*$/.test(l));
+  const at = step.findIndex((l) => /^run: \|(?: +#.*)?\s*$/.test(l));
   if (at < 0) return null;
   const body = [];
   for (const l of step.slice(at + 1)) { if (l.trim() && !/^ {2}/.test(l)) break; body.push(l.slice(2)); }
@@ -310,8 +310,8 @@ test('a comment after a job\'s name, or at the left margin under it, hides no jo
     }
   }
   // A job after the last one, under such a comment, is one more.
-  const more = `${YML}\n# The static checks alone.\n  lint:\n    timeout-minutes: 5\n    uses: ./.github/workflows/lint.yml\n`;
-  for (const read of [jobsOf, jobKeys, jobLimits]) assert.deepEqual(Object.keys(read(more)), [...Object.keys(JOBS), 'lint'], read.name);
+  const more = `${YML}\n# One more.\n  one-more:\n    timeout-minutes: 5\n    uses: ./.github/workflows/one-more.yml\n`;
+  for (const read of [jobsOf, jobKeys, jobLimits]) assert.deepEqual(Object.keys(read(more)), [...Object.keys(JOBS), 'one-more'], read.name);
 });
 
 /** The reporting jobs whose last step is not the one that posts the report. */
@@ -494,11 +494,13 @@ test('ci quality passes only when every job it waits for succeeded: a failed, ca
   assert.match(failed.out, /^not every job succeeded\b/m);
 });
 
+/** The line of a checkout that keeps no token, with a comment after the value or without one. */
+const KEEPS_NO_TOKEN = /^\s+persist-credentials: false(?: +#.*)?\s*$/;
 /** Where a workflow leaves its token to more than the report steps: a checkout that keeps it, or a mention of it anywhere else (a job's env, the workflow's). */
 function tokenLeaks(yml) {
   const TOKEN = /github\s*(?:\.\s*token|\[\s*['"]token)|\btojson\(\s*github\s*\)|\bsecrets\b/gi;
   const steps = Object.entries(jobsOf(yml)).flatMap(([job, list]) => list.map((lines) => ({ job, lines })));
-  const kept = steps.filter(({ lines }) => lines.some((l) => /^\s*(?:- )?uses: ['"]?actions\/checkout@/i.test(l)) && !lines.some((l) => /^\s+persist-credentials: false$/.test(l))).map(({ job }) => `${job}: a checkout keeps it`);
+  const kept = steps.filter(({ lines }) => lines.some((l) => /^\s*(?:- )?uses: ['"]?actions\/checkout@/i.test(l)) && !lines.some((l) => KEEPS_NO_TOKEN.test(l))).map(({ job }) => `${job}: a checkout keeps it`);
   const mentions = (text) => (text.match(TOKEN) ?? []).length;
   const reports = steps.filter(({ lines }) => lines.some((l) => /gh pr comment/.test(l))).reduce((n, { lines }) => n + mentions(lines.join('\n')), 0);
   return mentions(yml) === reports ? kept : [...kept, `${mentions(yml) - reports} mention(s) outside the report steps`];
@@ -506,10 +508,12 @@ function tokenLeaks(yml) {
 
 test('no job leaves the workflow\'s token in its checkout, where npm ci and the tests could read it: only the report step is given one', () => {
   assert.deepEqual([tokenLeaks(YML), tokenLeaks(LAB)], [[], []]);
+  assert.deepEqual(tokenLeaks(YML.replaceAll('persist-credentials: false', () => 'persist-credentials: false   # no token')), [], 'a comment after the value');
   // What the rule sees, by the ways it could be broken.
   const broken = (from, to) => { const yml = YML.replace(from, to); assert.notEqual(yml, YML, String(from)); return tokenLeaks(yml).length; };
   const E2E = /\n  e2e:(?: +#.*)?\n/;
   assert.equal(broken('persist-credentials: false', 'fetch-depth: 1'), 1, 'a checkout without the key');
+  assert.equal(broken('persist-credentials: false', 'persist-credentials: false#x'), 1, 'another value: YAML starts a comment only after a blank');
   assert.equal(broken(/- uses: (actions\/checkout@v\d+)\n\s+with:\n\s+persist-credentials: false/, '- name: checkout\n        uses: $1'), 1, 'a named one');
   assert.equal(broken(/- uses: (actions\/checkout@v\d+)\n\s+with:\n\s+persist-credentials: false/, "- uses: '$1'"), 1, 'a quoted one');
   assert.equal(broken(/run: npm ci\b/, 'env:\n          T: ${{ toJSON(github) }}\n        run: npm ci'), 1, 'the whole context');
@@ -613,6 +617,7 @@ test('the unit tests run after the static checks whether those passed or failed,
   assert.ok(check && unit, 'the check job has a check step and a unit tests step');
   // A comment or a blank after a value is no part of it.
   assert.deepEqual(['id: check   # read below', 'id: check ', 'id: a#b'].map((line) => field([line], 'id')), ['check', 'check', 'a#b']);
+  assert.deepEqual(['run: |   # streamed', 'run: | ', 'run: |'].map((line) => runOf([line, '  exit 1'])), Array(3).fill('exit 1\n'));
   const id = field(check, 'id');
   assert.ok(id, 'the check step has an id the unit tests step can name');
   const cond = field(unit, 'if') ?? '';
@@ -847,7 +852,7 @@ test('the release ledger runs on a push to main alone: the whole history and the
   assert.deepEqual(steps.map((s) => field(s, 'uses') ?? field(s, 'name')), ['actions/checkout@v7', 'actions/setup-node@v7', 'release ledger']);
   const [checkout, setup, run] = steps;
   assert.ok(checkout.some((l) => /^\s+fetch-depth: 0$/.test(l)), 'the whole history, and with it the tags');
-  assert.ok(checkout.some((l) => /^\s+persist-credentials: false$/.test(l)), 'no token left in the checkout');
+  assert.ok(checkout.some((l) => KEEPS_NO_TOKEN.test(l)), 'no token left in the checkout');
   const min = /^>=(\d+)$/.exec(JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).engines.node)?.[1];
   assert.equal(setup.map((l) => /^\s*node-version: (.*)$/.exec(l)?.[1]).find(Boolean), min, `on Node ${min}`);
   // The script alone, with its own baseline (no --since here): nothing that would turn its exit status into a pass.
