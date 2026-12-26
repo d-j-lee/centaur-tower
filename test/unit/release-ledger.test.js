@@ -390,6 +390,22 @@ test('a commit whose package.json is not JSON is a warning that names it and say
   assert.equal(command(oddOnce().repo).stdout.split('\n').filter((l) => /is not JSON/.test(l)).length, 1, 'the broken one alone, not the commit without the file');
 });
 
+test('the warning for a package.json that is not JSON ends once its commit carries a v tag, as the warning says to give it one', { skip: !hasGit && 'git is not installed' }, () => {
+  const broken = utf16(carries('1.1.0'));
+  const history = (tag) => [[carries('1.0.0'), 'v1.0.0'], [broken, tag], [carries('1.2.0'), 'v1.2.0']];
+  const warned = (r) => r.stdout.split('\n').filter((l) => /is not JSON/.test(l)).length;
+  // Another tag says nothing of a release.
+  for (const tag of [undefined, 'backup']) assert.equal(warned(command(repoOf(...history(tag)).repo)), 1, `tag ${tag}`);
+  const { repo } = repoOf(...history('v1.1.0'));
+  const gh = command(repo, [], { GITHUB_ACTIONS: 'true' });
+  assert.deepEqual([gh.status, warned(gh), gh.stdout.includes('::warning')], [0, 0, false], gh.stdout);
+  assert.match(gh.stdout, /ok: 2 version\(s\), 0 missing, 0 warning\(s\), 0 known gap\(s\)/);
+  assert.ok(!Object.hasOwn(JSON.parse(command(repo, ['--json']).stdout), 'unread'));
+  // Each commit by its own tag: the version's tag on the commit that repaired the file says nothing of the broken one.
+  const { repo: repaired, shas } = repoOf([carries('1.0.0'), 'v1.0.0'], [broken], [carries('1.1.0'), 'v1.1.0'], ['{', 'v1.1.1'], [carries('1.2.0'), 'v1.2.0']);
+  assert.deepEqual(JSON.parse(command(repaired, ['--json']).stdout).unread, [shas[1]]);
+});
+
 test('a tag on an annotated tag reads as its commit, and a tag on something that is not a commit as none', { skip: !hasGit && 'git is not installed' }, () => {
   const { repo, m } = oddOnce();
   assert.deepEqual(Object.fromEntries(readTags(repo)), { 'v1.0.0': m.v100, 'v1.1.0': null, 'v1.3.0': m.v130 });

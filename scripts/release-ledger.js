@@ -13,14 +13,15 @@
 //   tagged-one-of-n  the tag is on one of the version's n commits                    passes
 //   tag-off-history  the tag is on none of them: a branch commit, another version's   warns
 //                    commit, or not a commit. Whether the code there differs is not looked at
-// A commit whose package.json is not JSON has a version nobody can read here, so it is no version's: it warns, by name.
+// A commit whose package.json is not JSON has a version nobody can read here, so it is no version's: it warns, by name,
+// until it carries a v tag.
 // The pure core (ledger, report) and a thin layer that reads git: the first-parent history, package.json at the commits
 // that changed it, and the tags. No GitHub API: a checkout with its history and tags (fetch-depth 0) is all it reads.
 //
 // Usage: node scripts/release-ledger.js [--ref <ref>] [--since <version>] [--json]
 //   --ref     the branch tip to read (default HEAD: in CI, the commit pushed to main)
 //   --since   the first version judged (default SINCE)
-//   --json    the rows as JSON, with whether the run failed (and unread: the commits whose package.json is not JSON, if any)
+//   --json    the rows as JSON, with whether the run failed (and unread: the commits that warn so, if any)
 // Exit status: 0 nothing missing, 1 a version other than the current one has no tag and is no known gap, 2 the history
 // could not be judged (not a checkout, a shallow one, no version from --since on in it, an argument it does not know). In
 // GitHub Actions each failure and warning is also an annotation on the run.
@@ -227,8 +228,9 @@ function main(argv, env) {
   }
   const { version: current, sha: head } = commits[0];
   const rows = ledger(commits, tags, { since: opts.since, current });
-  // Oldest first, as the rows are.
-  const unread = commits.filter((c) => c.unread).map((c) => c.sha).reverse();
+  // Oldest first, as the rows are. One that carries a v tag has been looked at: the warning asks for no more.
+  const tagged = new Set(tags.values());
+  const unread = commits.filter((c) => c.unread && !tagged.has(c.sha)).map((c) => c.sha).reverse();
   // Nothing was matched with a tag, so nothing passed.
   if (!rows.length) {
     console.error(`release ledger: could not judge the history: no first-parent commit of ${opts.ref} has a package.json with a version from ${opts.since} on in it`);
