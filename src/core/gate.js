@@ -860,9 +860,11 @@ function writesInput(seg) {
  * PowerShell: the segment that holds C# in which one of those functions is called and which an Add-Type of the line compiles, or
  * null. That is the usual way to use them: a method wraps the call, and what calls the method (`[K]::Send('y')`) names none of them.
  * Read are the cmdlet's own words and what the line puts in a variable they name — through other variables too, or in the table
- * splatted to it (`$p = @{ MemberDefinition = $sig }; Add-Type @p`). A call is the name with a `(` behind it; the name a declaration
- * gives is none (`static extern uint SendInput(`: words only between `extern` and it, on one line). A comment or a string in the C#
- * that writes the name with its `(` reads as a call.
+ * splatted to it (`$p = @{ MemberDefinition = $sig }; Add-Type @p`). A statement that ends at its `=` takes the next one with it.
+ * What sets a variable or an entry is read twice: from argv, where an escape in front of the name is resolved (`` "`nSendInput(…)" ``),
+ * and as written, for a value without a blank behind its `=` (`$sig='…'`) stands in argv[0], cut at a slash as a command's name is.
+ * A call is the name with a `(` behind it; the name a declaration gives is none (`static extern uint SendInput(`: words only between
+ * `extern` and it, on one line). A comment or a string in the C# that writes the name with its `(` reads as a call.
  */
 const CSHARP_CALL = /(\bextern[ \t]+(?:[^\s;{}()/]+[ \t]+){1,6})?(?<!\w)(?:writeconsoleinput[aw]?|sendinput|keybd_event)\s*\(/gi;
 const SETS_VARIABLE = /^(?:\[[^$]*\]\s*)?\$\{?(?:[\p{L}\p{N}_]+:)?([\p{L}\p{N}_]+)\}?\s*[-+*/%?]{0,2}=/u;
@@ -871,18 +873,22 @@ const SPLATS_CODE = /^["']?(?:type|member)definition["']?\s*=/i;
 function compilesInput(segs) {
   if (!segs.some((s) => s.argv[0] === 'add-type')) return null;
   const sets = new Map();                                                   // each variable's name, and the statements that set it
-  for (const s of segs) {
+  const todo = [];                                                          // the statements to read: it grows by what sets the variables these name, each variable once
+  for (const [i, s] of segs.entries()) {
+    const held = s.raw.endsWith('=') ? segs.slice(i, i + 2) : [s];
     const name = SETS_VARIABLE.exec(s.raw)?.[1].toLowerCase();
-    if (name) { if (sets.has(name)) sets.get(name).push(s); else sets.set(name, [s]); }
+    if (name) { if (sets.has(name)) sets.get(name).push(...held); else sets.set(name, held); }
+    if (s.argv[0] === 'add-type' || SPLATS_CODE.test(s.raw)) todo.push(...held);
   }
-  const todo = segs.filter((s) => s.argv[0] === 'add-type' || SPLATS_CODE.test(s.raw));
-  for (const s of todo) {                                                   // it grows by what sets the variables these name, each variable once
-    const text = s.argv.join(' ');
-    for (const [, declared] of text.matchAll(CSHARP_CALL)) if (!declared) return s;
-    for (const [, variable] of text.matchAll(NAMES_VARIABLE)) {
-      const name = variable.toLowerCase();
-      for (const x of sets.get(name) ?? NO_TEXTS) todo.push(x);
-      sets.delete(name);
+  for (const s of todo) {
+    const words = s.argv.join(' ');
+    for (const text of s.argv[0] === 'add-type' ? [words] : [words, s.raw]) {
+      for (const [, declared] of text.matchAll(CSHARP_CALL)) if (!declared) return s;
+      for (const [, variable] of text.matchAll(NAMES_VARIABLE)) {
+        const name = variable.toLowerCase();
+        for (const x of sets.get(name) ?? NO_TEXTS) todo.push(x);
+        sets.delete(name);
+      }
     }
   }
   return null;

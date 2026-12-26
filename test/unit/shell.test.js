@@ -1901,6 +1901,10 @@ test('gate: C# that Add-Type compiles types when it calls one of those functions
       `$코드 = 'class K { ${line} }'; Add-Type -TypeDefinition $코드`, `${'$'}{code} = '${line}'; Add-Type -Name K -MemberDefinition ${'$'}{code}`,
       `$p = @{ Language = 'CSharp'; 'TypeDefinition' = 'class K { ${line} }' }; Add-Type @p`,
       `$p = @{ MemberDefinition = '${line}'; Name = 'K' }; Add-Type @p`, `$sig = @'\n${line}\n'@\n$p = @{\n  Name = 'K'\n  MemberDefinition = $sig\n}\nAdd-Type @p`,
+      // … with nothing between the variable or the key and its value, and a slash behind the call, at which a command's name would be cut
+      `$sig=@'\n${line} // key down\n'@\nAdd-Type -Name K -MemberDefinition $sig\n[K]::Send($p)`, `$p=@{Name='K';MemberDefinition='${line}'}; Add-Type @p`, `$sig='${line}';$p=@{Name='K';MemberDefinition=$sig}; Add-Type @p`,
+      // … with an escape in front of the name, and with a line break behind the =
+      `$c="class K { static void S() {\`n\`t${call};\`n} }"; Add-Type $c`, `$code =\n@'\n${wraps}\n'@\nAdd-Type -TypeDefinition $code`, `$c = 'class K { '; $c +=\n'${line} }'; Add-Type $c`, `$p = @{\n  Name = 'K'\n  MemberDefinition =\n    '${line}'\n}\nAdd-Type @p`,
       // written another way: a blank before the bracket, the class named, a comment that holds the declaration's word
       `Add-Type 'class K { static void S() { ${call.replace('(', ' (')}; } }'`, `Add-Type 'class K { static void S() { N.${call}; } }'`, `Add-Type @"\nclass K { static void S() {\n  // the extern function above\n  ${call};\n} }\n"@`, `Add-Type 'class K { static void S() { /* extern */ ${call}; } }'`];
     for (const cmd of asks) {
@@ -1911,7 +1915,8 @@ test('gate: C# that Add-Type compiles types when it calls one of those functions
     for (const cmd of [`Add-Type -TypeDefinition @"\n${only}\n"@`, `Add-Type -Name K -Namespace N -MemberDefinition '${declared}'`, `$sig = '${declared}'; Add-Type -Name K -MemberDefinition $sig`, `Add-Type 'class K { extern private static unsafe System.UInt32 ${name} (uint n); }'`,
       `Add-Type @"\nclass K { // uses ${name}\n  static string s = "${name}"; static object o = typeof(${name}Args); }\n"@`, `Add-Type 'class K { static void S() { My${name}(1); ${name}s(1); } }'`,
       `$code = @"\n${wraps}\n"@`, `$code = @"\n${wraps}\n"@\nSet-Content K.cs $code`, `Set-Content -Path K.cs -Value @"\n${wraps}\n"@`, `$code = @"\n${wraps}\n"@\nSet-Content K.cs $code; Add-Type -AssemblyName System.Windows.Forms`,
-      `$code = '${line}'; $sig = '${declared}'; Add-Type -Name K -MemberDefinition $sig`, `Select-String '${name}(' *.cs`, `Select-String '${name}(' *.cs; Add-Type -AssemblyName System.Drawing`, `$p = @{ Pattern = '${name}(' }; Select-String @p *.cs`, `$p = @{ Name = 'K'; MemberDefinition = '${line}' }`, `Write-Host 'Add-Type: ${name}(1)'`]) {
+      `$sig=@'\n${declared} // done\n'@\nAdd-Type -Name K -MemberDefinition $sig`, `$p=@{Name='K';MemberDefinition='${declared}'}; Add-Type @p`, `$sig =\n'${declared}'\n$doc = '${line}'\nAdd-Type -Name K -MemberDefinition $sig`, `$sig = 'static extern uint ${name}(uint n);'; $doc = '${line}'; Add-Type -Name K -MemberDefinition $sig`,
+      `$code = '${line}'; $sig = '${declared}'; Add-Type -Name K -MemberDefinition $sig`, `Select-String '${name}(' *.cs`, `Select-String '${name}(' *.cs; Add-Type -AssemblyName System.Drawing`, `Add-Type <# no ${name}(1) here #> -AssemblyName System.Drawing`, `$p = @{ Pattern = '${name}(' }; Select-String @p *.cs`, `$p = @{ Name = 'K'; MemberDefinition = '${line}' }`, `Write-Host 'Add-Type: ${name}(1)'`]) {
       assert.equal(gateAs('PowerShell', cmd), null, cmd);
       assert.equal(gateAs('Bash', `powershell.exe -NoProfile -Command '${cmd.replace(/'/g, "'\\''")}'`), null, `powershell.exe -Command ${cmd}`);
     }
@@ -1925,7 +1930,8 @@ test('gate: C# that Add-Type compiles types when it calls one of those functions
   assert.equal(gateAs('PowerShell', `Add-Type -Name K -MemberDefinition '${wraps}'`, { disable: ['terminal-input'] }), null);
   // long C#, a word that could begin a declaration again and again, many variables, many commands given one: read in time linear in the length
   const shapes = (n) => ({ code: [`$code = @"\nclass K {${'\n  static int F(int a) { return G(a) + 1; }'.repeat(n / 42)}\n  ${wraps}\n}\n"@\nAdd-Type -TypeDefinition $code`, 'terminal-input'],
-    externs: [`Add-Type '${'extern '.repeat(n / 7)}'`, null], lines: [`Add-Type -Name K -MemberDefinition $z${'; $a = $z'.repeat(n / 9)}`, null], adds: [`$c = '${'x'.repeat(n / 2)}'${'; Add-Type $c'.repeat(n / 26)}`, null], chain: [`${Array.from({ length: n / 20 }, (_, i) => `$v${i} = "$v${i + 1}"; `).join('')}Add-Type $v0`, null] });
+    externs: [`Add-Type '${'extern '.repeat(n / 7)}'`, null], lines: [`Add-Type -Name K -MemberDefinition $z${'; $a = $z'.repeat(n / 9)}`, null], adds: [`$c = '${'x'.repeat(n / 2)}'${'; Add-Type $c'.repeat(n / 26)}`, null], chain: [`${Array.from({ length: n / 20 }, (_, i) => `$v${i} = "$v${i + 1}"; `).join('')}Add-Type $v0`, null],
+    glued: [`$code=@"\nclass K {${'\n  static int F(int a) { return G(a) / 2; } // half'.repeat(n / 50)}\n  ${wraps}\n  // done\n}\n"@\nAdd-Type -TypeDefinition $code`, 'terminal-input'], entries: [`$p=@{Name=1${';MemberDefinition=$p'.repeat(n / 20)}}; Add-Type @p`, null], breaks: [`${'$a =\n'.repeat(n / 5)}1; Add-Type $a`, null] });
   for (const [name, [command, want]] of Object.entries(shapes(200_000))) {
     assert.equal(gateAs('PowerShell', command), want, name);
     const took = growth(command, shapes(50_000)[name][0], (c) => gateCheck('PowerShell', { command: c }, {}));
