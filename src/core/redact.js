@@ -195,7 +195,7 @@ const GAP = '(?:[ \\t]|\\\\\\r?\\n)+';
 // sshpass -p <password> among its own options, before the command it runs (whose -p is that
 // command's: ssh -p 2222); and the -p of docker login and podman login, wherever it stands among the login's words.
 // sshpass -f and -e, and docker login --password-stdin, hold none.
-const LOGIN_PASSWORD = new RegExp(`(\\b(?:sshpass(?:${GAP}-[^\\sp]\\S*)*|(?:docker|podman)${GAP}login(?:${GAP}[^\\s;&|]{1,512}){0,16}?)${GAP}-p[ \\t]*)(?:(["'])([^"'\\n]{1,512})(\\2|$)|([^\\s"'\`;|&]{1,512}))`, 'g');
+const LOGIN_PASSWORD = new RegExp(`(\\b(?:sshpass(?:${GAP}-[^\\sp]\\S*){0,16}|(?:docker|podman)${GAP}login(?:${GAP}[^\\s;&|]{1,512}){0,16}?)${GAP}-p[ \\t]*)(?:(["'])([^"'\\n]{1,512})(\\2|$)|([^\\s"'\`;|&]{1,512}))`, 'g');
 // vault login <token>: the first word after the command's flags. A word without a digit or a dot is
 // prose ("after vault login succeeds"); the other auth methods take key=value pairs, read as keys.
 const VAULT_LOGIN = new RegExp(`(\\bvault${GAP}login(?:${GAP}-\\S*)*${GAP}["']?)([^\\s"'\`=-][^\\s"'\`=]*)(?=["'\`\\s]|$)`, 'g');

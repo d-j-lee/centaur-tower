@@ -152,6 +152,7 @@ test('escapes: hostile input stays linear — escapes again and again, alone and
     for (const code of ['\\n', '\\u000a', '\\\\\\n', '\x1b[33m', '\\u001b[33m']) shapes[`${code}${start} on and on`] = (n) => rep(`${code}${start}`, n);
     shapes[`${start}\\\\\\n\\\\\\n on and on`] = (n) => start + rep('\\\\\\n', n);
   }
+  for (const before of ['', '-', ' ']) shapes[`${before}sshpass -e on and on`] = (n) => rep(`${before}sshpass -e `, n);
   shapes['a colour code with no end'] = (n) => `\x1b[${rep('1;', n)}m`;
   for (const [name, make] of Object.entries(shapes)) {
     const g = growth(make(60_000), make(15_000), (text) => { redact(text); });

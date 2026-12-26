@@ -169,7 +169,7 @@ test('an address with a password in it: the scheme before :// is looked for back
 
 test('a text too long for a pattern to be read through is masked whole: no text makes masking throw', () => {
   // V8 gives a pattern so much room to go back over what it matched, and a run of millions of characters takes more.
-  for (const text of [`sk-${'a'.repeat(12_000_000)}`, `gsk_${'a'.repeat(12_000_000)}`, `sshpass ${'-a '.repeat(8_000_000)}`]) {
+  for (const text of [`sk-${'a'.repeat(12_000_000)}`, `gsk_${'a'.repeat(12_000_000)}`, `vault login ${'-a '.repeat(8_000_000)}x1`]) {
     const out = redact(text);
     assert.ok(typeof out === 'string' && !out.includes('aaaaaaaa'), text.slice(0, 12));
   }
