@@ -641,12 +641,13 @@ const testAt = (re, text, at) => { re.lastIndex = at; return re.test(text); };
 
 /**
  * Where the string that `open` (a quote, with its backslashes inside JSON) opened before `from` ends. Written twice a
- * quote belongs to it ('it''s'), and so does a double quote after a backtick, in PowerShell. Every command of a line may
- * open a string that runs on to the end of it, so each is followed only so far: a longer one ends at REST, and takes the
- * rest of its line.
+ * quote belongs to it ('it''s'), and so does a double quote after a backtick, in PowerShell, and the apostrophe a shell
+ * joins two strings in single quotes with ('it'\''s', 'it'"'"'s'). Every command of a line may open a string that runs on
+ * to the end of it, so each is followed only so far: a longer one ends at REST, and takes the rest of its line.
  */
 const MAX_STRING = 1024;
 const REST = Infinity;
+const JOINT = /\\+''|\\*"'\\*"'/y;                    // what stands between the quote that ends the first and the second string
 function stringEnd(text, from, open) {
   const quote = open.at(-1);
   const limit = Math.min(text.length, from + MAX_STRING);
@@ -656,9 +657,12 @@ function stringEnd(text, from, open) {
     OPEN_QUOTE.lastIndex = to;
     const close = OPEN_QUOTE.exec(text)[0];
     const after = to + close.length;
-    const ticked = quote === '"' && text[to - 1] === '`';
-    if (!ticked && !text.startsWith(close, after)) return to;
-    const further = next(ticked ? after : after + close.length);
+    let on = -1;            // where the string goes on, when this quote belongs to it
+    if (quote === '"' && text[to - 1] === '`') on = after;
+    else if (text.startsWith(close, after)) on = after + close.length;
+    else if (quote === "'" && testAt(JOINT, text, after)) on = JOINT.lastIndex;
+    if (on === -1) return to;
+    const further = next(on);
     if (further === text.length || text[further] === '\n') return to;      // no quote after this one closes the string: it does
     to = further;
   }

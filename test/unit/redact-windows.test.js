@@ -240,6 +240,18 @@ test('Windows commands: a quote doubled in a string, or written after a backtick
     assert.equal(redact(`${command}'S3cr3t!x9\`'${end} 'x'`), `${command}'${MASK}'${end} 'x'`, command);
     assert.equal(redact(`${command}"S3cr3t!x9\`"`), `${command}"${MASK}"`, command);
   }
+  // bash joins the pieces of a word: '\'' and '"'"' are how a string in single quotes holds an apostrophe.
+  for (const [command, end] of [['setx DB_PASSWORD ', ' //m'], ['ConvertTo-SecureString ', ' -AsPlainText'], ['sqlcmd -S db -P ', ' -Q "SELECT 1"'], ['sqlcmd -S db -P', ''], ['cmdkey //add:srv //pass:', ' //user:bob'], ['net user bob ', ' //add'], ['psexec -u bob -p ', ' cmd'], ['az login -u app -p ', ' --tenant t']]) {
+    for (const string of ["'O'\\''Brien2026!'", `'O'"'"'Brien2026!'`, "''\\''Brien2026!'", "'it'\\''s 1 '\\''secret'\\'''"]) {
+      const inJson = (text) => JSON.stringify({ command: text });
+      const [given, want] = [`${command}${string}${end}`, `${command}'${MASK}'${end}`];
+      assert.equal(redact(given), want, given);
+      assert.equal(redact(inJson(given)), inJson(want), `${given}, inside JSON`);
+      assert.equal(redact(inJson(inJson(given))), inJson(inJson(want)), `${given}, twice inside JSON`);
+    }
+  }
+  assert.equal(redact("cmdkey //add:srv '//pass:O'\\''Brien2026!' //user:bob"), `cmdkey //add:srv '//pass:${MASK}' //user:bob`);
+  assert.equal(redact("sqlcmd -S db -P 'S3cr3t!x9'\\''\nnext 'line'"), `sqlcmd -S db -P '${MASK}'\\''\nnext 'line'`, 'not when nothing closes the string after it');
   assert.equal(redact('ConvertTo-SecureString "S3cr3t`"x9!" -AsPlainText'), `ConvertTo-SecureString "${MASK}" -AsPlainText`);
   assert.equal(redact('cmdkey /add:srv "/pass:S3cr3t""x9!" /user:bob'), `cmdkey /add:srv "/pass:${MASK}" /user:bob`);
   assert.equal(redact('powershell -c "sqlcmd -S db -P "S3cr3t!x9""\nnext "line"'), `powershell -c "sqlcmd -S db -P "${MASK}""\nnext "line"`, 'not when no quote of the same line closes the string after it');
@@ -313,7 +325,7 @@ test('Windows commands: hostile input stays linear — commands again and again,
     shapes[`${start}…and an apostrophe before brackets`] = (n) => `${start}a'${')'.repeat(n)}`;
     for (const run of ['.', '."', '\\', ' \\\\', "'"]) shapes[`${start}…and a glued quote, then ${run} on and on`] = (n) => `${start.trimEnd()}"${rep(run, n)}`;
     // Every quote that opens a value is followed by quotes that do not close it: escaped, doubled, or after a backtick.
-    for (const quotes of ['\\"""', "\\'''", '"""', "'''", '\\"\\"\\"', '"`"`"', '\\"`\\"`\\"', '"\\"""`"', '`""']) shapes[`${start}${quotes} again and again`] = (n) => rep(`${start}${quotes}`, n);
+    for (const quotes of ['\\"""', "\\'''", '"""', "'''", '\\"\\"\\"', '"`"`"', '\\"`\\"`\\"', '"\\"""`"', '`""', "'\\''", `'"'"'`]) shapes[`${start}${quotes} again and again`] = (n) => rep(`${start}${quotes}`, n);
     shapes[`${start}…and a quote with one more backslash each time`] = (n) => { let text = ''; for (let k = 0; text.length < n; k += 1) text += `${start}${'\\'.repeat(k)}"a `; return text.slice(0, n); };
   }
   for (const [name, make] of Object.entries(shapes)) {
