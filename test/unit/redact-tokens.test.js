@@ -175,6 +175,13 @@ test('a text too long for a pattern to be read through is masked whole: no text 
   }
 });
 
+test('a JWT goes whole however long its header is, and a run that only begins like one is left', () => {
+  const jwt = (n) => glue('ey', 'J', mixed(n), '.', mixed(400), '.', mixed(43));
+  for (const n of [8, 200, 3000, 40_000]) assert.ok(redact(`token is ${jwt(n)} here`) === `token is ${MASK} here`, `a header of ${n} characters`);      // an x5c certificate chain is thousands long
+  for (const before of ['-', '_', glue('ey', 'J', mixed(20), '-'), glue('a_ey', 'J', mixed(9), '.x.')]) assert.equal(redact(`x ${before}${jwt(30)}.`), before.startsWith('eyJ') ? `x ${MASK}.` : `x ${before}${MASK}.`, before);
+  for (const text of [glue('ey', 'J', mixed(60)), glue('ey', 'J', mixed(60), '.', mixed(30)), glue('ey', 'J', mixed(7), '.', mixed(30), '.', mixed(30)), glue('ey', 'J', mixed(20), '.', mixed(7), '.', mixed(30)), glue('ey', 'J', mixed(20), '.', mixed(20), '.', mixed(7))]) assert.equal(redact(text), text);
+});
+
 test('named tokens: hostile input stays linear — heads with nothing after them, again and again, and tails that never end', () => {
   const shapes = {};
   for (const [name, token] of Object.entries(TOKENS)) {
@@ -186,6 +193,8 @@ test('named tokens: hostile input stays linear — heads with nothing after them
   Object.assign(shapes, {
     'separators': (n) => '_'.repeat(n), 'dots': (n) => 'a.'.repeat(n / 2), 'digits': (n) => '1'.repeat(n), 'digits, then :AA': (n) => '1234567890:AA'.repeat(n / 13),
     'a head once, then separators': (n) => `gsk_${mixed(40)} ${'_a1b2c3d4e5f6g7h8'.repeat(n / 17)}`,
+    'JWT heads one after another, after a dash': (n) => glue('-ey', 'J').repeat(n / 4), 'JWT heads one after another, after "_"': (n) => glue('_ey', 'J').repeat(n / 4), 'JWT heads with a little after each': (n) => glue('ey', 'J', 'aaaaaaaa-').repeat(n / 12),
+    'JWT heads with one dot each': (n) => glue('-ey', 'J', 'aaaaaaaa.').repeat(n / 13), 'a JWT head, then heads with no dot': (n) => `${glue('ey', 'J', mixed(20), '.', mixed(20), '.')}${glue('-ey', 'J').repeat(n / 4)}`,
     'Doppler heads one after another': (n) => `dp.st.${'dp.st.a'.repeat(n / 7)}`,
   });
   for (const [name, make] of Object.entries(shapes)) {

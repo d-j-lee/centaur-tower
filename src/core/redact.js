@@ -110,7 +110,9 @@ const TOKENS = [
   /(?<![A-Za-z0-9])AIza[A-Za-z0-9_-]{35,}/g,                          // Google API key
   /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])/g,
   /(?<![A-Za-z0-9])xox[abprs]-[A-Za-z0-9-]{10,}/g,
-  /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
+  // A JWT. A run that begins like one is taken whole, and is one when the two other parts follow it: looked for from
+  // every eyJ in it, a run of them would take time with the square of its length.
+  /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})?/g,
   /(?<![A-Za-z0-9])Bearer\s+[A-Za-z0-9._~+/-]{19,}[A-Za-z0-9_~+/-]=*/g,   // ends on a token character: the full stop after it is the sentence's
 ];
 
@@ -859,7 +861,7 @@ const FLAGS = {
 /** @type {Step[]} */
 const FIRST = [
   step(keyBlocks),
-  ...TOKENS.map((re) => step((text) => spansOf(re, text))),
+  ...TOKENS.map((re) => step((text) => spansOf(re, text, (m) => (m.length > 1 && m[1] === undefined ? null : [m.index, m.index + m[0].length])))),
   step((text) => spansOf(SLACK_WEBHOOK, text, (m) => [m.index + m[1].length, m.index + m[0].length])),
   step((text) => spansOf(BASIC_AUTH, text, (m) => secretAt(m, m[1].length, m[2]))),
   step((text) => spansOf(URL_PASSWORD, text, (m) => secretAt(m, m[1].length, m[2]))),
