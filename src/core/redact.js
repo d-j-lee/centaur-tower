@@ -616,6 +616,9 @@ const OPEN_QUOTE = /\\*["']/y;
 const APOSTROPHE = `'(?![)\\]},.:]*(?:[\\s\`;|&<>]|\\\\*"|$)|[)\\]},.:]+')`;
 const BARE_ARG = new RegExp(`(?:\\^.|[^\\s"'\`;|&<>]|${APOSTROPHE})*`, 'y');      // ^ writes the next character as it is in cmd
 const SETX_VALUE = new RegExp(`(?:[^\\s"'\`]|${APOSTROPHE})*`, 'y');
+// A quote glued to a flag closes a string that only names the command ("… sqlcmd -P" && …) when a blank, closing
+// punctuation, an operator or nothing comes after it, the end of a sentence and the quotes around it aside.
+const NO_CLOSING_QUOTE = `(?!\\\\*["'](?:[.!?]|\\\\*["'\`])*(?:[\\s,;:)\\]}&|<>]|$))`;
 /** What a sentence has after a flag in place of a password: a word with no Latin letter or digit ("-P 값을 준다"), a sign ("-P:"). */
 const notTyped = (word) => !/[A-Za-z0-9]/.test(word) && (word.length < MIN_SECRET || /[^\x00-\x7f]/.test(word));
 const WORD_AFTER = /[ \t]+[A-Za-z]/y;
@@ -705,9 +708,9 @@ const WINDOWS = [
     return given && (given[1] === REST || /plain/i.test(m[1]) || testAt(AS_PLAIN_TEXT, text, given[1])) ? given : null;
   }],
   // sqlcmd and osql -P: their -p is another option. An option takes one word, -v also NAME=value after NAME=value.
-  ['sqlcmd|osql', new RegExp(`(?<![\\w-])(?:[Ss][Qq][Ll][Cc][Mm][Dd]|[Oo][Ss][Qq][Ll])(?:\\.[Ee][Xx][Ee])?\\\\*["']?(?:${NEXT}(?:[/-]${ARG}(?:${NEXT}(?![/-]|\\w+=)${ARG})?|\\w+=${ARG})){0,24}?${NEXT}(?:-P(?:${NEXT})?|/P${NEXT})`, 'y'), (text, from) => givenPassword(text, from)],
+  ['sqlcmd|osql', new RegExp(`(?<![\\w-])(?:[Ss][Qq][Ll][Cc][Mm][Dd]|[Oo][Ss][Qq][Ll])(?:\\.[Ee][Xx][Ee])?\\\\*["']?(?:${NEXT}(?:[/-]${ARG}(?:${NEXT}(?![/-]|\\w+=)${ARG})?|\\w+=${ARG})){0,24}?${NEXT}(?:-P${NO_CLOSING_QUOTE}(?:${NEXT})?|/P${NEXT})`, 'y'), (text, from) => givenPassword(text, from)],
   // cmdkey /pass:value, and the whole of it in quotes: "/pass:value"
-  ['cmdkey', new RegExp(`(?<![\\w-])cmdkey${EXE}(?:${NEXT}${ARG}){0,8}?${NEXT}(\\\\*["'])?/pass:`, 'iy'), (text, from, m) => {
+  ['cmdkey', new RegExp(`(?<![\\w-])cmdkey${EXE}(?:${NEXT}${ARG}){0,8}?${NEXT}(\\\\*["'])?/pass:${NO_CLOSING_QUOTE}`, 'iy'), (text, from, m) => {
     if (!m[1]) return givenPassword(text, from);
     const to = stringEnd(text, from, m[1]);
     return to === from || (to !== REST && isPlaceholder(text.slice(from, to))) ? null : [from, to];
@@ -722,7 +725,7 @@ const WINDOWS = [
   }],
   // PsExec [\\host | @file] [its options] -p value program …
   ['psexec', new RegExp(`(?<![\\w-])psexec(?:64)?${EXE}(?:${NEXT}(?:(?:\\\\\\\\|@)${ARG}|[/-](?:[uwrnag]${NEXT}(?![/-])${ARG}|i(?!\\S)(?:${NEXT}\\d+(?!\\S))?|(?![uwrnagip](?!\\S))${ARG}))){0,16}${NEXT}[/-]p${NEXT}`, 'iy'), (text, from) => givenPassword(text, from, false)],
-  [String.raw`az(?:\.cmd)?[\s^\u0060\\]+login`, new RegExp(`(?<![\\w.-])az(?:\\.cmd)?${NEXT}login(?:${NEXT}-${ARG}(?:${NEXT}(?!-)${ARG})?){0,16}?${NEXT}(?:-p(?:${NEXT})?|--password(?:=|${NEXT}))`, 'y'), (text, from) => givenPassword(text, from)],
+  [String.raw`az(?:\.cmd)?[\s^\u0060\\]+login`, new RegExp(`(?<![\\w.-])az(?:\\.cmd)?${NEXT}login(?:${NEXT}-${ARG}(?:${NEXT}(?!-)${ARG})?){0,16}?${NEXT}(?:-p${NO_CLOSING_QUOTE}(?:${NEXT})?|--password(?:=${NO_CLOSING_QUOTE}|${NEXT}))`, 'y'), (text, from) => givenPassword(text, from)],
 ];
 // The names are looked for together, in one walk over the text, and a pattern is read only where its command stands.
 const COMMAND = new RegExp(WINDOWS.map(([name]) => `(${name})`).join('|'), 'gi');

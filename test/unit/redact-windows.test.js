@@ -194,6 +194,22 @@ test('Windows commands: a quote doubled in a string, or written after a backtick
   keeps(['setx DB_PASSWORD "a""b"', '[Environment]::SetEnvironmentVariable("DB_PASSWORD","%PW%")']);
 });
 
+test('Windows commands: a quote glued to the flag that closes a mention of the command opens no value', () => {
+  keeps([
+    'git commit -m "Stop using sqlcmd -P" && git push --force origin main', 'grep -rn "az login -p" .github && rm -rf dist', 'const usage = "sqlcmd -S db -U sa -P"; run(usage);', '"sqlcmd -P" 대신 SQLCMDPASSWORD를 쓴다.', '{"usage":"cmdkey /add:srv /pass:","next":"run it"}',
+    "git commit -m 'Stop using sqlcmd -P' && git push --force origin main", "grep -rn 'az login -p' .github && rm -rf dist", "const usage = ['osql -P', 'cmdkey /pass:'].join(' or ');", "{'az login --password=': 'the flag', 'sqlcmd -P': 1}",
+  ]);
+  // Whatever follows the closing quote: a blank, an operator, closing punctuation, the string around it, the end of the line.
+  for (const command of ['sqlcmd -S db -P', 'osql -P', 'cmdkey /add:srv /pass:', 'az login -u app -p', 'az login -u app --password=']) {
+    for (const after of [' + value + " -x"', '\t| wc -l', ' && dir', '&&dir', '| more', '|more', '; dir', ';dir', ', then "this"', ',"next one"', ': the flag', ') and the rest', '); next()', '] next', '}\'', '>out.txt', '<in.txt', '. Then this.', '? Then this.', '!\nThen this.', '.', '" && dir', '`. Then this.', '\nnext line', '']) {
+      for (const quote of ['"', "'", '\\"']) keeps([`say ${quote}${command}${quote}${after}`]);
+    }
+  }
+  // One that opens a value is followed by its first character; after a blank it opens one whatever comes next.
+  masksAt(['sqlcmd -S db -P"▮"', "sqlcmd -S db -P'▮' -Q x", 'osql -P"▮"', 'az login -u app -p"▮" -o none', "az login -u app -p'▮'", 'az login -u app --password="▮"', 'cmdkey /add:srv /pass:"▮"', "cmdkey /pass:'▮' /add:srv", '{"command":"sqlcmd -S db -P\\"▮\\""}'], [...SECRETS, '.x9~Secret', '!x9Secret', '?x9 Secret']);
+  masksAt(['sqlcmd -S db -P "▮"', "osql -P '▮'", 'az login -u app -p "▮" -o none', 'az login -u app --password "▮"'], [';x9Secret', ', x9Secret', ')x9Secret', '&x9Secret', ' x9Secret', ': x9Secret']);
+});
+
 test('Windows commands: a quoted value goes whole however long it is; past the length one is followed for, with the rest of its line', () => {
   const long = (n) => 'S3cr3t!x9 '.repeat(n / 10);
   for (const start of ['setx DB_PASSWORD "', '[Environment]::SetEnvironmentVariable("DB_PASSWORD", "', 'ConvertTo-SecureString -AsPlainText "', 'ConvertTo-SecureString "', 'sqlcmd -S db -P "', 'cmdkey /add:srv /pass:"', 'cmdkey /add:srv "/pass:', 'net user bob "', 'psexec -u bob -p "', 'az login -u app -p "']) {
