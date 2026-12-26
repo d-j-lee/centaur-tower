@@ -122,15 +122,47 @@ function blockOf(yml, name) {
   return out;
 }
 /**
- * What could keep a job or a step from deciding: every `if:` and `continue-on-error:` of the workflow, a job's own and
- * its steps', each step by its name (or by what it runs).
+ * A workflow's keys outside its scripts, in order, each with the keys above it (an item of a list by its number) and its
+ * value. This is no YAML parser: it reads the one way ci.yml is written, and what it cannot read so is in `unread` rather
+ * than passed over, for YAML might find a key there. That way is `key: value` on one line, `key:` over the lines under it,
+ * `- ` before an item's first key, and `run: |` over a script: so not a quoted key, a blank before the colon, a value on
+ * the next line, a {…} or an alias, nor any character outside printable ASCII, since YAML ends a line at some of them.
+ */
+const PLAIN = /^ *(- )?([A-Za-z][\w-]*):(?: ([^\s#&*!|>'"%@`{[?-].*?|\{\}|\[[\w., -]*\]|\|))?(?: +#.*)?$/;
+function keysOf(yml) {
+  const keys = [];
+  const unread = [];
+  let above = [];        // the keys and items this line may stand under, each with its column
+  let script = null;     // the column of the key whose script (`run: |`) these lines are
+  let items = 0;
+  for (const line of yml.split('\n')) {
+    if (/[^ -~]/.test(line)) { unread.push(line); continue; }
+    const col = line.search(/\S/);
+    if (col < 0 || (script !== null && col > script)) continue;
+    script = null;
+    if (line[col] === '#') continue;
+    const [, item, key, value = ''] = PLAIN.exec(line) ?? [];
+    if (!key) { unread.push(line); continue; }
+    above = above.filter((a) => a.col < col);
+    if (item) above.push({ col, is: items++ });
+    keys.push({ above: above.map((a) => a.is), key, value });
+    above.push({ col: item ? col + 2 : col, is: key });
+    if (value === '|') script = item ? col + 2 : col;
+  }
+  return { keys, unread };
+}
+/**
+ * What could keep a job or a step from deciding, each as `where > key: value`: every `if`, `continue-on-error`, `shell`
+ * and `defaults` of the workflow, a step's by its name (or by what it runs), and every line keysOf could not read.
  */
 function waysOut(yml) {
-  const keys = jobKeys(yml);
-  return Object.entries(jobsOf(yml)).flatMap(([job, steps]) => ['if', 'continue-on-error'].flatMap((key) => [
-    ...(keys[job][key] === undefined ? [] : [`${job}: ${key}`]),
-    ...steps.filter((s) => field(s, key) !== null).map((s) => `${job}, ${field(s, 'name') ?? field(s, 'run') ?? field(s, 'uses')}: ${key}`),
-  ]));
+  const { keys, unread } = keysOf(yml);
+  const nameOf = (item) => ['name', 'run', 'uses'].map((key) => keys.find((k) => k.key === key && k.above.at(-1) === item)?.value).find(Boolean) ?? 'a step with no name';
+  const found = keys.filter(({ key }) => /^(?:if|continue-on-error|shell|defaults)$/i.test(key)).map(({ above, key, value }) => {
+    const where = above.filter((a) => a !== 'jobs' && a !== 'steps').map((a) => (typeof a === 'number' ? nameOf(a) : a));
+    return [...where, `${key}: ${value}`.trimEnd()].join(' > ');
+  });
+  return [...found, ...unread.map((line) => `not read, write it plainly: ${line.trim()}`)];
 }
 /** An `if:` as GitHub reads it: without the ${{ }} that YAML needs around an expression starting with `!`. */
 const condOf = (step) => (field(step, 'if') ?? '').replace(/^\$\{\{\s*(.*?)\s*\}\}$/, '$1');
@@ -302,20 +334,72 @@ test('ci quality waits for every job that runs on a pull request, runs whatever 
 });
 
 // A step whose `if:` is false is skipped, and a step under continue-on-error counts as passed when it fails: either way
-// its job succeeds, and ci quality reads that success. So each one the workflow has is named here with its reason, and a
-// new one is a decision to take, not something to find out later.
+// its job succeeds, and ci quality reads that success. A bash step under another `shell:` than `bash` (its own, or one
+// from a `defaults:` over it) loses the -e and pipefail that end it at a failing line. So each such line the workflow has
+// is named here with its reason, and a new or a changed one is a decision to take, not something to find out later.
+const AFTER_CHECK = "!cancelled() && (steps.check.outcome == 'success' || steps.check.outcome == 'failure')";
+const under = (place, ...lines) => lines.map((line) => `${place} > ${line}`);
 const WAYS_OUT = [
-  // They run whether the static checks passed or failed, but not when the job failed before those ran.
-  'check, unit tests: if', 'check, unit tests in far time zones: if',
-  // A report is posted only for a failure on a pull request, and a fork's token cannot comment: the job has failed either way.
-  ...['check', 'render', 'e2e', 'install'].flatMap((job) => ['if', 'continue-on-error'].map((key) => `${job}, report the failure on the pull request: ${key}`)),
+  // The suites. The unit tests run whether the static checks passed or failed, but not when the job failed before those ran.
+  ...under('check > check', 'shell: bash'),
+  ...under('check > unit tests', `if: \${{ ${AFTER_CHECK} }}`, 'shell: bash'),
+  ...under('check > unit tests in far time zones', `if: \${{ runner.os == 'Windows' && ${AFTER_CHECK} }}`, 'shell: bash'),
+  ...under('render > render', 'shell: bash'),
   // The socket tables are measurements of a Windows runner, around the e2e that decides.
-  ...['socket table before e2e (Windows)', 'socket table (Windows)'].flatMap((name) => ['if', 'continue-on-error'].map((key) => `e2e, ${name}: ${key}`)),
+  ...under('e2e > socket table before e2e (Windows)', "if: runner.os == 'Windows'", 'continue-on-error: true', 'shell: pwsh'),
+  ...under('e2e > e2e', 'shell: bash'),
+  ...under('e2e > socket table (Windows)', "if: ${{ !cancelled() && runner.os == 'Windows' }}", 'continue-on-error: true', 'shell: pwsh'),
+  // The install walk is PowerShell 7, and Windows PowerShell 5.1 where a step is about that one.
+  ...under('install', 'defaults:', 'defaults > run > shell: pwsh', 'help in Windows PowerShell 5.1 > shell: powershell', 'doctor in Windows PowerShell 5.1 > shell: powershell'),
+  // A report is posted only for a failure on a pull request, and a fork's token cannot comment: the job has failed either way.
+  ...['check', 'render', 'e2e', 'install'].flatMap((job) => under(`${job} > report the failure on the pull request`, "if: failure() && github.event_name == 'pull_request'", 'continue-on-error: true', 'shell: bash')),
   // ci quality runs whatever the others did; the ledger runs on a push to main alone.
-  'quality: if', 'ledger: if',
+  ...under('quality', 'if: always()', 'every other job succeeded > shell: bash'),
+  ...under('ledger', "if: github.event_name == 'push' && github.ref == 'refs/heads/main'", 'release ledger > shell: bash'),
 ];
-test('nothing that decides CI can be switched off or fail without failing its job: every if and continue-on-error of the workflow is one of those named', () => {
+test('nothing that decides CI can be switched off or fail without failing its job: every if, continue-on-error, shell and defaults of the workflow is one of those named, and every line of it is written so that one would be seen', () => {
   assert.deepEqual(waysOut(YML).sort(), [...WAYS_OUT].sort());
+});
+
+test('a line that switches a step or a job off, or could hide one that does, is found in whatever way YAML lets it be written', () => {
+  const now = waysOut(YML).join('\n');
+  const missed = [];
+  const added = (what, from, to) => {
+    const yml = YML.replace(from, () => to);
+    assert.notEqual(yml, YML, what);
+    if (waysOut(yml).join('\n') === now) missed.push(what);
+  };
+  const step = '      - name: e2e\n';
+  const col = ' '.repeat(8);
+  for (const line of [
+    'if: false', '"if": false', "'if': false", 'if : false', 'if:   false', 'if:\n          false', 'if: >-\n          false', 'IF: false', '!!str if: false', '? if\n        : false',
+    'continue-on-error: true', '"continue-on-error": true', "'continue-on-error' : true", 'continue-on-error:\n          true',
+    'shell: bash {0}', '"shell": bash {0}', '<<: { if: false }', '<<: *off', 'env: { A: b }', 'env: &off',
+    // YAML ends a line at a CR too, and its 1.1 at these.
+    ...['\r', '\u0085', '\u2028', '\u2029'].flatMap((end) => [`id: e2e${end}${col}if: false`, `# a comment${end}${col}if: false`]),
+  ]) added(`a step's ${JSON.stringify(line)}`, step, `${step}${col}${line}\n`);
+  // After a step's script, whose own lines are not keys: a key of the step, and a line under one.
+  const script = '          exit $status\n      # The sampler';
+  for (const line of ['if: false', 'env:\n          <<: *off']) added(`after a script, ${JSON.stringify(line)}`, script, script.replace('\n', () => `\n${col}${line}\n`));
+  added('a step in flow style', step, `      - { name: x, if: false, run: exit 1 }\n${step}`);
+  added('a job\'s quoted key', '    name: ci quality\n', '    name: ci quality\n    "continue-on-error": true\n');
+  added('a job\'s own shell', '    name: render (', '    defaults:\n      run:\n        shell: bash {0}\n    name: render (');
+  added('a job in flow style', '\njobs:\n', '\njobs:\n  x: { if: false }\n');
+  added('the workflow\'s shell', '\njobs:\n', '\ndefaults:\n  run:\n    shell: bash {0}\njobs:\n');
+  added('the workflow\'s shell in flow style', '\njobs:\n', '\ndefaults: { run: { shell: "bash {0}" } }\njobs:\n');
+  added('another value of one that is named', "    if: always()\n", "    if: success()\n");
+  assert.deepEqual(missed, []);
+});
+
+// ci quality reads whether a job succeeded, and a job that runs a suite succeeds when the suite's step does. So that step
+// runs its own suite and ends with the suite's exit status, not cat's or tee's. The e2e step, the far zones, the install
+// walk and the ledger have tests of their own below.
+test('the check, unit test and render steps run their suite and end with its exit status', () => {
+  const kept = (suite) => `status=0\nnode scripts/${suite} > ci-report.log 2>&1 || status=$?\ncat ci-report.log\nexit $status\n`;
+  const scriptOf = (job, name) => runOf(JOBS[job].find((s) => field(s, 'name') === name) ?? []);
+  assert.equal(scriptOf('check', 'check'), kept('check.js --no-tests'));
+  assert.equal(scriptOf('check', 'unit tests'), 'set +e\nnode scripts/test.js unit 2>&1 | tee ci-unit.log\nexit "${PIPESTATUS[0]}"\n');
+  assert.equal(scriptOf('render', 'render'), kept('test.js render'));
 });
 
 /** The quality step's script run as GitHub runs a bash step, given the RESULTS GitHub would give it. */
