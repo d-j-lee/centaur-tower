@@ -272,7 +272,7 @@ function Board({ overview, health, notice, poolStamp, offline, updatedAt, link, 
       <section class="touch-grid" aria-label=${t(lanes[lane])} style=${{ gridTemplateColumns: `repeat(${columns},minmax(0,1fr))`,
         gridTemplateRows: `repeat(${rows},minmax(0,1fr))` }}>
         ${visible.map(c => html`<${Card} key=${c.key} card=${c} number=${numbers.get(c.key)} now=${now}
-          expanded=${rows < grid.rows} pinned=${pins.includes(c.key)} selected=${c === active} delta=${deltas.get(c.key)} actions=${press(c.key, () => {
+          expanded=${grid.portrait || rows < grid.rows} pinned=${pins.includes(c.key)} selected=${c === active} delta=${deltas.get(c.key)} actions=${press(c.key, () => {
             if (c === active) openSheet('detail');
             else setChoice({ lane, selected: c.key, page });
           })} />`)}

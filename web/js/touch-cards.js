@@ -51,25 +51,26 @@ function clue(c, line) {
 
 function Facts({ card: c, now, delta }) {
   const { row: s, project: p } = c;
-  const changed = delta && html`<b class="touch-delta">${t(`touch.delta.${delta}`)}</b>`;
-  if (p) return html`<span class="touch-facts">${changed}
-    <span>${t('touch.changes', { n: p.changes })}</span>
-    <span>${t('touch.key.tasks')} ${p.tasks}</span>
-    <span>${t('touch.workers', { n: p.workers })}</span>
-    <span>${t('touch.reserved', { n: p.reserved })}</span>
-  </span>`;
-  const pct = s.context?.pct;
-  const files = (s.counts?.files > 0 || s.counts?.filesAtLeast) && changesWords(s.counts);
+  const pct = s?.context?.pct;
+  const files = (s?.counts?.files > 0 || s?.counts?.filesAtLeast) && changesWords(s.counts);
   return html`<span class="touch-facts">
-    ${changed ?? html`<span>${ago(s.lastTs, now)}</span>`}
-    ${s.evidence && html`<span data-evidence=${s.evidence}>${tOr(`ev.${s.evidence}`, '')}</span>`}
-    ${s.agents?.failed > 0 && html`<span data-evidence="failing">${t('touch.failed', { n: s.agents.failed })}</span>`}
-    ${s.taskProgress?.total > 0 && html`<span>${t('touch.key.tasks')} ${s.taskProgress.done}/${s.taskProgress.total}</span>`}
-    ${s.agents?.running > 0 && html`<span>${t('touch.agents', { n: s.agents.running })}</span>`}
-    ${s.directivesPending > 0 && html`<span data-evidence=${c.unsent ? 'failing' : undefined} title=${directiveFlag(s, now).title}>
-      ${c.unsent ? '! ' : ''}${t('touch.pendingNotes', { n: s.directivesPending })}</span>`}
-    ${files && html`<span class="touch-files" title=${files.tip}>${files.text}
-      ${files.lines && (files.lines.added || files.lines.removed) ? ` +${files.lines.added} −${files.lines.removed}` : ''}</span>`}
+    <span class="touch-values">
+      ${delta && html`<b class="touch-delta">${t(`touch.delta.${delta}`)}</b>`}
+      ${p ? html`<span>${t('touch.changes', { n: p.changes })}</span>
+        <span>${t('touch.key.tasks')} ${p.tasks}</span>
+        <span>${t('touch.workers', { n: p.workers })}</span>
+        <span>${t('touch.reserved', { n: p.reserved })}</span>` : html`
+        ${s.evidence && html`<span data-evidence=${s.evidence}>${tOr(`ev.${s.evidence}`, '')}</span>`}
+        ${s.agents?.failed > 0 && html`<span data-evidence="failing">${t('touch.failed', { n: s.agents.failed })}</span>`}
+        ${s.directivesPending > 0 && html`<span data-evidence=${c.unsent ? 'failing' : undefined} title=${directiveFlag(s, now).title}>
+          ${c.unsent ? '! ' : ''}${t('touch.pendingNotes', { n: s.directivesPending })}</span>`}
+        ${!delta && html`<span>${ago(s.lastTs, now)}</span>`}
+        ${s.taskProgress?.total > 0 && html`<span>${t('touch.key.tasks')} ${s.taskProgress.done}/${s.taskProgress.total}</span>`}
+        ${s.agents?.running > 0 && html`<span>${t('touch.agents', { n: s.agents.running })}</span>`}
+        ${files && html`<span class="touch-files" title=${files.tip}>${files.text}</span>`}
+        ${files?.lines && (files.lines.added || files.lines.removed) ? html`<span class="touch-files">+${files.lines.added} −${files.lines.removed}</span>` : null}
+      `}
+    </span>
     ${Number.isFinite(pct) && html`<span class="touch-context" data-level=${contextLevelOf(pct)}>${t('touch.context')} ${s.context.exact ? '' : '≈'}${pct}%
       <${Fuel} bare=${true} pct=${pct} /></span>`}
   </span>`;

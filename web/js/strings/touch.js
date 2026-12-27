@@ -363,7 +363,7 @@ export const en = {
   'touch.dense': 'Compact overview',
   'touch.workers': 'Subtasks & delegates {n}',
   'touch.reserved': 'Reserved {n}',
-  'touch.pendingNotes': 'Queued instructions {n}',
+  'touch.pendingNotes': '{n} queued',
   'touch.tools': 'Tool calls {n}',
   'touch.prompts': 'Prompts {n}',
   'touch.errors': 'Tool errors {n}',

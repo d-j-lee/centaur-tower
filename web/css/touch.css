@@ -75,7 +75,7 @@
   align-items: center; align-content: space-between; justify-items: stretch; gap: max(2px, clamp(4px, 2.5vh - 2px, 14px) * .58);
   padding: clamp(4px, 2.5vh - 2px, 14px) calc(clamp(4px, 2.5vh - 2px, 14px) * 1.22); min-height: 0; background: var(--paper); text-align: left;
   border: 1px solid var(--rule); border-radius: .82em; overflow: hidden; white-space: normal;
-  container-type: size; font-weight: 400; overflow-wrap: anywhere;
+  container: touch-card / size; font-weight: 400; overflow-wrap: anywhere;
 }
 .touch .touch-card[aria-pressed="true"] { box-shadow: inset 0 0 0 3px var(--accent); }
 .touch .touch-card[aria-pressed="true"]:focus-visible { outline: 2px dashed var(--ink); outline-offset: 1px; }
@@ -111,12 +111,18 @@
   font-size: clamp(13px, min(4.7cqw, 9.2cqh), 22px); min-width: 0; line-height: 1.4;
 }
 .touch-signal strong { color: var(--state-ink); font-size: .94em; }
-.touch-more { margin-left: .45em; color: var(--state-ink); font-weight: 700; }
+.touch-more { margin-left: .45em; color: var(--state-ink); font-weight: 700; white-space: nowrap; }
 .touch-message { -webkit-line-clamp: 1; }
 .touch-facts {
   gap: .82em; color: var(--pencil); font-size: clamp(12px, min(3.65cqw, 8.1cqh), 19px); white-space: nowrap; overflow: hidden;
 }
-.touch-facts span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Keep a count and its label together. One ellipsis drops the tail, never half of every fact.
+   Context has its own space, and the details sheet wraps the full set. */
+.touch-values { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.touch-card .touch-values > * { display: inline-block; vertical-align: top; }
+.touch-card .touch-values > * + * { margin-inline-start: clamp(.48em, 1.55cqw, .82em); }
+.touch-details .touch-values { display: contents; }
+.touch-details .touch-values > * { white-space: normal; overflow-wrap: anywhere; }
 .touch-facts [data-evidence="failing"], .touch-context[data-level="2"] { color: var(--alarm-ink); }
 .touch-facts [data-evidence="stale"], .touch-context[data-level="1"] { color: var(--hold-ink); }
 .touch-facts .touch-context { margin-left: auto; font-weight: 700; flex: none; }
@@ -213,6 +219,7 @@
   .touch-key .touch-icon { width: 1.16em; height: 1.16em; }
 }
 .touch[data-stack="true"] { min-height: 600px; }
+.touch[data-stack="true"] .touch-card { padding: clamp(5px, 1.8vw, 13px); gap: clamp(2px, .5vw, 3px); }
 .touch[data-stack="true"] .touch-bar { display: grid; grid-template-columns: auto 1fr; }
 .touch[data-stack="true"] .touch-tools { justify-self: end; }
 .touch[data-stack="true"] .touch-lanes { grid-row: 2; grid-column: 1 / -1; }
@@ -300,9 +307,8 @@
 }
 .touch[data-compact="true"] .touch-label { font-size: clamp(13px, min(3.8cqw, 18cqh), 21px); line-height: 1.2; }
 .touch[data-compact="true"] .touch-label strong { font-size: .89em; }
-.touch[data-compact="true"] .touch-goal {
-  font-size: clamp(13px, min(3.9cqw, 18.8cqh), 23px); line-height: 1.24; -webkit-line-clamp: 1; align-self: center;
-}
+.touch[data-compact="true"] .touch-topic { font-size: clamp(13px, min(3.9cqw, 18.8cqh), 23px); line-height: 1.24; }
+.touch[data-compact="true"] .touch-goal { font-size: inherit; line-height: inherit; -webkit-line-clamp: 1; align-self: center; }
 .touch[data-compact="true"] .touch-signal {
   display: flex; align-items: center; gap: .5em; font-size: clamp(13px, min(3.6cqw, 17.5cqh), 20px); line-height: 1.28;
   padding: .16em .45em; border-radius: .35em;
@@ -311,12 +317,13 @@
   flex: none; max-width: 58%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .touch[data-compact="true"] .touch-message { -webkit-line-clamp: 1; line-height: 1.28; }
-.touch[data-compact="true"] .touch-facts { display: flex; line-height: 1.28; font-size: clamp(12px, min(3.2cqw, 15.5cqh), 17px); }
+.touch[data-compact="true"] .touch-facts { display: flex; line-height: 1.28; font-size: clamp(12px, min(3.03cqw, 15.5cqh), 17px); }
 .touch[data-compact="true"] .touch-clue { display: none; }
-.touch-card .touch-files, .touch-context .fuel { display: none; }
-.touch[data-compact="true"] .touch-files { display: block; }
+.touch-card .touch-values .touch-files, .touch-context .fuel { display: none; }
+.touch[data-compact="true"] .touch-files { display: inline-block; }
 .touch .touch-context { display: inline-flex; align-items: center; gap: .4em; }
-@container (min-width: 470px) {
+/* Only repeat the context percentage as a bar if the counts have room beside it. */
+@container (min-width: 570px) or ((min-width: 510px) and (max-height: 92px)) {
   .touch-context .fuel { display: inline-flex; }
 }
 .touch-badge { position: absolute; right: .6em; top: .38em; font-size: .68em; color: var(--ink); font-weight: 700; }
@@ -367,27 +374,78 @@
 
 /* Filters and the last page lend unused rows to the selected set. Keep the signal and the facts in place
    even when a task name or an earlier message is much longer than its neighbours. */
-.touch-evidence { display: none; }
-@container (min-height: 145px) {
-  .touch[data-compact="true"] .touch-topic { display: flex; flex-direction: column; gap: .4em; padding-block: .16em; overflow: hidden; }
-  .touch[data-compact="true"] .touch-goal { align-self: stretch; -webkit-line-clamp: 2; flex: none; }
+@container touch-card (min-height: 145px) {
+  .touch[data-compact="true"] .touch-topic {
+    container: touch-topic / size; display: flex; flex-direction: column; gap: .3em; padding-block: .12em; overflow: hidden;
+  }
+  .touch[data-compact="true"] .touch-goal { align-self: stretch; flex: none; }
   .touch[data-compact="true"] .touch-signal { padding-block: .28em; }
 }
-@container (min-height: 205px) {
-  .touch-evidence { display: grid; gap: .35em; color: var(--pencil); font-size: clamp(14px, 2.6cqw, 19px); }
-  .touch-evidence > span { display: flex; align-items: baseline; gap: .7em; }
-  .touch-evidence > span:nth-child(n+2) { display: none; }
-  .touch-evidence b { flex: none; }
-  .touch-evidence span span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; unicode-bidi: isolate; }
-}
 @container (min-height: 275px) {
-  .touch-evidence > span:nth-child(n+2):nth-child(-n+3) { display: flex; }
   .touch[data-compact="true"] .touch-message { -webkit-line-clamp: 2; }
 }
-@container (min-height: 365px) {
-  .touch[data-compact="true"] .touch-goal { -webkit-line-clamp: 3; }
-  .touch-evidence > span:nth-child(n+4) { display: flex; }
+
+/* Lend spare height to whole lines of evidence. Measure the space left by the actual goal,
+   signal and counts, which can wrap independently. */
+.touch-evidence {
+  display: flex; flex-direction: column; flex: 1; min-height: 0; gap: .3em; container: touch-notes / size;
+  color: var(--pencil); font-size: clamp(14px, 2.6cqw, 19px); line-height: 1.35;
+}
+.touch-evidence > span { display: none; align-items: baseline; gap: .6em; }
+.touch-evidence b { flex: none; max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.touch-evidence span span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; unicode-bidi: isolate; }
+@container touch-notes (min-height: 1lh) { .touch-evidence > span:first-child { display: flex; } }
+@container touch-notes (min-height: calc(2lh + .3em)) { .touch-evidence > span:nth-child(2) { display: flex; } }
+@container touch-notes (min-height: calc(3lh + .6em)) { .touch-evidence > span:nth-child(3) { display: flex; } }
+@container touch-notes (min-height: calc(4lh + .9em)) { .touch-evidence > span:nth-child(4) { display: flex; } }
+@container touch-notes (min-height: calc(6lh + .9em)) {
+  .touch-evidence > span:nth-child(-n+2) span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
+}
+@container touch-notes (min-height: calc(8lh + .9em)) {
   .touch-evidence span span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
+}
+
+/* On a rotated panel, keep the most important line and the context percentage in view. */
+.touch[data-stack="true"] .touch-topic {
+  container: touch-topic / size; display: flex; flex-direction: column; overflow: hidden;
+  font-size: clamp(14px, min(5.4cqw, 9cqh), 23px); line-height: 1.38; gap: .3em;
+}
+.touch[data-stack="true"] .touch-goal { align-self: stretch; font-size: inherit; flex: none; -webkit-line-clamp: 1; }
+.touch[data-stack="true"] .touch-clue { display: none; }
+@container touch-topic (min-height: 2lh) {
+  .touch[data-stack="true"] .touch-goal, .touch[data-compact="true"] .touch-goal { -webkit-line-clamp: 2; }
+}
+@container touch-topic (min-height: 7lh) {
+  .touch[data-compact="true"] .touch-goal { -webkit-line-clamp: 3; }
+}
+@container (max-height: 158px) {
+  .touch[data-stack="true"] .touch-signal { padding-block: .28em; }
+}
+@container (height < 240px) {
+  .touch[data-stack="true"] .touch-values {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal;
+  }
+  .touch[data-stack="true"] .touch-values > * { white-space: nowrap; }
+}
+@container (height < 240px) and (max-width: 460px) {
+  .touch[data-stack="true"] .touch-context {
+    display: block; flex-basis: min-content; text-align: right; white-space: normal; word-break: keep-all; overflow-wrap: normal;
+  }
+}
+@container (158px < height < 275px) {
+  .touch[data-stack="true"] .touch-signal { display: flex; gap: .45em; align-items: center; }
+  .touch[data-stack="true"] .touch-signal strong { flex: none; max-width: 50%; }
+  .touch[data-stack="true"] .touch-more { margin: 0; flex: none; }
+  .touch[data-stack="true"] .touch-message { -webkit-line-clamp: 2; }
+}
+@container (185px <= height < 240px) {
+  .touch[data-stack="true"] .touch-values { -webkit-line-clamp: 3; }
+}
+@container (min-height: 240px) {
+  .touch[data-stack="true"] .touch-facts { flex-wrap: wrap; gap: .25em .62em; font-size: clamp(12px, min(4cqw, 5.9cqh), 17px); }
+  .touch[data-stack="true"] .touch-values { display: contents; }
+  .touch[data-stack="true"] .touch-values > * + * { margin-inline-start: 0; }
+  .touch[data-stack="true"] .touch-values .touch-files { display: inline-block; }
 }
 
 /* Contrast themes discard shadows and replace fills. Keep selection separate from keyboard focus. */

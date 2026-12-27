@@ -496,3 +496,59 @@ test('Windows contrast themes keep the selected target and controls visible with
   }
   assert.deepEqual(seen.problems, []);
 });
+
+for (const locale of ['ko-KR', 'en-US']) test('a crowded line preserves whole facts, goals and evidence in ' + locale, async t => {
+  const { page } = await open(t, { locale, width: 1280, height: 360, prepare: async page => {
+    await page.route('**/api/overview**', r => passEdited(r, (_, data) => {
+      const live = data.sessions.find(s => s.label === 'live-charts');
+      const full = { ...live, label: 'busy-example', evidence: 'stale', agents: { running: 24, failed: 15 },
+        lastTs: Date.now() - 18 * 3600000, directivesPending: 3,
+        counts: { ...live.counts, filesAtLeast: true, files: 201, added: 3080, removed: 424 },
+        northStar: '결제 요청 정책과 환불 예외를 대조하고 거래 이력과 원장을 검사한다. 중복 청구와 한도 변경도 확인한다.',
+        activity: { ...live.activity, task: '환불 전 한도와 실거래 금액을 대조하고 검증을 다시 실행해야 하는지 조사 중입니다.' },
+        taskProgress: { done: 40, total: 110, active: '환불 시나리오별 회귀 검사' }, context: { pct: 100, exact: false } };
+      return { ...data, sessions: [full, ...data.sessions.filter(s => s.id !== live.id)], approvals: [] };
+    }));
+  } });
+  const card = page.locator('.touch-card').filter({ hasText: 'busy-example' });
+  const facts = card.locator('.touch-facts');
+  const reading = async () => facts.evaluate(el => {
+    const context = el.querySelector('.touch-context');
+    // A label hidden behind its parent's ellipsis can retain its whole layout box.
+    const visible = node => {
+      const b = node.getBoundingClientRect();
+      const at = x => node.contains(document.elementFromPoint(x, b.top + b.height / 2));
+      return node.scrollWidth <= node.clientWidth + 1 && b.width > 4 && at(b.left + 2) && at(b.right - 2);
+    };
+    const critical = [...el.querySelectorAll('.touch-values > :is([data-evidence], [title]):not(.touch-files)')];
+    const topic = el.closest('.touch-card').querySelector('.touch-topic');
+    const goal = topic.querySelector('.touch-goal');
+    const lines = goal.getBoundingClientRect().height / parseFloat(getComputedStyle(goal).lineHeight);
+    const wholeGoal = lines > .99 && Math.abs(lines - Math.round(lines)) < .02;
+    const rows = [...topic.querySelectorAll('.touch-goal, .touch-evidence > span')];
+    const fits = rows.every(row => !row.offsetHeight || row.getBoundingClientRect().bottom <= topic.getBoundingClientRect().bottom + 1);
+    return { whole: critical.length === 3 && critical.every(visible), context: visible(context), wholeGoal, fits };
+  });
+  await card.waitFor();
+  const ko = locale === 'ko-KR';
+  assert.match(await facts.innerText(), ko ? /수정 후 미검증/ : /Unchecked edits/);
+  assert.match(await facts.innerText(), ko ? /에이전트 실패 15/ : /Failed agents 15/);
+  assert.match(await facts.innerText(), ko ? /대기 지시 3/ : /3 queued/);
+  assert.match(await facts.innerText(), /≈100%/);
+  // At 1920×1032 ten sessions have a spare row to share. At 480×1707 a long goal competes with the evidence below it.
+  for (const [width, height] of [
+    [1280, 360], [1536, 432], [1707, 480], [2560, 720], [1920, 1032],
+    [480, 1707], [360, 1280], [576, 2048], [720, 2560],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForFunction(portrait => document.querySelector('.touch').dataset.stack === String(portrait), height > width);
+    assert.deepEqual(await reading(), { whole: true, context: true, wholeGoal: true, fits: true }, width + '×' + height);
+  }
+  if (await card.getAttribute('aria-pressed') !== 'true') await card.tap();
+  await card.tap();
+  const details = page.locator('.touch-details .touch-facts');
+  assert.match(await details.innerText(), /40\/110/);
+  assert.match(await details.innerText(), ko ? /201개 이상/ : /at least 201/);
+  assert.match(await details.innerText(), /\+3080 −424/);
+  assert.equal(await details.evaluate(el => [...el.querySelectorAll('span')].every(s => s.scrollWidth <= s.clientWidth + 1)), true);
+});
