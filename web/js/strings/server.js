@@ -1,6 +1,13 @@
 // Strings the tower's routes and the index give for the page and the terminals to show: refusals with a code and
 // the words of facts the index computes. Korean is the source language; English mirrors it key for key.
 export const ko = {
+  'err.code.weave_unavailable': 'Weave 연결에는 이 PC의 127.0.0.1에서 인증을 켠 실제 관제탑이 필요합니다.',
+  'err.code.weave_connected': '이미 Weave와 연결되어 있습니다. 다른 작업을 연결하려면 먼저 연결을 끊으세요.',
+  'err.code.weave_offline': 'Weave 연결이 끊어졌습니다. 새 코드로 다시 연결하세요.',
+  'err.code.weave_pending': '앞선 화면 이동 요청의 응답을 기다리고 있습니다.',
+  'err.code.weave_stale': '작업 상태가 바뀌었거나 요청 시간이 지났습니다. 현재 상태를 확인하고 다시 선택하세요.',
+  'err.code.weave_refused': 'Weave 연결을 확인할 수 없습니다. 새 코드로 다시 연결하세요.',
+  'err.code.weave_invalid': 'Weave 연결 요청의 형식이 맞지 않습니다. 두 앱이 같은 연결 규격을 지원하는지 확인하세요.',
   'err.code.bad_page': '명령 목록을 나눠 받을 때는 정수를 씁니다: 개수(1–1000)와, 그 앞이나 뒤의 기준 줄 번호.',
   // The stop routes' refusals (D85, src/server/routes/stop.js).
   'err.code.no_hook': '이 세션에서 Centaur 훅이 보이지 않아 멈출 수 없습니다.',
@@ -25,6 +32,13 @@ export const ko = {
 };
 
 export const en = {
+  'err.code.weave_unavailable': 'Weave needs a non-demo tower on this PC at 127.0.0.1 with authentication on.',
+  'err.code.weave_connected': 'Weave is already connected. Disconnect first to link different projects.',
+  'err.code.weave_offline': 'Weave is disconnected. Link it again with a new code.',
+  'err.code.weave_pending': 'Still waiting for Weave to answer the previous navigation request.',
+  'err.code.weave_stale': 'The project changed or the request expired. Check the current state and choose again.',
+  'err.code.weave_refused': 'Could not verify the Weave link. Connect again with a new code.',
+  'err.code.weave_invalid': 'Invalid Weave message. Check that both apps support the same link protocol.',
   'err.code.bad_page': 'A page of commands takes whole numbers: how many (1–1000), and the line number to read before or after.',
   'err.code.no_hook': 'No Centaur hook has been seen from this session, so it cannot be stopped.',
   'err.code.nothing_to_stop': 'A resting session has no turn to stop, nor does one where only background work runs.',

@@ -1,0 +1,473 @@
+/* A second display in CSS pixels, including Windows scaling. Size the copy to the tile,
+   not the physical screen. Touch targets never depend on hover, a long press or a swipe. */
+.touch-launch { display: flex; align-items: start; justify-content: space-between; gap: 6px; }
+.touch-entry { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px;
+  color: var(--ink); font-size: 14px; font-weight: 700; margin-top: -8px; }
+.touch-back {
+  position: sticky; top: -4px; z-index: 2; min-height: 46px; display: flex; align-items: center; justify-content: center;
+  background: var(--paper); border: 1px solid var(--rule); border-radius: .4em; text-decoration: none;
+  color: var(--ink); font-weight: 700; font-size: 16px; margin-bottom: 8px; touch-action: manipulation;
+}
+.app.w-s .layout:has(.deck-pane > .touch-back) { overflow: visible; }
+.deck-pane > .touch-back { top: calc(var(--dock-h, 8px) - 8px); width: fit-content; padding: 0 1em; }
+.deck-pane:has(> .touch-back) .tabs { scroll-margin-top: 54px; }
+.rack-pane:has(.touch-back) .strip { scroll-margin-top: 52px; }
+.touch {
+  display: grid; grid-template-rows: auto 1fr; gap: clamp(4px, 2.5vh - 2px, 14px); height: 100vh; height: 100dvh;
+  min-height: 250px; padding: clamp(4px, 2.5vh - 2px, 14px); font-size: clamp(14px, min(3.35vh, 1.1vw), 23px); line-height: 1.35;
+  background: var(--board); color: var(--ink); font-variant-numeric: tabular-nums;
+}
+.touch button, .touch a, .touch select, .touch label { cursor: pointer; touch-action: manipulation; }
+.touch button, .touch a { user-select: none; -webkit-tap-highlight-color: transparent; }
+.touch button {
+  min-width: 0; min-height: clamp(44px, min(10vh, 4.4vw), 76px); display: inline-flex; align-items: center; justify-content: center; gap: .4em;
+  border: 1px solid transparent; padding: 0 .8em; background: transparent; border-radius: .62em;
+  color: var(--ink); font-weight: 700; white-space: nowrap;
+}
+.touch button:disabled { cursor: default; opacity: .48; }
+.touch button:active:not(:disabled) { background-color: color-mix(in srgb, var(--ink) 10%, var(--board)); }
+.touch :focus-visible { outline-width: 3px; outline-offset: -3px; }
+.touch-icon { width: 1.4em; height: 1.4em; flex: none; }
+.touch-bar, .touch-tools, .touch-lanes, .touch-home, .touch-bank, .touch-target, .touch-label, .touch-facts {
+  display: flex; align-items: center; min-width: 0;
+}
+.touch-bar { justify-content: space-between; gap: clamp(4px, 2.5vh - 2px, 14px); white-space: nowrap; }
+.touch-home { text-decoration: none; gap: .55em; padding: 0 .5em; min-height: clamp(44px, min(10vh, 4.4vw), 76px); flex: none; }
+.touch-home .touch-icon { color: var(--ink); fill: currentColor; stroke: none; font-size: 1.23em; }
+.touch-home b { font-size: 1.19em; letter-spacing: -.035em; }
+.touch-home span { display: inline-flex; align-items: center; gap: .4em; font-size: .81em; font-weight: 700; color: var(--pencil); }
+.touch-home span::before { content: ""; width: .56em; height: .56em; border-radius: 50%; background: var(--park); }
+.touch-home [data-state="live"]::before { background: var(--land); }
+.touch-home [data-state="alarm"] { color: var(--alarm-ink); }
+.touch-home [data-state="alarm"]::before { background: var(--alarm); }
+.touch-lanes, .touch-tools { gap: max(2px, clamp(4px, 2.5vh - 2px, 14px) * .32); }
+.touch-lanes { flex: 1 1 auto; justify-content: center; }
+.touch-tools { flex: none; }
+.touch-lanes button, .touch-bank button { padding: 0 .9em; color: var(--pencil); }
+.touch-lanes b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.touch-lanes [data-lane="decide"] b { color: var(--hold-ink); }
+.touch-lanes [data-lane="check"] b { color: var(--alarm-ink); }
+.touch-lanes [data-lane="working"] b { color: var(--air-ink); }
+.touch-lanes [data-lane="report"] b { color: var(--land-ink); }
+.touch-lanes [aria-pressed="true"], .touch-bank [aria-pressed="true"] { color: var(--paper); background: var(--ink); }
+.touch-lanes [aria-pressed="true"] b { color: inherit; }
+.touch-tools .touch-tool, .touch-bank .touch-tool, .touch-heading button {
+  width: clamp(44px, min(10vh, 4.4vw), 76px); height: clamp(44px, min(10vh, 4.4vw), 76px); padding: 0; flex: none;
+}
+.touch-tools .touch-tool { background: var(--paper); border-color: var(--rule); }
+.touch .touch-pair { min-width: clamp(44px, min(10vh, 4.4vw), 76px); background: var(--paper); border-color: var(--rule); }
+.touch .touch-pair[data-live="true"] { background: var(--land-wash); border-color: var(--land); color: var(--land-ink); }
+.touch-page { min-width: 3.6em; text-align: center; font-weight: 700; }
+.touch-body {
+  display: grid; min-width: 0; min-height: 0; grid-template-columns: minmax(0, 1fr) clamp(350px, 31vw, 34%); gap: clamp(4px, 2.5vh - 2px, 14px);
+}
+.touch-grid, .touch-controls, .touch-keys { min-width: 0; min-height: 0; display: grid; gap: clamp(4px, 2.5vh - 2px, 14px); }
+.touch-none {
+  grid-area: 1 / 1 / -1 / -1; align-self: center; justify-self: center; text-align: center; max-width: 32em; color: var(--pencil);
+}
+.touch [data-ink="hold"] { --state: var(--hold); --state-ink: var(--hold-ink); --state-wash: var(--hold-wash); }
+.touch [data-ink="alarm"] { --state: var(--alarm); --state-ink: var(--alarm-ink); --state-wash: var(--alarm-wash); }
+.touch [data-ink="air"] { --state: var(--air); --state-ink: var(--air-ink); --state-wash: var(--air-wash); }
+.touch [data-ink="land"] { --state: var(--land); --state-ink: var(--land-ink); --state-wash: var(--land-wash); }
+.touch [data-ink="park"] { --state: var(--park); --state-ink: var(--park-ink); --state-wash: var(--inset); }
+.touch button.touch-card {
+  position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; grid-template-columns: minmax(0, 1fr);
+  align-items: center; align-content: space-between; justify-items: stretch; gap: max(2px, clamp(4px, 2.5vh - 2px, 14px) * .58);
+  padding: clamp(4px, 2.5vh - 2px, 14px) calc(clamp(4px, 2.5vh - 2px, 14px) * 1.22); min-height: 0; background: var(--paper); text-align: left;
+  border: 1px solid var(--rule); border-radius: .82em; overflow: hidden; white-space: normal;
+  container: touch-card / size; font-weight: 400; overflow-wrap: anywhere;
+}
+.touch .touch-card[aria-pressed="true"] { box-shadow: inset 0 0 0 3px var(--accent); }
+.touch .touch-card[aria-pressed="true"]:focus-visible { outline: 2px dashed var(--ink); outline-offset: 1px; }
+.touch-label { gap: .45em; font-size: clamp(13px, min(5cqw, 9.6cqh), 24px); }
+.touch-label b, .touch-target b, .touch-key b {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; unicode-bidi: isolate;
+}
+.touch-label .touch-icon { color: var(--ink); width: 1em; height: 1em; }
+.touch-label strong {
+  color: var(--state-ink); font-size: .82em; display: inline-flex; align-items: center; gap: .38em; flex: none; margin-left: auto;
+}
+.touch-label strong::before { content: ""; background: var(--state); width: .48em; height: .48em; border-radius: 50%; }
+.touch-number, .touch-target strong, .touch-origin {
+  background: var(--inset); font: 700 .82em/1.5 var(--mono); padding: 0 .45em; border-radius: .36em; color: var(--pencil); flex: none;
+}
+.touch-card[aria-pressed="true"] .touch-number, .touch-target strong { background: var(--ink); color: var(--paper); }
+.touch-origin { background: var(--air-wash); color: var(--air-ink); }
+.touch-topic { align-self: stretch; display: grid; min-height: 0; grid-template-rows: minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); }
+.touch-clue { display: none; }
+@container (min-height: 250px) {
+  .touch-clue {
+    display: block; color: var(--pencil); font-size: clamp(13px, 4.2cqw, 18px);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; unicode-bidi: isolate;
+  }
+}
+.touch-goal, .touch-message {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
+  min-height: 0; max-height: 100%; line-height: 1.38; unicode-bidi: isolate;
+}
+.touch-goal { align-self: start; font-size: clamp(14px, min(5.3cqw, 10.6cqh), 25px); font-weight: 700; letter-spacing: -.026em; }
+.touch-signal {
+  display: block; color: var(--ink); background: var(--state-wash); padding: .44em .66em; border-radius: .52em;
+  font-size: clamp(13px, min(4.7cqw, 9.2cqh), 22px); min-width: 0; line-height: 1.4;
+}
+.touch-signal strong { color: var(--state-ink); font-size: .94em; }
+.touch-more { margin-left: .45em; color: var(--state-ink); font-weight: 700; white-space: nowrap; }
+.touch-message { -webkit-line-clamp: 1; }
+.touch-facts {
+  gap: .82em; color: var(--pencil); font-size: clamp(12px, min(3.65cqw, 8.1cqh), 19px); white-space: nowrap; overflow: hidden;
+}
+/* Keep a count and its label together. One ellipsis drops the tail, never half of every fact.
+   Context has its own space, and the details sheet wraps the full set. */
+.touch-values { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.touch-card .touch-values > * { display: inline-block; vertical-align: top; }
+.touch-card .touch-values > * + * { margin-inline-start: clamp(.48em, 1.55cqw, .82em); }
+.touch-details .touch-values { display: contents; }
+.touch-details .touch-values > * { white-space: normal; overflow-wrap: anywhere; }
+.touch-facts [data-evidence="failing"], .touch-context[data-level="2"] { color: var(--alarm-ink); }
+.touch-facts [data-evidence="stale"], .touch-context[data-level="1"] { color: var(--hold-ink); }
+.touch-facts .touch-context { margin-left: auto; font-weight: 700; flex: none; }
+@container (min-height: 207px) {
+  .touch-message { -webkit-line-clamp: 2; }
+  .touch-label { font-size: clamp(14px, min(5cqw, 9cqh), 24px); }
+  .touch-signal { font-size: clamp(14px, min(4.6cqw, 8.2cqh), 21px); }
+  .touch-goal { font-size: clamp(16px, min(5.4cqw, 9cqh), 25px); }
+}
+@container (max-height: 158px) {
+  .touch-goal { -webkit-line-clamp: 1; }
+  .touch-signal { display: flex; gap: .4em; align-items: center; padding: .46em .5em; }
+  .touch-signal strong, .touch-more { flex: none; }
+  .touch-more { margin: 0; }
+  .touch-signal strong { max-width: 68%; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+  .touch-message { display: block; white-space: nowrap; text-overflow: ellipsis; }
+}
+@container (max-height: 105px) {
+  .touch-facts { display: none; }
+}
+
+/* A fixed nine-key bank. Numbers are physical shortcuts, distinct from the target number above them. */
+.touch-controls {
+  grid-template-rows: auto minmax(0, 1fr); background: var(--rail); padding: max(5px, clamp(4px, 2.5vh - 2px, 14px) * .75); border-radius: .82em;
+  gap: max(4px, clamp(4px, 2.5vh - 2px, 14px) * .62);
+}
+.touch-bank { gap: 3px; min-height: clamp(44px, min(10vh, 4.4vw), 76px); }
+.touch-target { flex: 1; gap: .46em; padding-left: .32em; font-weight: 700; color: var(--ink); }
+.touch-bank button { min-width: clamp(44px, min(10vh, 4.4vw), 76px); font-size: .97em; color: var(--ink); padding: 0 .72em; flex: none; }
+.touch-bank [aria-pressed="true"] { color: var(--paper); }
+.touch-keys { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(3, minmax(0, 1fr)); gap: max(5px, clamp(4px, 2.5vh - 2px, 14px) * .7); }
+.touch button.touch-key {
+  position: relative; flex-direction: column; justify-content: center; align-items: center; overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--paper) 70%, var(--rule)); border-radius: .65em;
+  box-shadow: 0 2px 0 color-mix(in srgb, var(--ink) 14%, var(--rail));
+  background: var(--paper); padding: .18em .3em; gap: .22em; line-height: 1.22;
+  font-size: clamp(14px, min(1.23vw, 3.5vh), 26px); letter-spacing: -.02em; min-height: 0;
+}
+.touch-index { position: absolute; left: .66em; top: .42em; color: var(--faint); font: 700 .72em/1.2 var(--mono); }
+.touch-key .touch-icon { width: 1.36em; height: 1.36em; color: var(--pencil); }
+.touch-key b { max-width: 100%; line-height: 1.42; }
+.touch-key[data-pad="pool"] .touch-icon { display: none; }
+.touch-key[data-pad="pool"] b { font-size: .86em; padding-top: .5em; }
+@media (min-height: 336px) {
+  .touch-key b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
+}
+.touch .touch-key[data-pad="next"]:not(:disabled) { background: var(--hold-wash); border-color: var(--hold); color: var(--hold-ink); }
+.touch-key[data-pad="next"]:not(:disabled) .touch-icon { color: var(--hold-ink); }
+.touch .touch-key[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--accent); }
+.touch .touch-key[aria-pressed="true"] .touch-icon, .touch-key:first-child .touch-icon { color: var(--ink); }
+.touch .touch-key:active:not(:disabled) { box-shadow: inset 0 2px 5px color-mix(in srgb, var(--ink) 10%, var(--board)); background: var(--board); }
+.touch-toast {
+  position: fixed; z-index: 1; bottom: clamp(4px, 2.5vh - 2px, 14px); left: 50%; transform: translateX(-50%);
+  display: flex; gap: .55em; align-items: center; padding: .4em .9em; border-radius: .75em;
+  font-weight: 700; background: var(--ink); color: var(--paper); max-width: 94vw;
+}
+.touch-toast button { color: var(--paper); padding: 0; min-width: 44px; }
+.touch-toast button:active:not(:disabled) { color: var(--ink); }
+@media (hover: hover) {
+  .touch button:hover:not(:disabled):not([aria-pressed="true"]) { border-color: var(--pencil); }
+}
+@media (max-width: 1420px) {
+  .touch-lanes button { padding: 0 .66em; }
+  .touch-bank button { padding: 0 .6em; }
+}
+@media (max-height: 410px) and (min-width: 920px) {
+  .touch-target { font-size: .91em; }
+  .touch button.touch-key { gap: .28em; }
+  .touch-key .touch-icon { width: 1.36em; height: 1.36em; }
+}
+@media (max-height: 303px) {
+  .touch-controls { padding: 3px; }
+  .touch-keys { gap: 4px; }
+  .touch-key b { font-size: .92em; }
+}
+@media (max-height: 335px) {
+  .touch button.touch-key { flex-direction: row; padding: 0 .3em; }
+  .touch-index { left: .38em; top: .3em; font-size: .6em; }
+  .touch-key .touch-icon { width: 1.2em; height: 1.2em; }
+  .touch-key[data-pad="next"] .touch-icon { display: none; }
+}
+@media (max-width: 1150px) {
+  .touch-home > b, .touch-pair b { display: none; }
+  .touch-home { padding: 0; }
+  .touch-home span:has(time) { flex-wrap: wrap; max-width: 7em; }
+  .touch-lanes button { padding: 0 .5em; }
+  .touch-bank button { padding: 0 .6em; }
+}
+@media (max-width: 965px) {
+  .touch-lanes { justify-content: safe center; overflow-x: auto; }
+  .touch-lanes button { flex: none; }
+  .touch .touch-pair { padding: 0 .55em; }
+  .touch button.touch-key { padding: .1em .2em; gap: .12em; }
+  .touch-key .touch-icon { width: 1.16em; height: 1.16em; }
+}
+.touch[data-stack="true"] { min-height: 600px; }
+.touch[data-stack="true"] .touch-card { padding: clamp(5px, 1.8vw, 13px); gap: clamp(2px, .5vw, 3px); }
+.touch[data-stack="true"] .touch-bar { display: grid; grid-template-columns: auto 1fr; }
+.touch[data-stack="true"] .touch-tools { justify-self: end; }
+.touch[data-stack="true"] .touch-lanes { grid-row: 2; grid-column: 1 / -1; }
+.touch[data-stack="true"] .touch-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) clamp(260px, 29vh, 370px); }
+.touch[data-stack="true"] .touch-key { font-size: clamp(14px, min(2.8vw, 1.8vh), 20px); }
+@media (max-width: 600px) {
+  .touch[data-stack="true"] .touch-home span { font-size: .77em; }
+  .touch[data-stack="true"] .touch-key { font-size: 14px; }
+  .touch[data-stack="true"] .touch-bar { gap: 3px; }
+  .touch[data-stack="true"] .touch-tools { gap: 2px; }
+  .touch[data-stack="true"] .touch-page { min-width: 2.95em; }
+  .touch-bank button { padding: 0 .55em; }
+  .touch-lanes { justify-content: flex-start; }
+}
+@media (max-width: 446px) {
+  .touch[data-stack="true"] { padding: 6px; gap: 6px; }
+  .touch[data-stack="true"] .touch-bar { grid-template-columns: minmax(0, 1fr); }
+  .touch[data-stack="true"] .touch-tools { grid-row: 2; width: 100%; justify-content: space-between; }
+  .touch[data-stack="true"] .touch-lanes { grid-row: 3; }
+  .touch-home > b { display: inline; }
+  .touch-home span:has(time) { max-width: none; }
+  .touch-home { min-width: 44px; }
+  .touch-tools .touch-tool, .touch .touch-pair { min-width: 44px; width: 44px; }
+  .touch[data-stack="true"] .touch-page { min-width: 2.3em; font-size: 12px; }
+}
+@media (max-width: 380px) and (max-height: 960px) {
+  .touch-key:is([data-pad="next"], [data-pad="jobs"]) .touch-icon { display: none; }
+  .touch-key:is([data-pad="next"], [data-pad="jobs"]) b { padding-top: .6em; }
+}
+@media (max-width: 830px) and (orientation: landscape) {
+  .touch[data-stack="false"] .touch-body { grid-template-columns: 1fr minmax(300px, 44vw); }
+  .touch-bank button { padding: 0 .5em; }
+  .touch-target b { display: none; }
+}
+
+/* Sheets deliberately keep their own scroll area even on a very shallow extended display. */
+.touch-shade {
+  position: fixed; inset: 0; background: rgb(10 10 10 / .55); z-index: 2; display: grid; place-items: center; padding: clamp(4px, 2.5vh - 2px, 14px);
+}
+.touch-sheet {
+  width: min(44em, 100%); min-width: 0; max-height: calc(100dvh - 2 * clamp(4px, 2.5vh - 2px, 14px)); padding: 0 1.35em 1.2em; background: var(--paper);
+  border-radius: .82em; overflow-y: auto; overscroll-behavior: contain; font-size: clamp(15px, 1.16vw, 22px); line-height: 1.55;
+}
+.touch-sheet:focus-visible { outline: 0; }
+.touch-heading, .touch-buttons { display: flex; gap: .65em; align-items: center; flex-wrap: wrap; }
+.touch-heading { position: sticky; z-index: 1; top: 0; padding: .6em 0; background: var(--paper); border-bottom: 1px solid var(--rule); margin-bottom: .75em; }
+.touch-heading h2 { font-size: 1.16em; margin-right: auto; }
+.touch-buttons { margin-top: .9em; }
+.touch-sheet p, .touch-sheet ul, .touch-sheet h3, .touch-sheet h4 { overflow-wrap: anywhere; margin: .65em 0; }
+.touch-sheet p { white-space: pre-wrap; }
+.touch-sheet h4 { color: var(--pencil); font-size: .91em; margin-top: 1.25em; }
+.touch-source { color: var(--hold-ink); font-weight: 700; }
+.touch-sheet [role="alert"] { color: var(--alarm-ink); }
+.touch-sheet button { border-color: var(--rule); background: var(--board); }
+.touch-sheet .touch-primary { color: var(--paper); background: var(--ink); margin-left: auto; padding: .7em 1.25em; }
+.touch-sheet .touch-primary:active:not(:disabled), .touch-lanes [aria-pressed="true"]:active:not(:disabled),
+.touch-bank [aria-pressed="true"]:active:not(:disabled) { background: var(--pencil); }
+.touch-details .touch-facts { font-size: .9em; flex-wrap: wrap; }
+.touch-draft, .touch-code, .touch-assign select {
+  background: var(--inset); border: 1px solid var(--rule); border-radius: .55em; width: 100%; font: inherit;
+  padding: .72em; min-height: clamp(44px, min(10vh, 4.4vw), 76px); color: inherit;
+}
+.touch-draft { resize: vertical; min-height: 5em; height: clamp(7em, 24vh, 15em); }
+.touch-code { font-family: var(--mono); }
+.touch-assign { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(11em, 100%), 1fr)); gap: .75em; }
+.touch-assign label { min-width: 0; display: flex; align-items: center; gap: .58em; font-weight: 700; }
+.touch-assign select { min-width: 0; padding-inline: .55em; }
+
+.touch-lanes .touch-mark { color: var(--ink); }
+.touch .touch-delta { color: var(--ink); font-weight: 700; flex: none; }
+.touch-key[data-hint="true"] { outline: 2px dashed var(--pencil); outline-offset: -2px; }
+.touch-suggest { position: absolute; top: .44em; right: .8em; font-size: .68em; color: var(--ink); font-weight: 700; }
+@media (max-height: 440px), (max-width: 960px) {
+  .touch-suggest { top: .35em; right: .48em; font-size: .6em; }
+}
+@media (max-height: 335px), (max-width: 420px) {
+  .touch-suggest { clip-path: inset(50%); }
+}
+
+/* Two long columns keep the task and its most important line side by side with the selected brief. */
+.touch[data-compact="true"] .touch-grid { gap: clamp(4px, 1.22vh, 9px); }
+.touch[data-compact="true"] .touch-card {
+  padding: clamp(4px, 1vh, 9px) clamp(9px, .76vw, 18px); gap: 1px; border-radius: .56em;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+}
+.touch[data-compact="true"] .touch-label { font-size: clamp(13px, min(3.8cqw, 18cqh), 21px); line-height: 1.2; }
+.touch[data-compact="true"] .touch-label strong { font-size: .89em; }
+.touch[data-compact="true"] .touch-topic { font-size: clamp(13px, min(3.9cqw, 18.8cqh), 23px); line-height: 1.24; }
+.touch[data-compact="true"] .touch-goal { font-size: inherit; line-height: inherit; -webkit-line-clamp: 1; align-self: center; }
+.touch[data-compact="true"] .touch-signal {
+  display: flex; align-items: center; gap: .5em; font-size: clamp(13px, min(3.6cqw, 17.5cqh), 20px); line-height: 1.28;
+  padding: .16em .45em; border-radius: .35em;
+}
+.touch[data-compact="true"] .touch-signal strong, .touch[data-compact="true"] .touch-more {
+  flex: none; max-width: 58%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.touch[data-compact="true"] .touch-message { -webkit-line-clamp: 1; line-height: 1.28; }
+.touch[data-compact="true"] .touch-facts { display: flex; line-height: 1.28; font-size: clamp(12px, min(3.03cqw, 15.5cqh), 17px); }
+.touch[data-compact="true"] .touch-clue { display: none; }
+.touch-card .touch-values .touch-files, .touch-context .fuel { display: none; }
+.touch[data-compact="true"] .touch-files { display: inline-block; }
+.touch .touch-context { display: inline-flex; align-items: center; gap: .4em; }
+/* Only repeat the context percentage as a bar if the counts have room beside it. */
+@container (min-width: 570px) or ((min-width: 510px) and (max-height: 92px)) {
+  .touch-context .fuel { display: inline-flex; }
+}
+.touch-badge { position: absolute; right: .6em; top: .38em; font-size: .68em; color: var(--ink); font-weight: 700; }
+.touch-brief { display: none; }
+@media (min-width: 1040px) and (min-height: 344px) {
+  .touch-controls { grid-template-rows: auto clamp(58px, 29vh - 30px, 185px) minmax(0, 1fr); }
+  .touch-brief {
+    display: flex; flex-direction: column; justify-content: space-evenly; min-width: 0; overflow: hidden;
+    font-size: clamp(13px, min(2.95vh, .88vw), 20px); line-height: 1.32; padding: .25em .72em;
+    border-radius: .52em; background: var(--paper); color: var(--pencil);
+  }
+  .touch-brief:empty { background: transparent; }
+  .touch-meta, .touch-current, .touch-secondary { display: flex; align-items: baseline; gap: .56em; min-width: 0; }
+  .touch-meta b, .touch-current strong, .touch-secondary b { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .touch-meta b { margin-left: auto; }
+  .touch-current { color: var(--ink); font-size: 1.11em; }
+  .touch-current strong { color: var(--state-ink); }
+  .touch-meta span, .touch-secondary span, .touch-stats, .touch-current span {
+    min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; unicode-bidi: isolate;
+  }
+  .touch-secondary:empty { display: none; }
+  .touch-stats { font-variant-numeric: tabular-nums; }
+}
+@media (min-width: 1040px) and (min-height: 544px) {
+  .touch-current span { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+}
+@media (max-height: 460px) {
+  .touch-brief .touch-secondary { display: none; }
+}
+@media (max-height: 378px) {
+  .touch-brief .touch-meta { display: none; }
+}
+@media (min-width: 1040px) and (min-height: 344px) and (max-height: 540px) {
+  .touch button.touch-key { padding: .14em; gap: .28em; }
+  .touch-key .touch-icon { width: 1.34em; height: 1.34em; }
+}
+@media (min-width: 1040px) and (min-height: 344px) and (max-height: 412px) {
+  .touch button.touch-key { flex-direction: row; }
+  .touch-index { left: .35em; top: .24em; font-size: .61em; }
+}
+@media (max-height: 462px), (max-width: 1150px) {
+  .touch-badge { display: none; }
+}
+@media (max-width: 1550px) {
+  .touch-lanes { justify-content: safe center; overflow-x: auto; }
+  .touch-lanes button { flex: none; }
+}
+
+/* Filters and the last page lend unused rows to the selected set. Keep the signal and the facts in place
+   even when a task name or an earlier message is much longer than its neighbours. */
+@container touch-card (min-height: 145px) {
+  .touch[data-compact="true"] .touch-topic {
+    container: touch-topic / size; display: flex; flex-direction: column; gap: .3em; padding-block: .12em; overflow: hidden;
+  }
+  .touch[data-compact="true"] .touch-goal { align-self: stretch; flex: none; }
+  .touch[data-compact="true"] .touch-signal { padding-block: .28em; }
+}
+@container (min-height: 275px) {
+  .touch[data-compact="true"] .touch-message { -webkit-line-clamp: 2; }
+}
+
+/* Lend spare height to whole lines of evidence. Measure the space left by the actual goal,
+   signal and counts, which can wrap independently. */
+.touch-evidence {
+  display: flex; flex-direction: column; flex: 1; min-height: 0; gap: .3em; container: touch-notes / size;
+  color: var(--pencil); font-size: clamp(14px, 2.6cqw, 19px); line-height: 1.35;
+}
+.touch-evidence > span { display: none; align-items: baseline; gap: .6em; }
+.touch-evidence b { flex: none; max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.touch-evidence b[data-due] { max-width: none; }
+.touch-evidence > span > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; unicode-bidi: isolate; }
+@container touch-notes (min-height: 1lh) { .touch-evidence > span:first-child { display: flex; } }
+@container touch-notes (min-height: calc(2lh + .3em)) { .touch-evidence > span:nth-child(2) { display: flex; } }
+@container touch-notes (min-height: calc(3lh + .6em)) { .touch-evidence > span:nth-child(3) { display: flex; } }
+@container touch-notes (min-height: calc(4lh + .9em)) { .touch-evidence > span:nth-child(4) { display: flex; } }
+@container touch-notes (min-height: calc(6lh + .9em)) {
+  .touch-evidence > span:nth-child(-n+2) > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
+}
+@container touch-notes (min-height: calc(8lh + .9em)) {
+  .touch-evidence > span > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
+}
+
+/* A suggested AI key is a preview only. The evidence has first use of the available lines. */
+.touch-cue { display: none; }
+@container touch-notes (min-height: 9lh) and (min-width: 28em) {
+  .touch-cue { display: flex; container: touch-cue / size; flex: 1; min-height: 0; align-items: center; font-size: inherit; }
+  .touch-cue > span { display: none; }
+}
+@container touch-cue (min-height: 8.5lh) or ((min-width: 36em) and (min-height: 7lh)) {
+  .touch-cue > span {
+    display: block; width: 100%; padding: .74em .95em; background: var(--board); color: var(--pencil);
+    border-radius: .6em; line-height: 1.45; text-wrap: pretty;
+  }
+  .touch-cue strong { display: block; color: var(--ink); margin-bottom: .35em; font-size: 1.04em; }
+}
+
+/* On a rotated panel, keep the most important line and the context percentage in view. */
+.touch[data-stack="true"] .touch-topic {
+  container: touch-topic / size; display: flex; flex-direction: column; overflow: hidden;
+  font-size: clamp(14px, min(5.4cqw, 9cqh), 23px); line-height: 1.38; gap: .3em;
+}
+.touch[data-stack="true"] .touch-goal { align-self: stretch; font-size: inherit; flex: none; -webkit-line-clamp: 1; }
+.touch[data-stack="true"] .touch-clue { display: none; }
+@container touch-topic (min-height: 2lh) {
+  .touch[data-stack="true"] .touch-goal, .touch[data-compact="true"] .touch-goal { -webkit-line-clamp: 2; }
+}
+@container touch-topic (min-height: 7lh) {
+  .touch[data-compact="true"] .touch-goal { -webkit-line-clamp: 3; }
+}
+@container (max-height: 158px) {
+  .touch[data-stack="true"] .touch-signal { padding-block: .28em; }
+}
+@container (height < 240px) {
+  .touch[data-stack="true"] .touch-values {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal;
+  }
+  .touch[data-stack="true"] .touch-values > * { white-space: nowrap; }
+}
+@container (height < 240px) and (max-width: 460px) {
+  .touch[data-stack="true"] .touch-context {
+    display: block; flex-basis: min-content; text-align: right; white-space: normal; word-break: keep-all; overflow-wrap: normal;
+  }
+}
+@container (158px < height < 275px) {
+  .touch[data-stack="true"] .touch-signal { display: flex; gap: .45em; align-items: center; }
+  .touch[data-stack="true"] .touch-signal strong { flex: none; max-width: 50%; }
+  .touch[data-stack="true"] .touch-more { margin: 0; flex: none; }
+  .touch[data-stack="true"] .touch-message { -webkit-line-clamp: 2; }
+}
+@container (185px <= height < 240px) {
+  .touch[data-stack="true"] .touch-values { -webkit-line-clamp: 3; }
+}
+@container (min-height: 240px) {
+  .touch[data-stack="true"] .touch-facts { flex-wrap: wrap; gap: .25em .62em; font-size: clamp(12px, min(4cqw, 5.9cqh), 17px); }
+  .touch[data-stack="true"] .touch-values { display: contents; }
+  .touch[data-stack="true"] .touch-values > * + * { margin-inline-start: 0; }
+  .touch[data-stack="true"] .touch-values .touch-files { display: inline-block; }
+}
+
+/* Contrast themes discard shadows and replace fills. Keep selection separate from keyboard focus. */
+@media (forced-colors: active) {
+  .touch button[aria-pressed="true"] { position: relative; }
+  .touch button[aria-pressed="true"]::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none; border: 3px solid Highlight; border-radius: inherit;
+  }
+  .touch button[aria-pressed="true"]:focus-visible { outline: 2px dashed CanvasText; outline-offset: -6px; }
+}

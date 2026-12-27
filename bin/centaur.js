@@ -32,6 +32,7 @@ Options (tower, demo)
   --allow-host <name>   A further host name requests may be addressed to, e.g. a tunnel's; repeatable
   --days <n>            Sessions idle longer than this stay archived until opened (default 30)
   --open                Open the browser
+  --touch               Start the page on the touch deck (tower and demo)
   --no-auth             Disable the access token (only for trusted, isolated machines)
 
 Options (tower, snapshot, doctor)
@@ -85,6 +86,7 @@ Options (snapshot)
   --session <id>        Export a single session instead of the whole fleet
   --days <n>            As for tower
   --demo                Export the demo fleet
+  --touch               Open the exported HTML on the touch deck
   --no-redact           Keep credentials-looking strings as they are
   --redact-emails       Also mask e-mail addresses
   --no-csp              Leave out the content security policy

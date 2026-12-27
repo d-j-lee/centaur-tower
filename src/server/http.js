@@ -7,7 +7,8 @@
 //            src/server/auth.js, in this process's memory; nothing in the state directory names anybody. The page keeps
 //            its token in the browser's origin-scoped storage (localStorage, in the browser profile) — never in a
 //            cookie (cookies are shared across ports on a host). All of it is worthless once this run ends.
-//            One route takes no credential: POST /api/claim, which turns a one-time ticket into one (D32).
+//            POST /api/claim turns a one-time ticket into a credential (D32). Weave's pair, sync and leave take
+//            their own key alone, over one loopback socket. That key has no authority on any other route.
 //   /hook/*  local hook processes. No token: they can only fetch what the Desk already decided to
 //            hand out, or file a request for the human. They can never decide anything, they can
 //            only speak for sessions the tower knows, and everything they can grow is capped.
@@ -31,6 +32,8 @@ import { shownMark } from '../store/unanswered.js';
 import { ReadOnlyError } from '../store/desk.js';
 import { createAuth, AuthError, ownOrigin, PAGE, HOOK, ANONYMOUS } from './auth.js';
 import { hookKnowsStop } from './routes/desk.js';
+import { createWeave } from './weave.js';
+import { guardWeave, localWeave, weavePage } from './routes/weave.js';
 import { WAKE_MIN_CLAUDE } from '../core/version.js';
 import { pilotStatus } from '../core/pilot/status.js';
 
@@ -96,20 +99,23 @@ function hostRefusal(hostname) {
 }
 
 /** The request body as a JSON object. Nothing beyond `limit` bytes is ever held in memory. */
-async function readJson(req, limit = MAX_BODY) {
+async function readJson(req, limit = MAX_BODY, strict = false) {
   let size = 0;
   let chunks = [];
   for await (const chunk of req) {
     size += chunk.length;
     // Past the limit the rest is read and dropped, so the sender gets its 413 on a connection it
     // can keep — but not without end: past eight times the limit the answer is given and the line is cut.
-    if (size > limit * 8) throw new HttpError(413, 'body too large', { close: true, code: 'body_too_large' });
+    if (size > limit * 8 || (strict && size > limit)) throw new HttpError(413, 'body too large', { close: true, code: 'body_too_large' });
     if (size > limit) chunks = []; else chunks.push(chunk);
   }
   if (size > limit) throw new HttpError(413, 'body too large', { code: 'body_too_large' });
-  if (!size) return {};
+  if (!size && !strict) return {};
   let body;
-  try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new HttpError(400, 'invalid JSON'); }
+  try {
+    const bytes = Buffer.concat(chunks);
+    body = JSON.parse(strict ? new TextDecoder('utf-8', { fatal: true }).decode(bytes) : bytes.toString('utf8'));
+  } catch { throw new HttpError(400, 'invalid JSON'); }
   if (body === null || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'the body must be a JSON object');
   return body;
 }
@@ -120,7 +126,7 @@ async function readJson(req, limit = MAX_BODY) {
  *   run:(ctx:object, req:{params:Record<string,string>, query:URLSearchParams, headers:object, peer:{address:string}})=>Promise<{status?:number, body?:any, headers?:object}|undefined>}} Route
  *   scope: what the route does, for the reader and the checker: read, read-sensitive, act, decide, spend, admin, hook, pilot
  *   actors: the kinds of actor that may call it: page, console, terminal; hook for a /hook route; pilot for a route under
- *     /api/pilot, and only there; anonymous for a route that takes no credential (the claim)
+ *     /api/pilot, and only there; anonymous for a route that takes its own ticket or key (the claim, Weave)
  *   remote: true; false (403 loopback_only while the tower can be reached beyond loopback); or a policy key such as
  *     "workspace.remote", whose value true lets it run beyond loopback too
  */
@@ -210,7 +216,7 @@ const worthTelling = (times) => !times || (times & (times - 1)) === 0;
 /**
  * @param {{index:import('../store/index.js').Index, state:import('../store/state.js').State, desk:import('../store/desk.js').Desk,
  *          webDir:string, auth?:ReturnType<typeof createAuth>|false, token?:string, noAuth?:boolean, allowHosts?:string[],
- *          clock?:()=>number, log?:(...parts:any[])=>void, routes?:Route[], routesDir?:string}} o
+ *          clock?:()=>number, log?:(...parts:any[])=>void, routes?:Route[], routesDir?:string, demo?:boolean}} o
  *   auth: the authority (src/server/auth.js). Without one, an authority is made around `token` (a tower built the old way)
  *   noAuth: --no-auth: every /api request is the page (`auth: false` says the same, as it used to)
  *   allowHosts: names and addresses, besides loopback, that a request's Host may carry
@@ -227,11 +233,14 @@ const worthTelling = (times) => !times || (times & (times - 1)) === 0;
  *   found: () => { found, foundError }: whether hooks find this tower by its tower.json, and why not, as the tower that
  *     writes it knows (src/cli/tower.js). Without one health does not say
  */
-export function createTower({ index, state, desk, webDir, token, auth, noAuth = false, allowHosts = [], clock = Date.now, log = (...parts) => console.error(...parts), routes: extra = [], routesDir = ROUTES_DIR, deepLinkHandler = null, pilot = null, found = null }) {
+export function createTower({ index, state, desk, webDir, token, auth, noAuth = false, allowHosts = [], clock = Date.now, log = (...parts) => console.error(...parts), routes: extra = [], routesDir = ROUTES_DIR, deepLinkHandler = null, pilot = null, found = null, demo = false }) {
   const open = noAuth === true || auth === false;
   const door = auth && typeof auth === 'object' ? auth : createAuth({ clock, ...(typeof token === 'string' && token ? { token } : {}) });
   const streams = new Map();            // res → { actor, release }
   const hosts = new Set([...LOOPBACK, ...allowHosts.map(hostName)]);
+  const weave = createWeave({ clock, HttpError });
+  const guardLink = guardWeave(weave, HttpError);
+  const weaveLocal = (req) => !demo && !open && loopbackOnly(req) && [...hosts].every((h) => LOOPBACK.includes(h)) && localWeave(req);
   const webRoot = path.resolve(webDir);
   let policyBaseline = state.configHash();
   let table = null;
@@ -325,6 +334,7 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
     door.on('alarm', (a) => { if (!worthTelling(a.times)) return; broadcast('alarm', a); log(`[centaur] ${said(a)}`); }),
     door.on('revoke', (r) => endStreams((actor) => actor.kind !== 'page' && actor.id === r.id)),
     door.on('rotate', () => endStreams(() => true)),
+    door.on('rotate', () => weave.clear()),
   ];
 
   function serveStatic(res, pathname) {
@@ -381,6 +391,7 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
       const minutes = config.console?.presenceMinutes;
       return send(res, 200, {
         ...index.health(), auth: !open, clients: streams.size, watching: desk.watching(), policyChanged: state.configHash() !== policyBaseline, gate: config.gate,
+        demo: !!demo, weave: { available: actor.kind === 'page' && weaveLocal(req) && weavePage(req) },
         policy: { problems: state.configProblems() },     // where the policy in force differs from what the file's author wrote
         // Whether the heartbeat and the journals can be written, and whether hooks find this tower (its `found`).
         state: { ...state.writeHealth(), ...(typeof found === 'function' ? found() : {}) },
@@ -523,12 +534,18 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
       // The person has seen the policy as it is now: health's policyChanged is measured from here on (routes/presence.js).
       ackPolicy: () => { policyBaseline = state.configHash(); },
     };
+    if (route.name.startsWith('weave.')) ctx.weave = {
+      link: weave, req, read: (limit) => readJson(req, limit, true),
+      // A page token may rotate while the body is on its way. Check it again before committing.
+      allowed: () => weaveLocal(req) && (actor.kind === 'anonymous' || door.who(req.headers)?.kind === 'page'),
+    };
     const address = String(req.socket.remoteAddress ?? '').replace(/^::ffff:/i, '');
     const out = (await route.run(ctx, { params, query: url.searchParams, headers: req.headers, peer: { address } })) ?? {};
     return send(res, out.status ?? 200, out.body ?? {}, out.headers ?? {});
   }
 
   async function handle(req, res) {
+    guardLink(req, res);
     const hostHeader = String(req.headers.host ?? '');
     const hostname = (hostHeader.startsWith('[') ? hostHeader.slice(0, hostHeader.indexOf(']') + 1) : hostHeader.split(':')[0]).toLowerCase();
     if (!hosts.has(hostname)) throw new HttpError(403, hostRefusal(hostname));
@@ -600,10 +617,15 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
     /** The authority this tower asks who a request speaks for. */
     auth: door,
     /** Adds a name or address a request's Host may carry — the address a `--host <name>` turned out to be, known only once listening. */
-    allowHost: (name) => { hosts.add(hostName(name)); },
+    allowHost: (name) => {
+      const host = hostName(name);
+      hosts.add(host);
+      if (!LOOPBACK.includes(host)) weave.clear();
+    },
     clients: () => streams.size,
     close: () => new Promise((resolve) => {
       clearInterval(beat);
+      weave.clear();
       if (launchTimer) clearInterval(launchTimer);
       index.off('change', onChange);
       for (const off of offs) off();

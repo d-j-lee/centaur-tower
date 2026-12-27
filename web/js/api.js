@@ -297,6 +297,10 @@ export const api = {
   /** The board; with `ids` (at most OVERVIEW_IDS_MAX), the rows of those sessions only: merge it with mergeOverview(). */
   overview: (ids) => (SNAP ? snap(SNAP.overview)
     : request('GET', Array.isArray(ids) && ids.length && ids.length <= OVERVIEW_IDS_MAX && !ids.some((id) => String(id).includes(',')) ? `api/overview?ids=${ids.map(enc).join(',')}` : 'api/overview')),
+  weave: () => (SNAP ? absent() : request('GET', 'api/weave', undefined, false, 3000)),
+  offerWeave: () => (SNAP ? absent() : byHand('POST', 'api/weave/offer', {}, 3000)),
+  openWeave: (ref, rev, view) => (SNAP ? absent() : byHand('POST', 'api/weave/open', { ref, rev, view }, 3000)),
+  leaveWeave: () => (SNAP ? absent() : byHand('DELETE', 'api/weave', {}, 3000)),
   health: () => (SNAP ? snap(SNAP.health) : request('GET', 'api/health')),
   timeline: (hours) => (SNAP ? snap(SNAP.timeline) : request('GET', `api/timeline?hours=${hours}`)),
   archive: () => (SNAP ? snap([]) : request('GET', 'api/archive')),

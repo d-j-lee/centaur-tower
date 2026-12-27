@@ -703,8 +703,8 @@ function BranchText({ text, name }) {
  *   inherit: the direction of the project the session started in, while the autopilot is on (pilot.js inheritOf), drawn
  *   by its north star; none otherwise
  */
-export function Deck({ d, row = null, now, offline, onChanged, onRaw, keys, openers, drawer, onRail, health = null, faces = null, viewer = null, inherit = null }) {
-  const [tab, setTab] = useState('flow');
+export function Deck({ d, row = null, initialTab = 'flow', now, offline, onChanged, onRaw, keys, openers, drawer, onRail, health = null, faces = null, viewer = null, inherit = null }) {
+  const [tab, setTab] = useState(TABS.includes(initialTab) ? initialTab : 'flow');
   const [filter, setFilter] = useState(null);         // the Commands tab's first filter, when a chip opened it
   const [detail, setDetail] = useState(null);         // the chip whose detail is open under the strip
   const [info, setInfo] = useState(false);

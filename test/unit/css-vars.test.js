@@ -92,6 +92,8 @@ const ACCENT_PLACES = [
   ['.linkish', 'text-decoration-color', '--accent'],
   ['.md a', 'color', '--accent-ink'],
   ['.strip.is-selected', 'box-shadow', '--accent'],
+  ['.touch .touch-card[aria-pressed="true"]', 'box-shadow', '--accent'],
+  ['.touch .touch-key[aria-pressed="true"]', 'box-shadow', '--accent'],
   ['.trow.is-selected', 'box-shadow', '--accent'],
   ['.tab[aria-selected="true"]', 'border-bottom-color', '--accent'],
 ];

@@ -22,7 +22,7 @@ export function useModal(panel, onClose, { first = null } = {}) {
     (first?.current ?? panel.current)?.focus();
     const key = (e) => {
       const box = panel.current;
-      if (!box) return;
+      if (!box || e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
         e.stopPropagation(); e.preventDefault(); close.current();
       } else if (e.key === 'Tab') {

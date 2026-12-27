@@ -17,9 +17,9 @@ const CHECKS = ['proof', 'all'];
  * which refuses nothing (any word but en is Korean).
  */
 export const OPTIONS = {
-  tower: { booleans: ['open', 'auth', 'demo'], values: ['port', 'host', 'allow-host', 'root', 'home', 'days'], repeatable: ['root', 'allow-host'], whole: WHOLE },
-  demo: { booleans: ['open', 'auth'], values: ['port', 'host', 'allow-host', 'days'], repeatable: ['allow-host'], whole: WHOLE },
-  snapshot: { booleans: ['demo', 'redact', 'redact-emails', 'csp', 'fragment'], values: ['out', 'session', 'root', 'home', 'days'], repeatable: ['root'], whole: WHOLE },
+  tower: { booleans: ['open', 'auth', 'demo', 'touch'], values: ['port', 'host', 'allow-host', 'root', 'home', 'days'], repeatable: ['root', 'allow-host'], whole: WHOLE },
+  demo: { booleans: ['open', 'auth', 'touch'], values: ['port', 'host', 'allow-host', 'days'], repeatable: ['allow-host'], whole: WHOLE },
+  snapshot: { booleans: ['demo', 'touch', 'redact', 'redact-emails', 'csp', 'fragment'], values: ['out', 'session', 'root', 'home', 'days'], repeatable: ['root'], whole: WHOLE },
   watch: { booleans: ['all', 'once', 'color', 'bell', 'demo'], values: ['session', 'lang', 'root', 'home', 'days', 'checks'], repeatable: ['root'], whole: WHOLE, choices: { checks: CHECKS } },
   doctor: { booleans: ['json', 'integrations'], values: ['root', 'home', 'days'], repeatable: ['root'], whole: WHOLE },
   brief: { booleans: ['fleet', 'demo', 'color'], values: ['session', 'kind', 'ask', 'lang', 'root', 'home', 'days'], repeatable: ['root'], whole: WHOLE },

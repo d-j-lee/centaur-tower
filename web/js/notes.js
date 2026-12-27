@@ -90,13 +90,14 @@ function UnsentText({ label, text }) {
  * On the locked page (main.js): what was typed here and not sent, each text with its kind and the name of the session it
  * was for, to be copied before a new link starts the page over — the page keeps it in its memory alone. Nothing where
  * nothing was typed.
- * @param {{sessions:object[], scopeOf:(part:string, scope:string) => string}} props sessions: the board's rows as last read,
+ * @param {{sessions:object[], scopeOf:(part:string, scope:string) => string, touchDraft?:string}} props sessions: the board's rows as last read,
  *   for the names · scopeOf: a direction's scope in words (pilot.js scopeWords)
  */
-export function UnsentTexts({ sessions, scopeOf }) {
+export function UnsentTexts({ sessions, scopeOf, touchDraft }) {
   const texts = unsent();
+  if (touchDraft?.trim()) texts.push({ kind: 'touch', text: touchDraft });
   if (!texts.length) return null;
-  const kinds = { directive: t('nt.unsent.directive'), memo: t('nt.unsent.memo'), north: t('deck.north'), direction: t('ap.dir.fold'), pool: t('pool.label') };
+  const kinds = { touch: t('touch.draft'), directive: t('nt.unsent.directive'), memo: t('nt.unsent.memo'), north: t('deck.north'), direction: t('ap.dir.fold'), pool: t('pool.label') };
   const nameOf = (x) => { const s = sessions.find((row) => row.id === x.id); return s ? sessionName(s) : x.id.slice(0, 8); };
   const labelOf = (x) => [kinds[x.kind], x.kind === 'direction' ? scopeOf(x.part, x.scope) : x.id ? nameOf(x) : null].filter(Boolean).join(' · ');
   return html`<section class="unsent"><h3>${t('nt.unsent.h')}</h3><p>${t('nt.unsent.p')}</p>
@@ -144,6 +145,11 @@ const composers = new Map();
 // into that session's field since it left (typed while none were), which is where the words left in the field came
 // from. While it is out, no composer of that session sends again.
 const sending = new Map();
+
+// A touch draft is for a new instruction only. Appending to a revision would change an existing item.
+export function canSeedCompose(id) {
+  return !sending.has(id) && !drafts.get(`${id}/compose.editing`);
+}
 
 /**
  * The field of a session's composer: the one on screen, or — while none is — what the Map keeps for it, which is what
