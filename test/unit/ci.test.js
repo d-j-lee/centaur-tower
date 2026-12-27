@@ -176,12 +176,14 @@ function keysOf(yml) {
 }
 /**
  * What could keep a job or a step from deciding, each as `where > key: value`: every `if`, `continue-on-error`, `shell`
- * and `defaults` of the workflow, a step's by its name (or by what it runs), and every line keysOf could not read.
+ * and `defaults` of the workflow, a step's by its name (or by what it runs), every variable set for more than one step or
+ * named BASH_ENV (bash runs the file it names before a step's lines), and every line keysOf could not read.
  */
 function waysOut(yml) {
   const { keys, unread } = keysOf(yml);
   const nameOf = (item) => ['name', 'run', 'uses'].map((key) => keys.find((k) => k.key === key && k.above.at(-1) === item)?.value).find(Boolean) ?? 'a step with no name';
-  const found = keys.filter(({ key }) => /^(?:if|continue-on-error|shell|defaults)$/i.test(key)).map(({ above, key, value }) => {
+  const wide = ({ above, key }) => /^env$/i.test(key) && !above.some((a) => typeof a === 'number');
+  const found = keys.filter((k) => /^(?:if|continue-on-error|shell|defaults|BASH_ENV)$/i.test(k.key) || wide(k)).map(({ above, key, value }) => {
     const where = above.filter((a) => a !== 'jobs' && a !== 'steps').map((a) => (typeof a === 'number' ? nameOf(a) : a));
     return [...where, `${key}: ${value}`.trimEnd()].join(' > ');
   });
@@ -466,6 +468,10 @@ test('a line that switches a step or a job off, or could hide one that does, is 
   added('a job in flow style', '\njobs:\n', '\njobs:\n  x: { if: false }\n');
   added('the workflow\'s shell', '\njobs:\n', '\ndefaults:\n  run:\n    shell: bash {0}\njobs:\n');
   added('the workflow\'s shell in flow style', '\njobs:\n', '\ndefaults: { run: { shell: "bash {0}" } }\njobs:\n');
+  // bash runs the file BASH_ENV names before a step's own lines, whatever --noprofile and --norc say.
+  added('a variable of every job', '\njobs:\n', '\nenv:\n  BASH_ENV: scripts/x.sh\njobs:\n');
+  added('a variable of every step', '    name: release ledger\n    if', '    name: release ledger\n    env:\n      BASH_ENV: scripts/x.sh\n    if');
+  added('a step\'s BASH_ENV', step, `${step}${col}env:\n${col}  BASH_ENV: scripts/x.sh\n`);
   added('another value of one that is named', /^ {4}if: always\(\) *(?: #.*)?$/m, '    if: success()');
   assert.deepEqual(missed, []);
   // An ordinary line may be refused too, by its letters or its quotes alone, so the finding says why.
