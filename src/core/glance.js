@@ -5,7 +5,7 @@
 // session's own words, a tool's name) is masked before it is cut, as every text that is persisted from a session is, and
 // what the index had cut before loses the word that cut went through.
 // The fleet made of these entries is src/core/fleet.js. No I/O and no clock.
-import { redact } from './redact.js';
+import { redact, MASK } from './redact.js';
 import { finite, count, clip, faceOf, glanceKind } from './fleet.js';
 
 const TITLE_MAX = 80;
@@ -17,10 +17,10 @@ const wasCut = (text, max) => text.length >= max - 1 && text.endsWith('…');
 /**
  * A cut text without the word its cut went through: the head of a secret has no shape a mask knows. A word is a run of
  * ASCII characters, as a credential is; an address goes whole, for the password in it may be written in any script.
- * Empty where no other word is left.
+ * Empty where no other word is left. A mask that took the ellipsis with it is the end of the broken word.
  */
 function whole(text) {
-  let end = text.length - 1;
+  let end = text.length - (text.endsWith(MASK) ? MASK.length : 1);
   while (end > 0 && text[end - 1] > ' ' && text[end - 1] <= '~') end -= 1;
   const word = text.slice(0, -1).search(/\S*$/);
   if (text.includes('://', word)) end = word;
