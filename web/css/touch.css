@@ -393,16 +393,31 @@
 }
 .touch-evidence > span { display: none; align-items: baseline; gap: .6em; }
 .touch-evidence b { flex: none; max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.touch-evidence span span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; unicode-bidi: isolate; }
+.touch-evidence b[data-due] { max-width: none; }
+.touch-evidence > span > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; unicode-bidi: isolate; }
 @container touch-notes (min-height: 1lh) { .touch-evidence > span:first-child { display: flex; } }
 @container touch-notes (min-height: calc(2lh + .3em)) { .touch-evidence > span:nth-child(2) { display: flex; } }
 @container touch-notes (min-height: calc(3lh + .6em)) { .touch-evidence > span:nth-child(3) { display: flex; } }
 @container touch-notes (min-height: calc(4lh + .9em)) { .touch-evidence > span:nth-child(4) { display: flex; } }
 @container touch-notes (min-height: calc(6lh + .9em)) {
-  .touch-evidence > span:nth-child(-n+2) span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
+  .touch-evidence > span:nth-child(-n+2) > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
 }
 @container touch-notes (min-height: calc(8lh + .9em)) {
-  .touch-evidence span span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
+  .touch-evidence > span > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
+}
+
+/* A suggested AI key is a preview only. The evidence has first use of the available lines. */
+.touch-cue { display: none; }
+@container touch-notes (min-height: 9lh) and (min-width: 28em) {
+  .touch-cue { display: flex; container: touch-cue / size; flex: 1; min-height: 0; align-items: center; font-size: inherit; }
+  .touch-cue > span { display: none; }
+}
+@container touch-cue (min-height: 8.5lh) or ((min-width: 36em) and (min-height: 7lh)) {
+  .touch-cue > span {
+    display: block; width: 100%; padding: .74em .95em; background: var(--board); color: var(--pencil);
+    border-radius: .6em; line-height: 1.45; text-wrap: pretty;
+  }
+  .touch-cue strong { display: block; color: var(--ink); margin-bottom: .35em; font-size: 1.04em; }
 }
 
 /* On a rotated panel, keep the most important line and the context percentage in view. */

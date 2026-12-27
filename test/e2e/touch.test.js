@@ -552,3 +552,44 @@ for (const locale of ['ko-KR', 'en-US']) test('a crowded line preserves whole fa
   assert.match(await details.innerText(), /\+3080 −424/);
   assert.equal(await details.evaluate(el => [...el.querySelectorAll('span')].every(s => s.scrollWidth <= s.clientWidth + 1)), true);
 });
+
+test('spare space previews the actual AI key after other requests, without sending or opening one', async t => {
+  const { page, writes, seen } = await open(t, { prepare: async page => {
+    await page.route('**/api/overview**', r => passEdited(r, (_, data) => {
+      const gate = { ...data.approvals[0], head: 'mv אבג דהו' };
+      const again = { ...gate, id: 'second-request', deadline: gate.deadline + 60000 };
+      const later = { ...gate, id: 'third-request', head: 'review another target', deadline: gate.deadline + 120000 };
+      return { ...data, approvals: [later, again, gate, ...data.approvals.slice(1)] };
+    }));
+  } });
+  const card = page.locator('.touch-card').filter({ hasText: 'release-cleanup' });
+  assert.equal(await page.locator('.touch-cue:visible').count(), 0);
+  await page.locator('[data-lane=decide]').tap();
+  assert.match(await card.locator('.touch-evidence').innerText(), /review another target/);
+  const extra = card.locator('.touch-evidence > span:has([data-due])');
+  assert.equal(await extra.count(), 2);
+  assert.equal(await extra.first().locator('bdo[dir=ltr]').innerText(), 'mv אבג דהו');
+  const cue = card.locator('.touch-cue');
+  assert.match(await cue.innerText(), /AI 지시 → 5 위험 점검/);
+  const preview = (await cue.innerText()).split('\n').slice(1).join('\n').trim();
+  assert.match(preview, /복구 절차/);
+  assert.equal(await page.locator('.touch-draft').count(), 0);
+  await page.locator('[data-bank=prompt]').tap();
+  await page.keyboard.press('5');
+  await page.locator('.touch-draft').waitFor();
+  assert.equal(await page.locator('.touch-draft').inputValue(), preview);
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 1280, height: 360 });
+  await page.waitForFunction(() => !document.querySelector('.touch-cue span')?.offsetHeight);
+  assert.match(await card.locator('.touch-evidence').innerText(), /review another target/);
+  await page.setViewportSize({ width: 720, height: 2560 });
+  await page.waitForSelector('.touch[data-stack="true"]');
+  const deadlines = await extra.locator('b').evaluateAll(labels => labels.map(el => ({
+    label: el.innerText, fits: el.clientWidth > 0 && el.scrollWidth <= el.clientWidth + 1,
+  })));
+  assert.equal(deadlines.length, 2);
+  assert.notEqual(deadlines[0].label, deadlines[1].label);
+  assert.ok(deadlines.every(d => d.fits));
+  assert.deepEqual(writes, ['/api/claim']);
+  assert.deepEqual(seen.problems, []);
+});

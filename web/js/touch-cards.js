@@ -6,6 +6,7 @@ import { stripState, stripNow, nameText, nowText, Fuel, stopFlag, directiveFlag 
 import { changesWords, contextLevelOf, signalWords } from './words.js';
 import { kindOf, KIND_WORD } from './approvals.js';
 import { Icon } from './touch-icons.js';
+import { PROMPTS, nudgeOf } from './touch-model.js';
 
 export const titleOf = c => c.project?.label || nameText(c.row) || c.row?.id || t('touch.untitled');
 export const inkOf = c => c.unreached ? 'alarm' : c.lane === 'decide' ? 'hold' : c.lane === 'check' ? 'alarm' : c.report ? 'land' : c.working ? 'air' : 'park';
@@ -135,6 +136,7 @@ function Evidence({ card: c, line, now }) {
     [phase(p), t('touch.codeHint')],
   ] : [
     [t('touch.important'), a && tOr(`gate.why.${a.rule}`, a.why)],
+    ...c.asks.slice(c.unreached ? 0 : 1, 4).map(q => [t('touch.dueAt', { at: clock(q.deadline, true) }), askHead(q), q]),
     [t('touch.key.tasks'), s.taskProgress?.active],
     [t('touch.intent'), s.intent],
     [t('touch.history'), s.activity?.said],
@@ -144,13 +146,25 @@ function Evidence({ card: c, line, now }) {
   ];
   const seen = new Set([s && taskName(s), line.text]);
   const items = [];
-  for (const [label, text] of candidates) {
-    if (!text || seen.has(text)) continue;
+  for (const [label, text, request] of candidates) {
+    // Identical commands may have different deadlines and decisions. Only deduplicate free text.
+    if (!request && (!text || seen.has(text))) continue;
     seen.add(text);
-    items.push(html`<span key=${text}><b>${label}</b> <span translate=${p ? undefined : false}>${marked(text)}</span></span>`);
+    const id = request ? 'request:' + request.id : 'note:' + text;
+    const body = request && kindOf(request) === 'gate' ? legible(text) : marked(text);
+    items.push(html`<span key=${id}><b data-due=${request && 'true'}>${label}</b> <span translate=${p ? undefined : false}>
+      ${request && t('touch.another', { kind: requestName(request) })}${request && text && ' · '}${body}
+    </span></span>`);
     if (items.length === 4) break;
   }
-  return html`<span class="touch-evidence">${items}</span>`;
+  // Only the fixed AI bank is previewed. Its numbers and text come from the same slots as the draft.
+  const key = nudgeOf(c);
+  return html`<span class="touch-evidence">${items}
+    ${key && html`<small class="touch-cue" aria-hidden="true"><span>
+      <strong>${t('touch.cue', { n: PROMPTS.indexOf(key) + 1, key: t(`touch.key.${key}`) })}</strong>
+      ${t(`touch.text.${key}`)}
+    </span></small>`}
+  </span>`;
 }
 
 export function Card({ card: c, number, pinned, selected, now, actions, delta, expanded }) {

@@ -183,6 +183,9 @@ export const ko = {
   'touch.editsAfter': '검사 뒤 변경 {n}회',
   'touch.nextHint': '다음 {n}',
   'touch.suggestion': '추천 · {key}',
+  'touch.cue': '추천 초안 · AI 지시 → {n} {key}',
+  'touch.another': '추가 {kind}',
+  'touch.dueAt': '기한 {at}',
   'touch.history': '최근 발언',
 };
 
@@ -370,5 +373,8 @@ export const en = {
   'touch.editsAfter': 'Changes since check {n}',
   'touch.nextHint': 'Next {n}',
   'touch.suggestion': 'Suggested · {key}',
+  'touch.cue': 'Suggested draft · AI prompts → {n} {key}',
+  'touch.another': 'Also · {kind}',
+  'touch.dueAt': 'Due {at}',
   'touch.history': 'Last message',
 };
