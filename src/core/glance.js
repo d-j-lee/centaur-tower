@@ -12,18 +12,29 @@ const TITLE_MAX = 80;
 const INTENT_MAX = 120;
 const RULE_MAX = 100;
 const letters = (s) => (typeof s === 'string' ? (s.match(/\p{L}/gu) ?? []).length : 0);
+/** Whether the index had cut a text before it came here: headline() cuts a title and what was said, with an ellipsis. */
+const wasCut = (text, max) => text.length >= max - 1 && text.endsWith('…');
 /**
- * A text that came here already cut (the index cuts a title and what was said, headline()) without the word its cut went
- * through: the head of a secret has no shape a mask knows. A word is a run of ASCII characters, as a credential is.
+ * A cut text without the word its cut went through: the head of a secret has no shape a mask knows. A word is a run of
+ * ASCII characters, as a credential is; an address goes whole, for the password in it may be written in any script.
+ * Empty where no other word is left.
  */
-function whole(text, max) {
-  if (text.length < max - 1 || !text.endsWith('…')) return text;
+function whole(text) {
   let end = text.length - 1;
   while (end > 0 && text[end - 1] > ' ' && text[end - 1] <= '~') end -= 1;
-  return `${text.slice(0, end)}…`;
+  const word = text.slice(0, -1).search(/\S*$/);
+  if (text.includes('://', word)) end = word;
+  return text.slice(0, end).trim() ? `${text.slice(0, end)}…` : '';
 }
-/** A session's text as the glance keeps it: masked first, then cut — a cut first could keep the head of a secret. */
-const shown = (text, max) => clip(typeof text === 'string' ? redact(whole(text, max)) : '', max);
+/**
+ * A session's text as the glance keeps it: masked first, then cut — a cut first could keep the head of a secret. One cut
+ * before is masked as it came, for a mask may know a secret by the word after it, and again without the word it broke.
+ */
+function shown(text, max) {
+  if (typeof text !== 'string') return '';
+  const masked = redact(text);
+  return clip(wasCut(text, max) ? redact(whole(masked)) : masked, max);
+}
 
 /**
  * One session at a glance, from an index row (src/store/index.js summary) and its waiting approval requests. Every number
@@ -38,15 +49,16 @@ export function glanceOf(row, { approvals = [] } = {}) {
   const status = row.status ?? {};
   const top = (row.attention ?? [])[0] ?? null;
   const tool = row.activity?.tool ?? null;
-  const title = typeof row.title === 'string' && row.title !== String(row.id ?? '').slice(0, 8) && letters(row.title) >= 4 ? row.title : null;
+  const short = String(row.id ?? '').slice(0, 8);
+  const title = typeof row.title === 'string' && row.title !== short && letters(row.title) >= 4 ? row.title : null;
   const context = { pct: finite(row.context?.pct) ? row.context.pct : null, window: finite(row.context?.window) ? row.context.window : null, exact: row.context?.windowInferred === false };
   return {
     id: String(row.id ?? ''),
     // Whose usage limits the session spends: its account's key, only where the overview tells accounts apart (Index#manyAccounts).
     ...(typeof row.account === 'string' ? { account: row.account } : {}),
     // What the session is called in a row of sessions: the name the human gave it, else its repository, else its project.
-    label: shown(row.name || row.label || row.project || String(row.id ?? '').slice(0, 8), TITLE_MAX),
-    title: title ? shown(title, TITLE_MAX) : null,
+    label: shown(row.name || row.label || row.project || short, TITLE_MAX) || short,
+    title: title ? shown(title, TITLE_MAX) || null : null,
     state: status.state ?? 'idle', basis: status.basis === 'observed' ? 'observed' : 'inferred', reason: status.reason ?? null, since: finite(status.since) ? status.since : null,
     // A finished turn that left no text at its end (inferStatus): its unread turn is no report. No key otherwise.
     ...(status.noReport === true ? { noReport: true } : {}),

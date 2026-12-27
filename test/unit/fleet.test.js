@@ -128,7 +128,36 @@ test('a secret the index\'s own cut goes through leaves no piece of it in the gl
   const ko = `${'원장을 고칩니다 '.repeat(20)}`.slice(0, 119);
   assert.equal(intent(`${ko}…`), `${ko}…`, 'a word that is not one of ASCII characters is no credential: kept as cut');
   assert.equal(intent('running tests…'), 'running tests…', 'a short text that ends with an ellipsis of its own was not cut');
-  assert.equal(intent(`${'a'.repeat(119)}…`), '…', 'one long word, cut: nothing whole is left of it');
+  assert.equal(intent(`${'a'.repeat(119)}…`), null, 'one long word, cut: nothing whole is left of it, so nothing is said of it');
+  assert.equal(glanceOf({ id: 'a', status: { state: 'idle' }, title: `${'deploy-'.repeat(20)}`.slice(0, 79) + '…' }).title, null, 'a title too');
+  assert.equal(glanceOf({ id: 'abcdefgh-1', status: { state: 'idle' }, name: `${'deploy-'.repeat(20)}`.slice(0, 79) + '…' }).label, 'abcdefgh', 'a session is never called nothing');
+});
+
+test('a secret known by the word after it, or by the address it stands in, is masked wherever the index cuts: dropping the word the cut went through never shows more than masking the cut text does', async () => {
+  const { headline } = await import('../../src/core/text.js');
+  const { redact } = await import('../../src/core/redact.js');
+  // How much of the secret's head a text shows: one character alone may be another word's.
+  const kept = (text, secret) => { let n = secret.length; while (n > 1 && !text.includes(secret.slice(0, n))) n -= 1; return n > 1 ? n : 0; };
+  const SHAPES = [
+    ['-u deploy:Sup3rS3cretPassw0rd https://registry.example.com/v2/shop-api/manifests/latest', 'Sup3rS3cretPassw0rd'],
+    ['net user svc-deploy hunter-two /add', 'hunter-two'],
+    ['ConvertTo-SecureString "Sup3rS3cretPassw0rd" -AsPlainText -Force', 'Sup3rS3cretPassw0rd'],
+    ['postgres://admin:우리집강아지이름@db.example.com/shop', '우리집강아지이름'],
+    ['postgres://admin:Pässwörd-Grün-Öl-99zz@db.example.com/shop', 'Pässwörd-Grün-Öl-99zz'],
+  ];
+  for (const [shape, secret] of SHAPES) {
+    assert.equal(kept(redact(shape), secret), 0, `${shape}: a shape the masks know`);
+    for (let at = 0; at <= 120; at += 1) {
+      const text = `${'가'.repeat(at)} ${shape} 끝입니다`;
+      const said = headline(text, 120);
+      const { intent } = glanceOf({ id: 'a', status: { state: 'your_turn' }, activity: { said } });
+      const { title } = glanceOf({ id: 'a', status: { state: 'your_turn' }, title: headline(text, 80) });
+      assert.ok(kept(intent ?? '', secret) <= kept(redact(said), secret), `said, ${at} before it: ${intent}`);
+      assert.ok(kept(title ?? '', secret) <= kept(redact(headline(text, 80)), secret), `title, ${at} before it: ${title}`);
+      // An address keeps none of its password, whatever script it is written in.
+      if (shape.includes('://admin:')) assert.deepEqual([kept(intent ?? '', secret), kept(title ?? '', secret)], [0, 0], `${at} before it: ${intent} · ${title}`);
+    }
+  }
 });
 
 test('a glance entry carries the face the tower read from the whole row (D99): two ids, the kind and the character, never the words it was read from', async () => {
