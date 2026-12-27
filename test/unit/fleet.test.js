@@ -107,6 +107,30 @@ test('what the glance keeps of a transcript is masked before it is cut: a secret
   assert.match(e.title, /‹redacted›/);
 });
 
+test('a secret the index\'s own cut goes through leaves no piece of it in the glance: the broken word is dropped, words that end whole are kept', async () => {
+  const token = `ghp_${'A1b2C3d4E5'.repeat(4).slice(0, 36)}`;
+  const pieces = (json, secret) => { for (let n = 8; n <= secret.length; n += 1) if (json.includes(secret.slice(0, n))) return secret.slice(0, n); return null; };
+  // The index cuts what was said, a report and a title made of the first prompt before the glance masks them: at the
+  // offsets a piece of the secret stands before the cut, no known shape is left to mask.
+  for (const secret of [token, 'postgres://admin:Sup3rS3cretPassw0rdLong@db.example.com/x']) {
+    for (const at of [80, 95, 104]) {
+      const [row] = await rowsOf([fake({ cwd: '/work/shop-api' }).title('배포').prompt('go').say(`${'가'.repeat(at)} ${secret} 를 썼습니다.`).end()]);
+      assert.ok(pieces(JSON.stringify(row.activity.said), secret), 'the row itself is cut through the secret');
+      assert.equal(pieces(JSON.stringify(glanceOf(row)), secret), null, `said, at ${at}`);
+      const { said: _, ...activity } = row.activity;
+      assert.equal(pieces(JSON.stringify(glanceOf({ ...row, activity, status: { ...row.status, report: row.activity.said } })), secret), null, `report, at ${at}`);
+    }
+    const [row] = await rowsOf([fake({ cwd: '/work/shop-api' }).prompt(`${'가'.repeat(50)} ${secret} 로 배포해 줘`).say('봅니다.').end()]);
+    assert.ok(pieces(row.title, secret), 'the title is cut through the secret');
+    assert.equal(pieces(JSON.stringify(glanceOf(row)), secret), null, 'title');
+  }
+  const intent = (said) => glanceOf({ id: 'a', status: { state: 'your_turn' }, activity: { said } }).intent;
+  const ko = `${'원장을 고칩니다 '.repeat(20)}`.slice(0, 119);
+  assert.equal(intent(`${ko}…`), `${ko}…`, 'a word that is not one of ASCII characters is no credential: kept as cut');
+  assert.equal(intent('running tests…'), 'running tests…', 'a short text that ends with an ellipsis of its own was not cut');
+  assert.equal(intent(`${'a'.repeat(119)}…`), '…', 'one long word, cut: nothing whole is left of it');
+});
+
 test('a glance entry carries the face the tower read from the whole row (D99): two ids, the kind and the character, never the words it was read from', async () => {
   const s = fake({ cwd: '/work/shop-api' }).title('Fix flaky login').prompt('보안 취약점을 점검해 주고 정리해 주세요').say('살펴봅니다.').pending('Read', { file_path: `${P}a.js` }).live('busy');
   const [row] = await rowsOf([s]);

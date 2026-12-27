@@ -2,7 +2,8 @@
 // signal, its own intention, the tool running, the evidence state, the desk's counts, the ids of its face (D99), in the
 // tower's glance file the stop the tower holds for it (D85, glanceStopOf) — and never a command, a tool's input or anything
 // a hook could take for the human's word: the glance is for display only (D44). What it keeps of a transcript (a title, the
-// session's own words, a tool's name) is masked before it is cut, as every text that is persisted from a session is.
+// session's own words, a tool's name) is masked before it is cut, as every text that is persisted from a session is, and
+// what the index had cut before loses the word that cut went through.
 // The fleet made of these entries is src/core/fleet.js. No I/O and no clock.
 import { redact } from './redact.js';
 import { finite, count, clip, faceOf, glanceKind } from './fleet.js';
@@ -11,8 +12,18 @@ const TITLE_MAX = 80;
 const INTENT_MAX = 120;
 const RULE_MAX = 100;
 const letters = (s) => (typeof s === 'string' ? (s.match(/\p{L}/gu) ?? []).length : 0);
+/**
+ * A text that came here already cut (the index cuts a title and what was said, headline()) without the word its cut went
+ * through: the head of a secret has no shape a mask knows. A word is a run of ASCII characters, as a credential is.
+ */
+function whole(text, max) {
+  if (text.length < max - 1 || !text.endsWith('…')) return text;
+  let end = text.length - 1;
+  while (end > 0 && text[end - 1] > ' ' && text[end - 1] <= '~') end -= 1;
+  return `${text.slice(0, end)}…`;
+}
 /** A session's text as the glance keeps it: masked first, then cut — a cut first could keep the head of a secret. */
-const shown = (text, max) => clip(typeof text === 'string' ? redact(text) : '', max);
+const shown = (text, max) => clip(typeof text === 'string' ? redact(whole(text, max)) : '', max);
 
 /**
  * One session at a glance, from an index row (src/store/index.js summary) and its waiting approval requests. Every number
