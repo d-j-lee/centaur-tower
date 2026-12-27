@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { fake, tmpDir, T0 } from '../helpers.js';
 import { writeTree, statusLineInput, encodeCwd } from '../../src/demo/fabricate.js';
 import { intakeOf, checkIntake, intakeDue, intakeApplies, INTAKE_SCHEMA, INTAKE_SLACK_MS, INTAKE_RESTAMP_MS } from '../../src/core/intake.js';
-import { glanceOf, glanceEntries } from '../../src/core/fleet.js';
+import { glanceOf, glanceEntries } from '../../src/core/glance.js';
 import { contextInfo } from '../../src/core/metrics.js';
 import { digestOf } from '../../src/core/digest.js';
 import { glanceLine } from '../../web/js/words.js';

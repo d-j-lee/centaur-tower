@@ -168,7 +168,7 @@ function consoleKeys(input, { page, terminal, say, hint, clock, foreground }) {
  * kit's data and rules (web/cast: cast.json, cast.js classify) and the page's faceMaker (web/js/faces.js, D46) — so that
  * `centaur statusline --face` shows the character the page shows for the same session. A glance entry could not say it:
  * it has no north star, no shape of the work and keeps no short title, and the page reads the kind from all of them. Only
- * the kind and the character go into the glance (src/core/fleet.js glanceOf), never the words they were read from. Like
+ * the kind and the character go into the glance (src/core/glance.js glanceOf), never the words they were read from. Like
  * the page, it keeps a kind read before through a moment with nothing to read, while this tower runs and the session
  * stays in its fleet: the status line agrees with a page whose faces were on and drew this session's face before such a
  * moment. Any other page (loaded after it, a strip that drew no face for a blank title, faces switched off and on again),
@@ -393,6 +393,7 @@ export async function runTower(opts = {}) {
   let scratch = null;
   let state = null;
   let index = null;
+  let desk = null;
   let tower = null;
   let loop = null;                // the autopilot's watch (src/pilot/loop.js), stopped with the rest
   let heartbeat = null;
@@ -412,6 +413,7 @@ export async function runTower(opts = {}) {
     killAll();
     clearInterval(heartbeat); clearInterval(glancing); loop?.stop(); stopPulse(); index?.stop();
     if (glanced) { removeGlance(home); glanced = false; }      // no glance is left behind to be read as this tower's
+    desk?.flushJournal(); desk?.own();          // what the files are still owed, as on a beat: none comes after, and they are ours until then
     if (announced) state.clearTower();          // tower.json is only ours to remove once we wrote it
     await tower?.close();
     // A start that is stopped half-way may still have a transcript open; on Windows that can hold the directory for a moment.
@@ -431,7 +433,7 @@ export async function runTower(opts = {}) {
     state = new State(home);
     refuseSecondTower(state);
     state.assertUsable();
-    const desk = new Desk({ state });
+    desk = new Desk({ state });
     // A journal of a person's words that is there and could not be read shows as nothing on every screen: said here, once.
     for (const u of desk.unread()) {
       const file = path.relative(home, u.file);

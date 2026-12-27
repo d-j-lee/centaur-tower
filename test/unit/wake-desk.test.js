@@ -179,6 +179,23 @@ test('the guard (D35): a wake hands over only what the human sent for this rest 
   assert.equal(e.desk.getDirective(SID, early.id).status, 'pending', 'the earlier rest\'s word waits for the next hook point');
 });
 
+test('a hand-over that cannot be written down wakes nobody: the item waits as sent, the waiter goes on waiting, and the next try hands it over once', async () => {
+  const e = env();
+  const { poll } = armed(e);
+  e.clock.t += 1_000;
+  const made = now(e);
+  const sent = e.desk.authorizeWake(SID, made.id, { ack: null, rev: made.rev });
+  const wake = () => e.desk.tryWake(SID, { resting: true, turnTs: 1_000 });
+  e.state.write = () => { throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); };
+  assert.throws(wake, /ENOSPC/);
+  delete e.state.write;
+  assert.deepEqual(e.desk.getDirective(SID, sent.id), sent);
+  assert.ok(e.desk.wakeHanging(SID), 'its poll was not answered');
+  e.clock.t += 1_000;
+  assert.deepEqual([wake(), wake()], [[sent.id], []]);
+  assert.deepEqual((await poll).wake.items.map((d) => d.id), [sent.id]);
+});
+
 test('the budget: the items of one wake fit in WAKE_BUDGET, at least one goes; the ack is the strongest of what was confirmed', async () => {
   const e = env();
   const { a, poll } = armed(e);
@@ -338,6 +355,24 @@ test('the transcript\'s clock is compared with itself only: ten minutes ahead of
   e.desk.noteHookPoint(SID);
   e.desk.confirmWake(SID, { woke: new Set([d.id]), turnTs: ahead, resting: false });
   assert.equal(e.desk.getDirective(SID, d.id).status, 'woken');
+});
+
+test('a wake seen to have started a turn, where that cannot be written, is written by a heartbeat once there is room: a restart does not bring the words back as a draft', async () => {
+  const e = env();
+  const { poll } = armed(e);
+  e.clock.t += 1;
+  const d = now(e);
+  e.desk.authorizeWake(SID, d.id, { rev: d.rev });
+  e.desk.tryWake(SID, { resting: true, turnTs: 1_000 });
+  await poll;
+  e.clock.t += 1;
+  const write = e.state.write;
+  e.state.write = () => { throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); };
+  try { assert.equal(e.desk.confirmWake(SID, { woke: new Set([d.id]), turnTs: 2_000, resting: false }), true); } finally { e.state.write = write; }
+  assert.equal(e.desk.getDirective(SID, d.id).status, 'woken');
+  assert.ok(e.state.writeHealth().lastError, 'said in the write health until it is written');
+  e.desk.own(1);
+  assert.deepEqual([e.state.read(SID, 'directives').map((x) => x.status), e.state.writeHealth().lastError], [['woken'], null]);
 });
 
 test('a restart (D6): a woken item comes back woken, and its marker still delivers it; one authorized but not handed comes back a draft that no waiter takes', async () => {

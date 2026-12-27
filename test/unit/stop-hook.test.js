@@ -269,6 +269,14 @@ test('the passing path asks for directives only for the main session, only with 
   assert.deepEqual(await g.run(call), preStop);
 });
 
+test('a prompt whose count cannot be written still tells the tower that a new prompt came: a stop it holds ends with the turn it was asked for', async (t) => {
+  const f = await fakeTower(t, () => NONE);
+  fs.writeFileSync(f.state.configFile(), JSON.stringify({ northStar: { everyPrompts: 2 } }));
+  fs.mkdirSync(path.join(f.state.sessionDir(SID), 'meta.json'), { recursive: true });   // a directory where the count should be
+  assert.equal(await f.run({ hook_event_name: 'UserPromptSubmit', prompt: 'x' }), null);
+  assert.deepEqual(f.asked.map((a) => [a.body.via, a.body.ended]), [['UserPromptSubmit', { by: 'prompt' }]]);
+});
+
 test('the command line: every event exits 0 and prints at most one JSON object, even when the state directory cannot be written (rule 4)', () => {
   const blocked = path.join(tmpDir('centaur-home-'), 'not-a-directory');
   fs.writeFileSync(blocked, 'a file where the state directory should be');

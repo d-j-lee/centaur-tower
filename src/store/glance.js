@@ -1,4 +1,4 @@
-// glance.json: the fleet's glance (src/core/fleet.js) leaving the process that computed it, for the readers that cannot
+// glance.json: the fleet's glance (src/core/glance.js, src/core/fleet.js) leaving the process that computed it, for the readers that cannot
 // ask it — the status line, `centaur glance`, `centaur watch`. It is for display only (D44): no hook, gate or delivery
 // path reads it, so a file planted here can at most show something wrong; it can never decide or deliver anything.
 // Written whole (a new file renamed over the old), 0600, at most 256 KB — the least urgent sessions are left out until

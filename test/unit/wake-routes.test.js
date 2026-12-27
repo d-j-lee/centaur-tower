@@ -330,6 +330,23 @@ test('a newer turn closes the waiter: a hook point of the main session (the huma
   assert.deepEqual((await w.poll).body, { exit: 'turn_started' });
 });
 
+test('a directive that cannot be written down keeps no hook point from being noted: a prompt closes the waiter, and a Stop\'s report tells its late waiter that a prompt came since; the directive goes once there is room', async (t) => {
+  const f = resting();
+  const e = await towerEnv(t, [f]);
+  const at = async (via, o = {}) => { const r = await e.hook('POST', '/hook/context', { sessionId: f.id, via, want: { directives: true, control: true }, ...o }); return [r.status, r.body.directives?.map((d) => d.text)]; };
+  const w = await e.ready(f);
+  e.desk.queueDirective(f.id, '테스트부터 돌려줘');
+  const { write } = e.state;
+  e.state.write = (id, name, ...rest) => { if (name === 'directives') throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); return write.call(e.state, id, name, ...rest); };
+  assert.deepEqual(await at('UserPromptSubmit'), [200, []]);
+  assert.deepEqual((await w.poll).body, { exit: 'turn_started' });
+  assert.deepEqual(await at('Stop', { ended: { by: 'stop' }, stopActive: false, endsOnQuestion: false, endKey: STOP_KEY }), [200, []]);
+  assert.deepEqual(await at('UserPromptSubmit', { ended: { by: 'prompt' } }), [200, []]);
+  assert.deepEqual((await e.arm(f, { endKey: STOP_KEY })).body, { exit: 'turn_started' });
+  delete e.state.write;
+  assert.deepEqual([await at('PostToolBatch'), await at('PostToolBatch')], [[200, ['테스트부터 돌려줘']], [200, []]]);
+});
+
 test('every other hook point of the main turn closes the waiter too (review-wake 2): a tool batch, a tool call, a permission check, an interrupt, the gate\'s request — no subagent\'s', async (t) => {
   for (const via of ['PostToolBatch', 'PreToolUse', 'PermissionRequest', 'Interrupt']) {
     const f = resting();

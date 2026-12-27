@@ -4,16 +4,18 @@ on:
   push:
     branches: [main]
   pull_request:
-  # The merge queue runs CI as a pull request does, so a ruleset can require ci quality there too.
+  # A merge queue would run CI as a pull request does, so a ruleset could require ci quality there too.
   merge_group:
 
 permissions:
   contents: read
   pull-requests: write   # only to leave the failure report below on the pull request
 
-# A newer push to a pull request cancels its older run. Nothing else cancels a run: a run on main is the record that the
-# merged tree passed. A group per ref is not enough with cancelling off: a group holds one waiting run, and the next push
-# to main would replace it. So the group is the pull request's number, or else the run's own id (test/unit/ci.test.js).
+# A newer push to a pull request cancels its older run, as any other run of the same pull request does (a reopening, a
+# re-run of an older run). Outside a pull request this group cancels nothing: a run on main is the record that the merged
+# tree passed. A group per ref is not enough with cancelling off: by default a group holds one waiting run, and the next
+# push to main would replace it. So the group is the pull request's number, or else the run's own id
+# (test/unit/ci.test.js).
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -582,8 +584,8 @@ jobs:
           exit 1
 
   # The release ledger (D62): on a push to main, each version that reached main's first-parent history since the
-  # script's baseline is matched with its v<version> tag (scripts/release-ledger.js). A version before the current one
-  # with no tag fails the job; the current one with none yet is a warning, since its merge is pushed before it can be
+  # script's baseline is matched with its v<version> tag (scripts/release-ledger.js). A version other than the current
+  # one with no tag fails the job; the current one with none yet is a warning, since its merge is pushed before it can be
   # tagged. It reads git alone, so the checkout takes the whole history and with it the tags (fetch-depth 0), and the job
   # asks for no more than contents: read: no GitHub API. Not on pull requests, where nothing is tagged yet, and so no
   # report step: a push to main has no pull request to post on (test/unit/ci.test.js).

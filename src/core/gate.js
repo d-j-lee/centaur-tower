@@ -9,10 +9,11 @@ const set = (names) => new Set(names.split(' '));
 const NONE = new Set();
 const NO_TEXTS = Object.freeze([]);
 const REBUILDABLE = set('node_modules dist build out target coverage .cache .next .nuxt .turbo .parcel-cache __pycache__ .pytest_cache .mypy_cache .ruff_cache .venv venv tmp .tmp');
-const DB_CLIENTS = set('psql mysql mariadb sqlite3 sqlcmd mongosh mongo redis-cli bq clickhouse-client duckdb');
+const DB_CLIENTS = set('psql mysql mariadb sqlite3 sqlcmd osql invoke-sqlcmd mongosh mongo redis-cli bq clickhouse-client duckdb');
 const DB_CARRIERS = set('docker podman docker-compose kubectl ssh su');   // they run a command somewhere else: in a container, on another host, as another user
 const DELETERS = set('rm remove-item ri del erase rd rmdir');            // rm, and Remove-Item with its PowerShell and cmd spellings
 const LISTERS = set('get-childitem gci');
+const POWERSHELLS = set('powershell pwsh');
 const MCP_VERBS = set('delete remove destroy drop merge force publish deploy purge truncate wipe');
 
 /**
@@ -22,13 +23,14 @@ const MCP_VERBS = set('delete remove destroy drop merge force publish deploy pur
  * recursive PowerShell listing further up its pipeline, or null), expanded (the argv words whose braces
  * the shell expands), quoted (the argv words with a quoted or escaped part), dialect (how the reader read it: readAs()), memo
  * (what was read so far for this line, see wipes()) — and through (the lists of commands whose output reaches it through a
- * process substitution that stands where a pipe would), fed (what each of them hands on, as text).
+ * process substitution that stands where a pipe would), fed (what each of them hands on, as text), startsPs (whether cmd starts
+ * a PowerShell in this reading of the line, see runsCmdlet()).
  */
-function parse(seg, feeding, listing, memo, through = NO_TEXTS) {
+function parse(seg, feeding, listing, memo, through = NO_TEXTS, startsPs = false) {
   let piped = '';
   for (const s of feeding) piped += `${s.raw}\n${s.stdin}\n`;
   return { ...subcommand(seg.argv), seg, argv: seg.argv, raw: seg.raw, stdin: seg.stdin, piped, feeding, through, fed: through.length ? through.map(passed) : NO_TEXTS,
-    listing, expanded: braced(seg), quoted: quotedWords(seg), dialect: readAs(seg), memo };
+    listing, expanded: braced(seg), quoted: quotedWords(seg), dialect: readAs(seg), memo, startsPs };
 }
 const PASSED = new WeakMap();
 /** What a list of commands hands on, as text: once for each list, however many commands it reaches (`a > >(b) > >(c)`). */
@@ -121,6 +123,30 @@ function switchOf(argv, i) {
   const on = spaced ? null : switchValue(value);
   return [on === false || (on === null && /^-whatif$/i.test(name)) ? null : name, spaced ? 2 : 1];
 }
+/**
+ * Does a cmdlet's call only show something: its dry run, read as recursiveDelete() reads Remove-Item's (a bare -WhatIf, or one given
+ * a value PowerShell reads as true), or its help (-?)? Quoted, either is a value.
+ */
+function onlyShows({ argv, quoted }) {
+  for (let i = 1; i < argv.length && argv[i] !== '--'; i += 1) {
+    const bare = !quoted.has(i);
+    const [w, took] = switchOf(argv, i);
+    i += took - 1;                                                          // w: null for a -WhatIf that is, or may be, off
+    if (bare && /^-(?:whatif|\?)$/i.test(w)) return true;
+    if (PS_VALUED.test(w)) i += 1;
+  }
+  return false;
+}
+/**
+ * Does a cmdlet the rules ask about by its name alone run here, and not only show its dry run or its help? A quoted name is a string
+ * where nothing runs it: alone (`'Clear-Disk' | Get-Help`), in a list, as a switch's clause or a table's key. The reader leaves out
+ * the `&` that runs one, so what tells is what stands around the name: parameters behind it (`& 'Clear-Disk' -Number 1`), or a pipe
+ * into it, which feeds no string. cmd runs no cmdlet, so in its reading of a line (`rg "Clear-Disk|Format-Volume"`, whose | starts a
+ * command there) the name is text — unless cmd starts a PowerShell in that reading of the line (startsPs): it may be handed the name in
+ * a spelling only cmd's reading takes apart (`pwsh -c ^"Clear-Disk 1^"`). Whether that is where the name goes is not told apart, so
+ * `rg "x|pwsh|Clear-Disk"` asks.
+ */
+const runsCmdlet = (c) => (c.dialect !== 'cmd' || c.startsPs) && !(c.quoted.has(0) && !c.feeding.length && /^[,{=]/.test(c.argv[1] ?? ',')) && !onlyShows(c);
 // cmd's removers take their switches alone or glued together (`/s/q`), each `/` doubled as Git Bash has it written (`//s`):
 // RD and RMDIR take /S and /Q; DEL and ERASE take /P, /F, /S, /Q and /A with the attributes it selects (`/a:h`, `/a-r`, `/ahs`).
 const RD_SWITCHES = /^(?:\/\/?[sq?])+$/i;
@@ -251,6 +277,8 @@ function storageDeletes({ name, sub, rest, valued }) {
   return name === 'gcloud' && sub === 'storage' && rest[0] === 'rm' && (/[rR]/.test(letters(rest)) || flag(rest, '--recursive'));
 }
 
+/** PowerShell's cmdlets that erase a disk and a volume; Windows' Storage module lists Initialize-Volume as an alias. */
+const DISK_CMDLETS = set('clear-disk format-volume initialize-volume');
 /** dd onto a device node — not onto the ones that are only sinks and streams. */
 const DISK = /^of=\/dev\/(?!(?:null|zero|full|stdout|stderr|tty|u?random)$|fd\/|shm\/|pts\/)/;
 
@@ -805,8 +833,70 @@ const SENDS_KEYS = /\.sendkeys(?![\w-])|sendkeys\s*\]\s*::/i;
 function sendsKeys(seg) {
   const { words, argv } = seg;
   if (!words?.length) return false;
+  if (writesInput(seg)) return true;
   if (SENDS_KEYS.test(words[0]) || SENDS_KEYS.test(argv[0] ?? '')) return true;
   return words[1] === '=' && /^\$/.test(words[0]) && ((words.length > 2 && SENDS_KEYS.test(words[2])) || SENDS_KEYS.test(argv[2] ?? ''));
+}
+
+/**
+ * PowerShell: an expression that calls one of the Win32 functions that type, on whatever type it was declared:
+ * WriteConsoleInput (W or A), into the console the process is attached to (`[N.K]::WriteConsoleInputW(…)`), SendInput and
+ * keybd_event, into the window in front. The first two return a value, so they also stand behind an assignment, a cast, `-not`
+ * or `-and`. In `words` quoted text and what stands in brackets are blank, so a mention in a string is not a call, nor is the
+ * C# declaration handed to Add-Type: declaring types nothing (C# that calls the function: compilesInput()). A quoted member name
+ * (`[N.K]::"WriteConsoleInputW"(…)`) is read from the raw text in front of any other quote or bracket. What a statement begins
+ * with says whether it is an expression at all: among a command's words (`echo [N.K]::WriteConsoleInputW`) the name is text.
+ * That is words[0] — argv[0] is cut at a slash in the call's own arguments —, or, behind an assignment, what it assigns: a
+ * command's name, else the variable. (`:`: what follows a leading bracket is a statement of its own here,
+ * `(Add-Type …)::WriteConsoleInputW(…)`.) Some commands begin as an expression does (`& "C:\…\grep.exe" …`, `& $rg …`,
+ * `return Select-String …`, `$a, $b = …`), so a later word that begins with the `::` is a search word: a call has its type in front.
+ */
+const EXPRESSION = /^(?:[$[@"\d:!,+-]|(?:return|exit|throw)$)/i;
+const ASSIGNS = /^[-+*/%?]{0,2}=$/;
+const WRITES_INPUT = /::(?:writeconsoleinput[aw]?|sendinput|keybd_event)(?![\w-])/i;     // named without a call too: `$f = [W.U]::SendInput; $f.Invoke(…)`
+const WRITES_INPUT_QUOTED = /^[^("']*::["'](?:writeconsoleinput[aw]?|sendinput|keybd_event)["']/i;
+function writesInput(seg) {
+  const { words, argv } = seg;
+  if (readAs(seg) !== 'powershell' || !EXPRESSION.test((ASSIGNS.test(words[1] ?? '') ? argv[0] : words[0]) ?? '')) return false;
+  return words.some((w, i) => (i === 0 || !w.startsWith('::')) && WRITES_INPUT.test(w)) || WRITES_INPUT_QUOTED.test(seg.raw);
+}
+
+/**
+ * PowerShell: the segment that holds C# in which one of those functions is called and which an Add-Type of the line compiles, or
+ * null. That is the usual way to use them: a method wraps the call, and what calls the method (`[K]::Send('y')`) names none of them.
+ * Read are the cmdlet's own words and what the line puts in a variable they name — through other variables too, or in the table
+ * splatted to it (`$p = @{ MemberDefinition = $sig }; Add-Type @p`). A statement that ends at its `=` takes the next one with it.
+ * What sets a variable or an entry is read twice: from argv, where an escape in front of the name is resolved (`` "`nSendInput(…)" ``),
+ * and as written, for a value without a blank behind its `=` (`$sig='…'`) stands in argv[0], cut at a slash as a command's name is.
+ * A call is the name with a `(` behind it; the name a declaration gives is none (`static extern uint SendInput(`: words only between
+ * `extern` and it, on one line). A comment or a string in the C# that writes the name with its `(` reads as a call.
+ */
+const CSHARP_CALL = /(\bextern[ \t]+(?:[^\s;{}()/]+[ \t]+){1,6})?(?<!\w)(?:writeconsoleinput[aw]?|sendinput|keybd_event)\s*\(/gi;
+const SETS_VARIABLE = /^(?:\[[^$]*\]\s*)?\$\{?(?:[\p{L}\p{N}_]+:)?([\p{L}\p{N}_]+)\}?\s*[-+*/%?]{0,2}=/u;
+const NAMES_VARIABLE = /[$@]\{?(?:[\p{L}\p{N}_]+:)?([\p{L}\p{N}_]+)/gu;
+const SPLATS_CODE = /^["']?(?:type|member)definition["']?\s*=/i;
+function compilesInput(segs) {
+  if (!segs.some((s) => s.argv[0] === 'add-type')) return null;
+  const sets = new Map();                                                   // each variable's name, and the statements that set it
+  const todo = [];                                                          // the statements to read: it grows by what sets the variables these name, each variable once
+  for (const [i, s] of segs.entries()) {
+    const held = s.raw.endsWith('=') ? segs.slice(i, i + 2) : [s];
+    const name = SETS_VARIABLE.exec(s.raw)?.[1].toLowerCase();
+    if (name) { if (sets.has(name)) sets.get(name).push(...held); else sets.set(name, held); }
+    if (s.argv[0] === 'add-type' || SPLATS_CODE.test(s.raw)) todo.push(...held);
+  }
+  for (const s of todo) {
+    const words = s.argv.join(' ');
+    for (const text of s.argv[0] === 'add-type' ? [words] : [words, s.raw]) {
+      for (const [, declared] of text.matchAll(CSHARP_CALL)) if (!declared) return s;
+      for (const [, variable] of text.matchAll(NAMES_VARIABLE)) {
+        const name = variable.toLowerCase();
+        for (const x of sets.get(name) ?? NO_TEXTS) todo.push(x);
+        sets.delete(name);
+      }
+    }
+  }
+  return null;
 }
 
 /** Does this command put keys into a terminal? `depth`: how many tmux commands it was found inside (TMUX_NESTING). */
@@ -852,19 +942,22 @@ const SHELL_RULES = [
       || (c.name === 'gh' && (c.sub === 'repo' || c.sub === 'release') && operands(c.rest, c.valued)[0] === 'delete')
       || (c.name === 'gh' && c.sub === 'api' && c.rest.some((w, i) => /^(-X|--method=)delete$/i.test(w) || (/^(-X|--method)$/.test(w) && /^delete$/i.test(c.rest[i + 1] ?? '')))) },
   { id: 'discard-changes', tools: set('git'), why: 'Uncommitted changes or a branch would be lost.', test: discards },
-  { id: 'recursive-delete', tools: new Set([...DELETERS, 'find', 'rimraf', 'rsync', 'robocopy', 'aws', 'gsutil', 'gcloud']), why: 'Deletes files in a way that cannot be undone.',
-    test: (c) => recursiveDelete(c) || syncDeletes(c) || mirrors(c) || storageDeletes(c) },
-  { id: 'recursive-delete', tools: set('dd mkfs'), why: 'Overwrites a whole disk or partition.', test: (c) => (c.name === 'dd' ? c.argv.some((w) => DISK.test(w)) : !asksHelp(c)) },
+  { id: 'recursive-delete', tools: new Set([...DELETERS, 'find', 'rimraf', 'rsync', 'robocopy', 'aws', 'gsutil', 'gcloud', 'remove-s3bucket']), why: 'Deletes files in a way that cannot be undone.',
+    test: (c) => recursiveDelete(c) || syncDeletes(c) || mirrors(c) || storageDeletes(c)
+      || (c.name === 'remove-s3bucket' && runsCmdlet(c)) },                  // AWS Tools for PowerShell: aws s3 rb
+  { id: 'recursive-delete', tools: new Set(['dd', 'mkfs', ...DISK_CMDLETS]), why: 'Overwrites a whole disk or partition.',
+    test: (c) => (c.name === 'dd' ? c.argv.some((w) => DISK.test(w)) : DISK_CMDLETS.has(c.name) ? runsCmdlet(c) : !asksHelp(c)) },
   { id: 'merge-pr', tools: set('gh'), why: 'Merges a pull request into its base branch.', test: (c) => c.name === 'gh' && c.sub === 'pr' && operands(c.rest, c.valued)[0] === 'merge' && !asksHelp(c) },
   { id: 'publish', tools: set('npm pnpm yarn cargo twine gh docker'), why: 'Publishes a package, image or release to the outside world.',
     test: (c) => !asksHelp(c) && ((((c.sub === 'publish' && ['npm', 'pnpm', 'yarn', 'cargo'].includes(c.name)) || (c.name === 'yarn' && c.sub === 'npm' && c.rest[0] === 'publish')) && !dryRun(c.rest))
       || (c.name === 'twine' && c.sub === 'upload') || (c.name === 'gh' && c.sub === 'release' && operands(c.rest, c.valued)[0] === 'create')
       || (c.name === 'docker' && (c.sub === 'push' || (c.sub === 'image' && c.rest[0] === 'push')))) },
-  { id: 'infra-destroy', tools: set('terraform tofu pulumi kubectl helm docker gcloud az aws'), why: 'Deletes live infrastructure.',
+  { id: 'infra-destroy', tools: set('terraform tofu pulumi kubectl helm docker gcloud az aws remove-azresourcegroup'), why: 'Deletes live infrastructure.',
     test: (c) => !asksHelp(c) && ((['terraform', 'tofu', 'pulumi'].includes(c.name) && (c.sub === 'destroy' || (c.sub !== 'plan' && flag(c.rest, '-destroy', '--destroy'))))
       || (c.name === 'kubectl' && c.sub === 'delete' && !dryRun(c.rest)) || (c.name === 'helm' && ['uninstall', 'delete', 'del', 'un'].includes(c.sub) && !dryRun(c.rest))
       || (c.name === 'docker' && (c.sub === 'system' || c.sub === 'volume') && operands(c.rest)[0] === 'prune')
       || ((c.name === 'gcloud' || c.name === 'az') && cloudDeletes(c))
+      || (c.name === 'remove-azresourcegroup' && runsCmdlet(c))              // Azure PowerShell: az group delete
       || (c.name === 'aws' && /^(?:(?:batch-)?delete-|terminate-instances$)/.test(awsAction(c)) && !dryRun(c.rest))) },
   // The statement can stand among the client's own words, in a heredoc or here-string, or come down a pipe.
   { id: 'drop-data', tools: new Set([...DB_CLIENTS, ...DB_CARRIERS]), why: 'Deletes data.',
@@ -875,8 +968,21 @@ const SHELL_RULES = [
   { id: 'terminal-input', tools: TERMINAL_TOOLS, why: TERMINAL_WHY, test: typesKeys },
 ];
 const GATED_TOOLS = new Set(SHELL_RULES.flatMap((r) => [...r.tools]));
-/** The name the rules know a command by: every `mkfs.<type>` is mkfs; a PowerShell first word that calls SendKeys is sendkeys. */
-const ruleName = (seg) => { const name = seg.argv[0] ?? ''; return name.startsWith('mkfs.') ? 'mkfs' : sendsKeys(seg) ? 'sendkeys' : name; };
+/** Is a statement's first word a call that types? Its quoted member name is read from the raw text, as writesInput() reads it. */
+const callsFirst = ({ words, raw }) => SENDS_KEYS.test(words?.[0] ?? '') || WRITES_INPUT.test(words?.[0] ?? '') || WRITES_INPUT_QUOTED.test(raw.split(/\s/, 1)[0]);
+/**
+ * The name the rules know a command by: every `mkfs.<type>` is mkfs; a PowerShell first word that calls SendKeys, or an expression that
+ * calls a Win32 function that types (writesInput()), is sendkeys. A name already read here — a rule's, a carrier's, a shell's — stays:
+ * a program run through a quoted path (`& "C:\…\git.exe" push -f [W.U]::SendInput`) begins as an expression does, and what its later
+ * words mention must not take it from its own rule. Unless the first word is itself the call: then the name was cut from what is glued
+ * behind it (`$w.SendKeys('y')#https://…/git`), and no program of that name runs.
+ */
+const ruleName = (seg) => {
+  const name = seg.argv[0] ?? '';
+  if (name.startsWith('mkfs.')) return 'mkfs';
+  const known = GATED_TOOLS.has(name) || CARRIERS.has(name) || STDIN_SHELLS.has(name);
+  return (!known || callsFirst(seg)) && sendsKeys(seg) ? 'sendkeys' : name;
+};
 
 // ── commands that run somewhere else ────────────────────────────────────────────────────────────
 // ssh, a container's exec, su and wsl carry a command to another host, container or user. What they
@@ -1138,6 +1244,8 @@ function readingVerdict(segs, ps, off, hops, memo) {
   let handedOn = null;                                                      // the commands whose output was read as a script through a process substitution
   const depth = depths(segs);
   const cuts = tmuxCuts(segs, depth);
+  const compiled = compilesInput(segs);
+  const startsPs = segs.some((s) => POWERSHELLS.has(s.argv[0]) && ['cmd', 'beside'].includes(readAs(s)));
   for (let n = 0; n < segs.length; n += 1) {
     const seg = segs[n];
     const k = depth[n];
@@ -1155,12 +1263,12 @@ function readingVerdict(segs, ps, off, hops, memo) {
     // The rest of a tmux call that `\;` cut (tmuxCuts()); PowerShell has no `\;`, and its `;` ends the statement.
     if (cuts(n, known) && !ps && typing && tmuxReadings(seg).some((words) => tmuxLine(words, 0, 0, memo, () => [seg.stdin].filter(Boolean)))) return { id: 'terminal-input', why: TERMINAL_WHY, segment: seg.raw };
     const reads = GATED_TOOLS.has(known);
-    const writes = typing && writesTerminal(seg);
+    const writes = typing && (seg === compiled || writesTerminal(seg));
     if (!reads && !writes && (hops >= MAX_CARRIES || !(STDIN_SHELLS.has(known) || CARRIERS.has(known)))) continue;
     // What reaches it through a process substitution that stands where a pipe would (`a > >(b)`, `b < <(a)`) is piped in too.
     const through = substituted(seg);
     if (reads) {
-      const c = parse(seg, feeders(segs, piped), roots, memo, through);
+      const c = parse(seg, feeders(segs, piped), roots, memo, through, startsPs);
       for (const rule of SHELL_RULES) if (rule.tools.has(known) && !off.has(rule.id) && rule.test(c)) return { id: rule.id, why: rule.why, segment: seg.raw };
     }
     if (writes) return { id: 'terminal-input', why: TERMINAL_WHY, segment: seg.raw };

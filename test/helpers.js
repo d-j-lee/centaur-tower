@@ -23,6 +23,14 @@ export function load(fakeSession, extraLines = []) {
   return s;
 }
 
+/** Ends a fake session's turn as a model that says nothing ends it: its last message holds a thought and no text. */
+export function endWithNoText(f) {
+  f.openMsg = null;
+  f.block({ type: 'thinking', thinking: '…', signature: 'sig' }, 'end_turn');
+  f.openMsg = null;
+  return f.tick(500);
+}
+
 /**
  * How the time of `run(input)` grows from a small input to a large one of the same shape — a measure of the
  * algorithm, not of the machine. An absolute limit ("under 300 ms") passes on a laptop and fails on a CI runner or an

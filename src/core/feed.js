@@ -97,7 +97,7 @@ export function newMemory() {
 
 const turnMemory = (mem, n) => {
   let tm = mem.turns.get(n);
-  if (!tm) { tm = { opened: false, told: 0, closed: 0, end: null, endLine: null, first: 0, times: new Map(), wake: false, auto: false }; mem.turns.set(n, tm); }
+  if (!tm) { tm = { opened: false, told: 0, closed: 0, end: null, endLine: null, past: null, first: 0, times: new Map(), wake: false, auto: false }; mem.turns.set(n, tm); }
   return tm;
 };
 /** The evidence as a person reads it at a turn's end: its state and the changes since the last check. */
@@ -109,9 +109,20 @@ const evidenceKey = (view) => `${view.evidence?.state ?? 'na'}|${view.evidence?.
  * can tell, and a registry can still say idle when the next prompt is already written. A closing text alone does not
  * either: the model may still be writing the tool call that follows it.
  */
-const isClosed = (turn, latest, status) => !latest || turn.state === 'interrupted' || (turn.final !== null && status.state !== 'working' && status.state !== 'needs_you');
+const isClosed = (turn, report, latest, status) => !latest || turn.state === 'interrupted' || (report !== null && status.state !== 'working' && status.state !== 'needs_you');
+/**
+ * The report a turn ended with. One the session was compacted after the story files as a phase before the compaction, and
+ * the turn then holds no closing text (story.js): while nothing but compactions came after it, it is the turn's end still.
+ * @param {number|null} [past] the line of a report this feed already saw the turn go on after, with no compaction since (a
+ *   call that only keeps the task list files the report too, and the story does not show it): no end of the turn
+ */
+function reportOf(turn, past) {
+  if (turn.final || turn.phases.at(-1)?.src !== 'compact') return turn.final;
+  const said = turn.phases.findLast((phase) => phase.src !== 'compact');
+  return said?.src === 'report' && said.line !== past ? said : null;
+}
 /** What an end was told for: an interrupt once, a report by its line (a turn sent back to work ends again with a new one). */
-const endKey = (turn) => (turn.state === 'interrupted' ? 'interrupted' : `${turn.final?.line ?? '-'}`);
+const endKey = (turn, past) => (turn.state === 'interrupted' ? 'interrupted' : `${reportOf(turn, past)?.line ?? '-'}`);
 const isWake = (turn) => !turn.human && typeof turn.wake === 'string';
 /** Did a check in the session's tree pass or fail: something a person may act on. */
 const proves = (run) => !run.elsewhere && (run.outcome === 'pass' || run.outcome === 'fail');
@@ -263,16 +274,18 @@ function smallWake(view, turn, latest, until, told, extraRules) {
 function tellTurn(mem, view, turn, latest, until, opts, beats) {
   const sid = view.id;
   const tm = turnMemory(mem, turn.n);
-  const closed = isClosed(turn, latest, view.status);
+  const report = reportOf(turn, tm.past);
+  const key = endKey(turn, tm.past);
+  const closed = isClosed(turn, report, latest, view.status);
   const { phases } = turn;
   if (!tm.opened) {
     if (!(opts.first && latest) && smallWake(view, turn, latest, until, mem.toldEvidence, opts.extraRules)) {
       // It may still grow: nothing is said until it closes, and then one line says it all — and, when it handed the
       // turn back, says that too, as an end does.
       if (!closed) return;
-      Object.assign(tm, { opened: true, wake: true, told: phases.length, closed: phases.length, end: endKey(turn), endLine: turn.final?.line ?? null });
-      beats.push({ kind: 'wake', sid, turn: turn.n, ts: turn.ts, wake: turn.wake, ...(turn.status ? { status: turn.status } : {}), report: turn.final ? headline(turn.final.text, 240) : null, ms: turn.ms ?? null,
-        yourTurn: latest && view.status.state === 'your_turn', at: (turn.final?.line ?? lastLineOf(turn)) + 0.6 });
+      Object.assign(tm, { opened: true, wake: true, told: phases.length, closed: phases.length, end: key, endLine: report?.line ?? null });
+      beats.push({ kind: 'wake', sid, turn: turn.n, ts: turn.ts, wake: turn.wake, ...(turn.status ? { status: turn.status } : {}), report: report ? headline(report.text, 240) : null, ms: turn.ms ?? null,
+        yourTurn: latest && view.status.state === 'your_turn', at: (report?.line ?? lastLineOf(turn)) + 0.6 });
       return;
     }
     tm.opened = true;
@@ -282,11 +295,14 @@ function tellTurn(mem, view, turn, latest, until, opts, beats) {
   while (tm.told < phases.length) {
     const i = tm.told;
     const phase = phases[i];
+    // A report that is the turn's end still (reportOf) is told by that end, below, and waits for it.
+    const ending = phase === report && tm.end !== key;
     const settled = phase.steps.length > 0 || i < phases.length - 1 || closed || HUMAN.has(phase.src) || phase.src === 'compact' || phase.src === 'report';
-    if (!settled) break;
+    if (!settled || (ending && !closed)) break;
     tm.told += 1;
+    if (phase.src === 'report' && phase !== report) tm.past = phase.line;
     // A report this feed already gave as a turn's end comes back as a phase when the turn went on: it is not told twice.
-    if (phase.src === 'report' && phase.line === tm.endLine) continue;
+    if (ending || (phase.src === 'report' && phase.line === tm.endLine)) continue;
     const human = HUMAN.has(phase.src);
     // The same intention said again in the same turn is not news: its summary counts the times.
     const prev = i > tm.first ? phases[i - 1] : null;
@@ -311,9 +327,9 @@ function tellTurn(mem, view, turn, latest, until, opts, beats) {
       at: phase.steps.at(-1).to + 0.4,
     });
   }
-  if (closed && tm.closed === phases.length && tm.end !== endKey(turn)) {
-    tm.end = endKey(turn);
-    tm.endLine = turn.final?.line ?? null;
+  if (closed && tm.closed === phases.length && tm.end !== key) {
+    tm.end = key;
+    tm.endLine = report?.line ?? null;
     // The end said Claude Code continues on its own at the reset (D87): a promise the feed takes back if the limit
     // lifts with nobody continuing (promisedLift).
     tm.auto = latest && view.status.reason === 'rate_limited' && view.status.auto === true;
@@ -321,8 +337,10 @@ function tellTurn(mem, view, turn, latest, until, opts, beats) {
     if (latest) mem.toldEvidence = evidenceKey(view);
     const last = ev?.last ? { cmd: named(ev.last).text, category: ev.last.category, outcome: ev.last.outcome } : null;
     beats.push({
-      kind: 'end', sid, turn: turn.n, ts: turn.end, state: turn.state, report: turn.final ? headline(turn.final.text, 240) : null,
-      failed: latest && view.status.reason === 'turn_failed', yourTurn: latest && view.status.state === 'your_turn',
+      // The story calls the latest turn open where its report was compacted: told here, it is done.
+      kind: 'end', sid, turn: turn.n, ts: turn.end, state: turn.state === 'open' ? 'done' : turn.state, report: report ? headline(report.text, 240) : null,
+      // An earlier turn's end told only now says how it ended by itself: one that died on an API error left no report.
+      failed: latest ? view.status.reason === 'turn_failed' : turn.final?.apiError === true, yourTurn: latest && view.status.state === 'your_turn',
       // A usage limit stopped it: when the limit lifts (null when the record does not say), as the status has it, and
       // whether Claude Code is expected to continue then (D87). One that lifted with nobody continuing: the human's to
       // prompt again, a lifted limit and not a failed turn.
@@ -330,7 +348,7 @@ function tellTurn(mem, view, turn, latest, until, opts, beats) {
       ...(latest && view.status.reason === 'limit_lifted' ? { lifted: true } : {}),
       stats: { ...turn.stats }, ms: turn.ms ?? null,
       evidence: ev ? { state: ev.state, editsAfter: ev.editsAfter, last } : null,
-      at: (turn.final?.line ?? lastLineOf(turn)) + 0.6,
+      at: (report?.line ?? lastLineOf(turn)) + 0.6,
     });
   }
 }
@@ -673,7 +691,7 @@ export function observe(mem, view, { depth = 'phase', checks = 'proof', extraRul
   turns.forEach((turn, k) => {
     const tm = mem.turns.get(turn.n);
     // A turn that is over and fully told has nothing left to say.
-    if (tm && k < turns.length - 1 && tm.end === endKey(turn) && tm.closed === turn.phases.length) return;
+    if (tm && k < turns.length - 1 && tm.end === endKey(turn, tm.past) && tm.closed === turn.phases.length) return;
     tellTurn(mem, view, turn, k === turns.length - 1, turns[k + 1]?.line ?? Infinity, opts, beats);
   });
   for (const run of view.evidence?.runs ?? []) {
@@ -774,7 +792,7 @@ export function labelOf(view) {
  * A signal as the live view carries it: its code, level and text, its count where it has one (the calls in a row of
  * error_loop and blocked_loop, which a line says with their number or not at all), and for a turn a usage limit stopped
  * when it lifts and whether Claude Code is expected to continue on its own then (`until`, `auto`, D87) — as a glance
- * entry's signal carries them (src/core/fleet.js glanceOf), so the live line and the glance say the same words (D46).
+ * entry's signal carries them (src/core/glance.js glanceOf), so the live line and the glance say the same words (D46).
  * @param {{code:string, level:number, text?:string, n?:number, until?:number, auto?:boolean}} a an attention signal (src/core/attention.js)
  * @returns {{code:string, level:number, text:string, n?:number, until?:number, auto?:true}}
  */
@@ -808,14 +826,16 @@ export function liveCountsKey(row) {
  */
 export function liveOf(view) {
   const turn = view.story.turns.at(-1);
-  const phase = turn ? turn.phases.findLast((p) => (p.title && !NOT_INTENTION.has(p.src)) || (HUMAN.has(p.src) && p.note)) : null;
+  // At rest, what the rows say (glance.js glanceOf): the report nobody has read, no words of a turn that left none.
+  const { report = null, noReport } = view.status;
+  const phase = report === null && noReport !== true && turn ? turn.phases.findLast((p) => (p.title && !NOT_INTENTION.has(p.src)) || (HUMAN.has(p.src) && p.note)) : null;
   const top = (view.attention ?? []).find((a) => a.level >= 2 && TOLD_SIGNALS.has(a.code));
   const agents = agentCounts(view.agents, { since: view.lastPromptTs });
   const jobs = jobCounts(view.jobs);
   return {
     sid: view.id, title: view.title ?? null, state: view.status.state, reason: view.status.reason, since: view.status.since ?? null,
     until: finite(view.status.until) ? view.status.until : null, ...(view.status.auto === true ? { auto: true } : {}),
-    turnStart: turn?.start ?? null, phase: phase ? (HUMAN.has(phase.src) ? phase.note : phase.title) : null, tool: view.activity?.tool ?? null, task: view.activity?.task ?? null,
+    turnStart: turn?.start ?? null, phase: phase ? (HUMAN.has(phase.src) ? phase.note : phase.title) : report, tool: view.activity?.tool ?? null, task: view.activity?.task ?? null,
     evidence: view.evidence?.state ?? null, editsAfter: view.evidence?.editsAfter ?? 0, context: view.context?.pct ?? null,
     agents: { running: agents.running, failed: agents.failed }, jobs: { running: jobs.running, unknown: jobs.unknown },
     signal: top ? liveSignalOf(top) : null,

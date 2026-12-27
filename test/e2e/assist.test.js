@@ -377,3 +377,28 @@ test('below 1200px the rail drawer starts at the dock\'s bottom edge on screen, 
   assert.equal(await page.locator('.dock .approval').count(), 1, 'the request waited at the dock all along');
   assert.deepEqual(seen.problems, []);
 });
+
+test('a long variable name breaks inside the preview: the card stays in the rail, docked at its narrowest and as a drawer on a phone\'s width', async (t) => {
+  const s = session(8);
+  const app = await tower(t, [s]);
+  const were = Object.fromEntries(CREDENTIAL_VARS.map((name) => [name, process.env[name]]));
+  t.after(() => { for (const [name, value] of Object.entries(were)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } });
+  for (const name of CREDENTIAL_VARS) delete process.env[name];
+  const long = ['CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR', 'CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR'];
+  for (const name of long) process.env[name] = 'x';
+  for (const [width, drawer] of [[1200, false], [400, true]]) {
+    const { page, seen } = await open(t, app, { width });
+    await deck(page, s.id);
+    await page.keyboard.press('b');
+    await page.click('.assist-card .assist-preview');
+    await page.waitForSelector('.assist-card .assist-preview-box');
+    const at = await page.evaluate(() => {
+      const rail = document.querySelector('.rail');
+      return { drawer: rail.classList.contains('is-drawer'), room: rail.clientWidth, wide: rail.scrollWidth, said: document.querySelector('.assist-preview-box').innerText };
+    });
+    assert.equal(at.drawer, drawer, `${width}px`);
+    for (const name of long) assert.ok(at.said.includes(name), `${width}px: ${name} is there whole`);
+    assert.ok(at.wide <= at.room, `${width}px: the rail's content is ${at.wide}px wide in ${at.room}px`);
+    assert.deepEqual(seen.problems, []);
+  }
+});

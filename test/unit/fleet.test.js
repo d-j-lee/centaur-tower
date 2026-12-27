@@ -7,7 +7,8 @@ import { State } from '../../src/store/state.js';
 import { Desk } from '../../src/store/desk.js';
 import { Index } from '../../src/store/index.js';
 import { attentionScore } from '../../src/core/attention.js';
-import { glanceOf, glanceEntries, fleetOf, awayDigest, chime, accountBand, accountBands, accountRate } from '../../src/core/fleet.js';
+import { fleetOf, awayDigest, chime, accountBand, accountBands, accountRate } from '../../src/core/fleet.js';
+import { glanceOf, glanceEntries } from '../../src/core/glance.js';
 
 const P = '/work/shop-api/';
 const NOW = T0 + 10 * 60_000;
@@ -57,6 +58,17 @@ test('a glance entry says each state with its basis, the top signal by urgency, 
   assert.equal(glanceOf({ ...bare[0], status: { ...bare[0].status, basis: 'made up' } }, { now: NOW }).basis, 'inferred', 'anything but observed is inferred');
 });
 
+test('a glance entry of a turn that left no text says none of the words said before its end as the session\'s own; its task stays', () => {
+  const row = (noReport, activity) => ({ id: 'a1', label: 'shop-api', status: { state: 'your_turn', reason: 'turn_done', basis: 'observed', ...(noReport ? { noReport } : {}) }, activity });
+  const intent = (...a) => glanceOf(row(...a)).intent;
+  assert.equal(intent(true, { task: null, said: '원장을 정리했습니다.' }), null);
+  assert.equal(intent(true, { task: '배포 스크립트 고치기', said: '원장을 정리했습니다.' }), '배포 스크립트 고치기');
+  assert.equal(intent(false, { task: null, said: '원장을 정리했습니다.' }), '원장을 정리했습니다.');
+  // A report still unread, with words said since: the report is what it says.
+  const unread = row(false, { task: null, said: '결과를 봅니다.' });
+  assert.equal(glanceOf({ ...unread, status: { ...unread.status, report: '원장을 정리했습니다.' } }).intent, '원장을 정리했습니다.');
+});
+
 test('a glance entry carries the desk\'s counts and the approvals by rule, time and what allow does only; it clips titles at 80 and intentions at 120', async () => {
   const long = fake({ cwd: '/work/shop-api' }).title('긴 제목 '.repeat(40)).prompt('go').say(`${'의도를 길게 씁니다 '.repeat(30)}.`).pending('Read', { file_path: `${P}a.js` }).live('busy');
   // The desk's counts come with the row (directivesPending, memos), so every surface that builds a glance from it counts alike.
@@ -93,6 +105,68 @@ test('what the glance keeps of a transcript is masked before it is cut: a secret
   const json = JSON.stringify(e);
   for (let n = 8; n <= token.length; n += 1) assert.ok(!json.includes(token.slice(0, n)), `${n} characters of the token`);
   assert.match(e.title, /‹redacted›/);
+});
+
+test('a secret the index\'s own cut goes through leaves no piece of it in the glance: the broken word is dropped, words that end whole are kept', async () => {
+  const token = `ghp_${'A1b2C3d4E5'.repeat(4).slice(0, 36)}`;
+  const pieces = (json, secret) => { for (let n = 8; n <= secret.length; n += 1) if (json.includes(secret.slice(0, n))) return secret.slice(0, n); return null; };
+  // The index cuts what was said, a report and a title made of the first prompt before the glance masks them: at the
+  // offsets a piece of the secret stands before the cut, no known shape is left to mask.
+  for (const secret of [token, 'postgres://admin:Sup3rS3cretPassw0rdLong@db.example.com/x']) {
+    for (const at of [80, 95, 104]) {
+      const [row] = await rowsOf([fake({ cwd: '/work/shop-api' }).title('배포').prompt('go').say(`${'가'.repeat(at)} ${secret} 를 썼습니다.`).end()]);
+      assert.ok(pieces(JSON.stringify(row.activity.said), secret), 'the row itself is cut through the secret');
+      assert.equal(pieces(JSON.stringify(glanceOf(row)), secret), null, `said, at ${at}`);
+      const { said: _, ...activity } = row.activity;
+      assert.equal(pieces(JSON.stringify(glanceOf({ ...row, activity, status: { ...row.status, report: row.activity.said } })), secret), null, `report, at ${at}`);
+    }
+    const [row] = await rowsOf([fake({ cwd: '/work/shop-api' }).prompt(`${'가'.repeat(50)} ${secret} 로 배포해 줘`).say('봅니다.').end()]);
+    assert.ok(pieces(row.title, secret), 'the title is cut through the secret');
+    assert.equal(pieces(JSON.stringify(glanceOf(row)), secret), null, 'title');
+  }
+  const intent = (said) => glanceOf({ id: 'a', status: { state: 'your_turn' }, activity: { said } }).intent;
+  const ko = `${'원장을 고칩니다 '.repeat(20)}`.slice(0, 119);
+  assert.equal(intent(`${ko}…`), `${ko}…`, 'a word that is not one of ASCII characters is no credential: kept as cut');
+  assert.equal(intent('running tests…'), 'running tests…', 'a short text that ends with an ellipsis of its own was not cut');
+  assert.equal(intent(`${'a'.repeat(119)}…`), null, 'one long word, cut: nothing whole is left of it, so nothing is said of it');
+  assert.equal(glanceOf({ id: 'a', status: { state: 'idle' }, title: `${'deploy-'.repeat(20)}`.slice(0, 79) + '…' }).title, null, 'a title too');
+  assert.equal(glanceOf({ id: 'abcdefgh-1', status: { state: 'idle' }, name: `${'deploy-'.repeat(20)}`.slice(0, 79) + '…' }).label, 'abcdefgh', 'a session is never called nothing');
+});
+
+test('a secret known by the word after it, or by the address it stands in, is masked wherever the index cuts: dropping the word the cut went through never shows more than masking the cut text does', async () => {
+  const { headline } = await import('../../src/core/text.js');
+  const { redact, MASK } = await import('../../src/core/redact.js');
+  // How much of the secret's head a text shows: one character alone may be another word's.
+  const kept = (text, secret) => { let n = secret.length; while (n > 1 && !text.includes(secret.slice(0, n))) n -= 1; return n > 1 ? n : 0; };
+  const SHAPES = [
+    ['-u deploy:Sup3rS3cretPassw0rd https://registry.example.com/v2/shop-api/manifests/latest', 'Sup3rS3cretPassw0rd'],
+    ['net user svc-deploy hunter-two /add', 'hunter-two'],
+    ['password=Sup3rS3cretPassw0rd-and-more-words', 'Sup3rS3cretPassw0rd'],
+    ['ConvertTo-SecureString "Sup3rS3cretPassw0rd" -AsPlainText -Force', 'Sup3rS3cretPassw0rd'],
+    ['postgres://admin:우리집강아지이름@db.example.com/shop', '우리집강아지이름'],
+    ['postgres://admin:Pässwörd-Grün-Öl-99zz@db.example.com/shop', 'Pässwörd-Grün-Öl-99zz'],
+  ];
+  for (const [shape, secret] of SHAPES) {
+    assert.equal(kept(redact(shape), secret), 0, `${shape}: a shape the masks know`);
+    for (let at = 0; at <= 120; at += 1) {
+      const text = `${'가'.repeat(at)} ${shape} 끝입니다`;
+      const said = headline(text, 120);
+      const { intent } = glanceOf({ id: 'a', status: { state: 'your_turn' }, activity: { said } });
+      const { title } = glanceOf({ id: 'a', status: { state: 'your_turn' }, title: headline(text, 80) });
+      assert.ok(kept(intent ?? '', secret) <= kept(redact(said), secret), `said, ${at} before it: ${intent}`);
+      assert.ok(kept(title ?? '', secret) <= kept(redact(headline(text, 80)), secret), `title, ${at} before it: ${title}`);
+      for (const seen of [intent, title]) assert.doesNotMatch(seen ?? '', /‹(?!redacted›)/, `a mask is whole or not there, ${at} before it: ${seen}`);
+      // An address keeps none of its password, whatever script it is written in.
+      if (shape.includes('://admin:')) assert.deepEqual([kept(intent ?? '', secret), kept(title ?? '', secret)], [0, 0], `${at} before it: ${intent} · ${title}`);
+    }
+  }
+  // A word after a command can keep its password from being known for one: where that word is the broken one, it is known
+  // once the word is dropped, whether the word was cut or masked to the cut.
+  for (const tail of ['and-restart-the-service', 'password=Sup3rS3cretPassw0rd-and-more']) {
+    const head = `${'가'.repeat(70)} net user svc-deploy hunter-two /add `;
+    const { intent } = glanceOf({ id: 'a', status: { state: 'your_turn' }, activity: { said: headline(`${head}${tail} 끝입니다`, 120) } });
+    assert.equal(intent, `${head.replace('hunter-two', MASK)}…`);
+  }
 });
 
 test('a glance entry carries the face the tower read from the whole row (D99): two ids, the kind and the character, never the words it was read from', async () => {

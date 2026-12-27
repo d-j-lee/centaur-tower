@@ -515,7 +515,9 @@ function hookRoutes() {
         }
         // The items and the star share the hook's one context: the star's room comes off the items' budget.
         const budget = want.northStar ? budgetBeside(star) : undefined;
-        directives = desk.claim(id, { via, stopActive, release, held, budget, guard });
+        // What cannot be written down goes to nobody and waits for the next hook point with room: the rest of the answer,
+        // the star and what this point says of the turn, does not wait with it.
+        try { directives = desk.claim(id, { via, stopActive, release, held, budget, guard }); } catch (err) { desk.owe(id, err); }
       }
       // Waking (D93): the main session's Stop reports its key and whether it handed a directive out — the turn goes on, and
       // a waiter of that Stop is closed whichever comes first (C17); any other hook point of the main session is a turn

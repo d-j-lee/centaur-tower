@@ -282,6 +282,28 @@ test('the failure of tower.json is the one the health names, whatever of the ses
   assert.match((await healthState(app)).lastError, /^tower\.json: /);
 });
 
+test('a tower that stops before its next beat writes what the files are still owed: the next one starts with no draft of a directive the human was told was refused, and with every decision', async () => {
+  const { home, root } = towerHome(null);
+  const app = await runTower({ home, root: [root], port: 0, quiet: true, auth: false, heartbeatMs: 60_000, log: () => {} });
+  const sid = app.index.overview().sessions[0].id;
+  const { state, desk } = app;
+  desk.queueDirective(sid, '첫째');
+  const write = state.write; let journals = 0;
+  state.write = (id, file, ...rest) => {
+    if (file === 'inbox' || (file === 'directives' && (journals += 1) > 1)) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+    return write.call(state, id, file, ...rest);
+  };
+  try { assert.throws(() => desk.queueDirective(sid, '둘째'), /ENOSPC/); } finally { delete state.write; }
+  assert.equal(state.read(sid, 'directives').length, 2, 'the journal still holds the refused one');
+  // A decision the approvals journal could not take is owed the same way.
+  const { id } = desk.requestApproval({ sessionId: sid, tool: 'Bash', command: 'git push --force', rule: 'force-push' });
+  state.appendLog = () => { throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); };
+  try { desk.decideApproval(id, 'deny'); } finally { delete state.appendLog; }
+  await app.stop();
+  assert.deepEqual(new State(home).read(sid, 'directives').map((d) => d.text), ['첫째']);
+  assert.deepEqual(new State(home).readLog('approvals', 10).map((a) => [a.id, a.decision]), [[id, 'deny']]);
+});
+
 test('the demo has no hooks to be found by: a tower.json it cannot write is no loss of the gate; a quiet tower leaves the telling to who started it', async (t) => {
   const block = (home) => fs.mkdirSync(path.join(home, 'tower.json', 'in the way'), { recursive: true });
   const said = [];

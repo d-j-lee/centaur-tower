@@ -105,6 +105,19 @@ test('a small wake turn is one wake beat when it closes; one that edits is told 
   g.wake('task', { taskId: 'b0002' }).say('산출물을 고칩니다.');
   edit(g).end('고쳤습니다.');
   assert.deepEqual(kinds(observe(gm, view(g))), ['turn', 'phase', 'done', 'end']);
+
+  // Compacted before the next look: its line still says the report, at the report's place, and hands the turn back.
+  for (const [what, then] of [['at rest', (h) => h], ['the next prompt already in', (h) => h.prompt('다음')]]) {
+    const h = fake().prompt('go').end('네.');
+    const hm = newMemory();
+    observe(hm, view(h));
+    h.wake('task', { taskId: 'b0003', status: 'completed' }).end('빌드가 끝났습니다.');
+    const at = view(h).story.turns.at(-1).final.line;
+    then(h.compact());
+    const [wake] = observe(hm, view(h));
+    assert.deepEqual([wake.kind, wake.report, Math.floor(wake.at), wake.yourTurn], ['wake', '빌드가 끝났습니다.', at, what === 'at rest'], what);
+    assert.ok(!observe(hm, view(h)).some((b) => b.kind === 'wake' || b.kind === 'end'), `${what}: once`);
+  }
 });
 
 test('a wake turn that grows past the fold is told from its first settled phase', () => {

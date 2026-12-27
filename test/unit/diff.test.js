@@ -415,7 +415,9 @@ test('growth: finding the lines that differ only in invisible characters stays l
   const lines = (n) => { const a = Array.from({ length: n }, (_, i) => `word ${i} word`).join('\n'); return `${a}\u0000${a.replace(/ /g, ' ')}`; };
   const long = (n) => `${'ab '.repeat(n)}\u0000${'a​b '.repeat(n)}`;
   const run = (input) => { const [a, b] = input.split('\u0000'); assert.ok(drawnDiff(a, b).rows.some((r) => r.unseen)); };
-  for (const [large, small] of [[lines(4 * MAX_LINES), lines(MAX_LINES)], [long(400_000), long(100_000)]]) {
+  // The long line stops at 700,000 characters. Four times that is linear work too, but the line and its copies no longer
+  // fit in the processor's cache as those of the small input do: 5 to 7 times slower on an idle machine, 12 on a busy runner.
+  for (const [large, small] of [[lines(4 * MAX_LINES), lines(MAX_LINES)], [long(100_000), long(25_000)]]) {
     const g = growth(large, small, run);
     assert.ok(g.ok, g.detail);
   }

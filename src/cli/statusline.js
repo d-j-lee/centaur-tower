@@ -210,7 +210,7 @@ function besideOther(entry, other, width, now) {
 /**
  * What a session's badge on the second row says after its name (words.js fleetTag, read through fleetLine: one rule for
  * both rows). For a finished turn: the alarm a line tells, else failing checks, else "보고" while its report is unread
- * ("중단됨" where the human cut the turn).
+ * ("중단됨" where the human cut the turn, "보고 없음" where it left no text).
  */
 function badgeTag(e, now) {
   const [, , ...tag] = fleetLine({ entries: [{ ...e, badge: '', label: '', basis: 'observed' }] }, { now, width: Infinity, cells });

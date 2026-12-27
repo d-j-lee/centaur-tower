@@ -542,6 +542,10 @@ export async function handleHook(input, env = {}) {
     if (got.control.stop) return stopped(event);
     return main && got.directives.length ? context(event, directiveText(got.directives)) : null;
   };
+  // The hook's own notes in meta.json, where more comes after them. One that cannot be written must not stop that: it is
+  // logged as a hook's failure is (rule 4). Says whether it was written. A full disk also stops the tower's own write: it
+  // then hands no directive out, and what waits goes at the first hook point with room (Desk.claim).
+  const noteMeta = (patch) => { try { state.setMeta(sessionId, patch); return true; } catch (err) { logHookError(state.home, event, err); return false; } };
   // The hook's own line of a north star it put in (D105): which point, why, how long and when the pin was set —
   // never its words (rule 7). Not one of Claude Code's events (D86): the index folds it as its own.
   const starLine = (trigger, star) => {
@@ -567,7 +571,7 @@ export async function handleHook(input, env = {}) {
       let trigger = input.source === 'compact' && cfg.onCompact ? 'compact' : input.source === 'resume' && cfg.onResume ? 'resume' : null;
       if (input.source === 'compact') {
         const meta = state.meta(sessionId);
-        if (Object.hasOwn(meta, 'compactFocus')) state.setMeta(sessionId, { compactFocus: undefined });
+        if (Object.hasOwn(meta, 'compactFocus')) noteMeta({ compactFocus: undefined });
         if (meta.compactFocus === true) trigger = null;
       }
       if (!trigger) { if (ended) await report(ended); return null; }
@@ -585,8 +589,8 @@ export async function handleHook(input, env = {}) {
       if (Number.isInteger(every) && every > 0) {
         const before = state.meta(sessionId).prompts;
         const prompts = (Number.isInteger(before) && before >= 0 ? before : 0) + 1;
-        state.setMeta(sessionId, { prompts });
-        due = prompts > 1 && prompts % every === 0;
+        // Not due when the count was not kept: it would read the same at the next prompt, and be due at every one.
+        due = noteMeta({ prompts }) && prompts > 1 && prompts % every === 0;
       }
       const waiting = state.inbox(sessionId).pending > 0;
       const tower = state.towerAlive();

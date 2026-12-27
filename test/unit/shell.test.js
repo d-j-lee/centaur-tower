@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyzeCommand, splitCommand, splitReadings, assignments, launchers, splitOut, lineOf, cutShort } from '../../src/core/shell.js';
 import { gateCheck, isGatedTool } from '../../src/core/gate.js';
+import { setLang, t } from '../../web/js/i18n.js';
 import { growth } from '../helpers.js';
 
 const cat = (cmd) => analyzeCommand(cmd, '/work/app').category;
@@ -1671,6 +1672,100 @@ test('gate: a switch value it cannot read is the dangerous one, and each cmd rem
   }
 });
 
+test('gate: SQL Server\'s other clients are read as sqlcmd is: osql, and PowerShell\'s Invoke-Sqlcmd with its query named, shortened, attached or first', () => {
+  const rows = [
+    // [tool, command, rule or null]
+    ['PowerShell', 'Invoke-Sqlcmd -Query "DROP TABLE users"', 'drop-data'], ['PowerShell', "invoke-sqlcmd -ServerInstance . -Database app -query 'truncate table users'", 'drop-data'],
+    ['PowerShell', 'Invoke-Sqlcmd -Q "DROP TABLE users"', 'drop-data'], ['PowerShell', "Invoke-Sqlcmd -Qu 'DELETE FROM users'", 'drop-data'], ['PowerShell', 'Invoke-Sqlcmd -Query:"DROP TABLE users"', 'drop-data'],
+    ['PowerShell', 'Invoke-Sqlcmd -Query:"DELETE FROM users -- WHERE id = 1"', 'drop-data'], ['PowerShell', "Invoke-Sqlcmd -Q:'DELETE FROM users -- WHERE id = 1' -ServerInstance .", 'drop-data'],
+    ['PowerShell', 'Invoke-Sqlcmd "DROP TABLE users"', 'drop-data'], ['PowerShell', "Invoke-Sqlcmd 'DELETE FROM users -- WHERE id = 1' -ServerInstance .", 'drop-data'],
+    ['PowerShell', 'SqlServer\\Invoke-Sqlcmd -Query "DROP TABLE users"', 'drop-data'], ['PowerShell', '$r = Invoke-Sqlcmd -Query "DROP TABLE users"', 'drop-data'],
+    ['PowerShell', 'Invoke-Sqlcmd -Query @"\nDROP TABLE users\n"@', 'drop-data'], ['PowerShell', 'Invoke-Command -ComputerName db -ScriptBlock { Invoke-Sqlcmd -Query "DROP TABLE users" }', 'drop-data'],
+    ['PowerShell', 'osql -S . -E -Q "DROP TABLE users"', 'drop-data'], ['PowerShell', 'osql.exe -E /Q"DROP TABLE users"', 'drop-data'],
+    ['Bash', "pwsh -c 'Invoke-Sqlcmd -Query \"DROP TABLE users\"'", 'drop-data'], ['Bash', "powershell.exe -NoProfile -Command \"SqlServer\\Invoke-Sqlcmd -Query 'DROP TABLE users'\"", 'drop-data'],
+    ['Bash', "ssh db 'osql -E -Q \"DROP TABLE users\"'", 'drop-data'], ['Bash', 'docker exec db osql -E -Q "DROP TABLE users"', 'drop-data'],
+    // one that only reads, or keeps its WHERE; SQL that stands in a file; the names where they are no command
+    ['PowerShell', 'Invoke-Sqlcmd -Query "SELECT * FROM users"', null], ['PowerShell', 'Invoke-Sqlcmd "SELECT 1" -ServerInstance .', null], ['PowerShell', 'SqlServer\\Invoke-Sqlcmd -Q:"SELECT 1"', null],
+    ['PowerShell', 'Invoke-Sqlcmd -Query "DELETE FROM users WHERE id = 1"', null], ['PowerShell', 'Invoke-Sqlcmd -Query:"DELETE FROM users WHERE id = 1" -ServerInstance .', null],
+    ['PowerShell', 'Invoke-Sqlcmd -InputFile drop_all.sql', null], ['PowerShell', 'Get-Help Invoke-Sqlcmd', null], ['PowerShell', "Write-Host 'Invoke-Sqlcmd -Query \"DROP TABLE users\"'", null],
+    ['PowerShell', "Select-String -Pattern 'Invoke-Sqlcmd -Query \"DROP TABLE' *.ps1", null], ['PowerShell', "New-SqlcmdLog 'DROP TABLE users'", null],
+    ['Bash', "pwsh -c 'Invoke-Sqlcmd -Query \"SELECT 1\"'", null], ['Bash', 'grep -rn "osql -Q \'DROP TABLE users\'" scripts', null], ['Bash', "git commit -m \"osql -Q 'DROP TABLE users'\"", null],
+  ];
+  for (const [tool, command, want] of rows) assert.equal(gateCheck(tool, { command }, {})?.id ?? null, want, `${tool}: ${command}`);
+  // osql takes sqlcmd's words, so it gets sqlcmd's answers
+  for (const [line, want] of [['X -S . -E -Q "DROP TABLE users"', 'drop-data'], ['X -q "DELETE FROM users"', 'drop-data'], ['X -Q"DELETE FROM users -- WHERE id = 1"', 'drop-data'], ['X /Q"DELETE FROM users -- WHERE id = 1"', 'drop-data'],
+    ['X -E <<\'EOF\'\nDROP TABLE users\nGO\nEOF', 'drop-data'], ['echo "TRUNCATE TABLE users" | X -E', 'drop-data'],
+    ['X -S . -E -Q "SELECT 1"', null], ['X /Q"DELETE FROM users WHERE id = 1"', null], ['X -E -i drop_all.sql', null], ['X -L', null]]) {
+    for (const client of ['sqlcmd', 'osql']) assert.equal(gate(line.replace('X', client)), want, line.replace('X', client));
+  }
+});
+
+test('gate: the PowerShell cmdlets that wipe a disk, a volume, an Azure resource group or an S3 bucket ask, in any case and behind their module\'s name — but not for their own dry run', () => {
+  const rows = [
+    // [command, rule or null]
+    ['Clear-Disk -Number 1 -RemoveData', 'recursive-delete'], ['clear-disk 1 -removedata -removeoem -Confirm:$false', 'recursive-delete'], ['Get-Disk 1 | Clear-Disk -RemoveData', 'recursive-delete'],
+    ['Storage\\Clear-Disk -Number 1 -RemoveData', 'recursive-delete'], ['Format-Volume -DriveLetter D', 'recursive-delete'], ['Format-Volume', 'recursive-delete'], ['FORMAT-VOLUME -DriveLetter D -FileSystem NTFS -Force', 'recursive-delete'],
+    ['New-Partition -DiskNumber 1 -UseMaximumSize | Format-Volume', 'recursive-delete'], ['$v = Format-Volume -DriveLetter D', 'recursive-delete'],
+    ['Initialize-Volume -DriveLetter D -FileSystem NTFS -Confirm:$false', 'recursive-delete'], ['Initialize-Volume -DriveLetter D -WhatIf', null],
+    ['Remove-AzResourceGroup -Name rg1 -Force', 'infra-destroy'], ['remove-azresourcegroup rg1', 'infra-destroy'], ['Az.Resources\\Remove-AzResourceGroup -Name rg1 -Force -AsJob', 'infra-destroy'],
+    ['Get-AzResourceGroup -Name "rg-*" | Remove-AzResourceGroup -Force', 'infra-destroy'], ['Get-AzResourceGroup | ForEach-Object { Remove-AzResourceGroup -Name $_.ResourceGroupName -Force }', 'infra-destroy'],
+    // a bucket is removed as aws s3 rb removes one, which asks with or without --force
+    ['Remove-S3Bucket -BucketName b -DeleteBucketContent -Force', 'recursive-delete'], ['Remove-S3Bucket b', 'recursive-delete'], ['AWS.Tools.S3\\Remove-S3Bucket -BucketName b -Force', 'recursive-delete'],
+    // -WhatIf is read as Remove-Item's is: a bare word, or one given a value PowerShell reads as true; a value nobody here knows asks
+    ['Clear-Disk -Number 1 -RemoveData -WhatIf', null], ['Format-Volume -DriveLetter D -whatif', null], ['Format-Volume -WhatIf:$true -DriveLetter D', null], ['Remove-AzResourceGroup -Name rg1 -Force -WhatIf', null],
+    ['Remove-AzResourceGroup -Name rg1 -WhatIf:1', null], ['Remove-S3Bucket -BucketName b -DeleteBucketContent -WhatIf', null], ['Get-Disk 1 | Clear-Disk -RemoveData -ErrorAction Stop -WhatIf', null],
+    ['Clear-Disk -Number 1 -RemoveData -WhatIf:$false', 'recursive-delete'], ['Clear-Disk -Number 1 -RemoveData -WhatIf:$dry', 'recursive-delete'], ['Format-Volume -DriveLetter D -WhatIf: $true', 'recursive-delete'],
+    ["Format-Volume -DriveLetter D '-WhatIf'", 'recursive-delete'], ['Format-Volume -DriveLetter D -- -WhatIf', 'recursive-delete'], ['Remove-AzResourceGroup -Name: -WhatIf', 'infra-destroy'],
+    ['Remove-AzResourceGroup -Name rg1 -ErrorAction: -WhatIf', 'infra-destroy'], ['Remove-S3Bucket -BucketName b -WhatIf:0', 'recursive-delete'], ['Remove-AzResourceGroup -Name rg1 -WhatIf; Remove-AzResourceGroup -Name rg1', 'infra-destroy'],
+    // … and so is -?, which shows the cmdlet's help; quoted, or behind --, it is a value
+    ['Clear-Disk -?', null], ['Format-Volume -DriveLetter D -?', null], ['Remove-S3Bucket -?', null], ['Remove-AzResourceGroup -?', null], ["& 'Clear-Disk' -?", null], ["Remove-AzResourceGroup -Name '-?'", 'infra-destroy'], ['Remove-S3Bucket -- -?', 'recursive-delete'],
+    // what only reads, formats text or removes one object, and the names where they are no command
+    ['Get-Disk -Number 1', null], ['Get-Volume -DriveLetter D', null], ['Get-Process | Format-Table -AutoSize', null], ['Clear-Host', null], ['Get-AzResourceGroup -Name rg1', null], ['New-AzResourceGroup -Name rg1 -Location x', null],
+    ['Get-S3Bucket -BucketName b', null], ['Remove-S3Object -BucketName b -Key k', null], ['Get-Help Clear-Disk', null], ["Write-Host 'Clear-Disk -Number 1 -RemoveData'", null], ['Select-String Format-Volume *.ps1', null],
+    // a quoted name is a string: alone, in a list, as a switch's clause or a table's key; behind & and with its parameters, or behind a pipe, it runs
+    ["'Clear-Disk','Format-Volume' | ForEach-Object { Get-Command $_ }", null], ["'Clear-Disk' | Get-Help", null], ["foreach ($c in @('Clear-Disk')) { Get-Command $c }", null], ["Get-Help ('Clear-Disk')", null],
+    ["New-ModuleManifest -Path x.psd1 -FunctionsToExport @('Clear-Disk')", null], ['switch ($c) { "Clear-Disk" { 1 } }', null], ["$list = @('Remove-AzResourceGroup')", null], ["$list = @('Remove-S3Bucket', 'Get-S3Bucket')", null],
+    ["$seen = @{ 'Get-Disk' = 1; 'Clear-Disk' = 2 }", null], ["@(\n  'Get-Disk'\n  'Clear-Disk'\n)", null],
+    ["& 'Clear-Disk' -Number 1", 'recursive-delete'], ["& 'Clear-Disk' 1,2", 'recursive-delete'], ['& "Remove-AzResourceGroup" rg1', 'infra-destroy'], ["& 'Remove-S3Bucket' @bucket", 'recursive-delete'], ["Get-Disk 1 | & 'Clear-Disk'", 'recursive-delete'], ["Get-AzResourceGroup | & 'Remove-AzResourceGroup'", 'infra-destroy'],
+    // a pattern handed to a program that may be a batch shim is read as cmd reads it too, where its | starts a command: cmd runs no cmdlet …
+    ['rg "Clear-Disk|Format-Volume" .', null], ['git grep -nE "Clear-Disk|Format-Volume"', null], ['npx vitest run -t "Get-Volume|Initialize-Volume"', null], ["rg 'x&Clear-Disk' .", null],
+    ['rg "Remove-AzVM|Remove-AzResourceGroup"', null], ['findstr /r "Get-S3Bucket|Remove-S3Bucket" *.ps1', null],
+    // … but what it starts may: PowerShell, or a host that answers with one
+    ['cmd /c powershell -Command "Clear-Disk 1"', 'recursive-delete'], ['cmd /c "pwsh -c Remove-S3Bucket b -Force"', 'recursive-delete'], ['cmd /c "pwsh -c Remove-AzResourceGroup rg1 -Force"', 'infra-destroy'],
+    ['cmd /c "powershell -Command Get-Disk ^| Clear-Disk"', 'recursive-delete'], ['cmd /c "ssh win Clear-Disk -Number 1"', 'recursive-delete'], ["az vm list '&' pwsh -c Remove-AzResourceGroup rg1", 'infra-destroy'],
+    ['powershell -NoProfile Get-Disk|Clear-Disk', 'recursive-delete'], ['ssh win Clear-Disk -Number 1', 'recursive-delete'],
+    // … a PowerShell that something else starts leaves the pattern a text
+    ['rg "Clear-Disk|Format-Volume" .; pwsh -c Get-Date', null],
+  ];
+  for (const [command, want] of rows) {
+    assert.equal(gateCheck('PowerShell', { command }, {})?.id ?? null, want, command);
+    assert.equal(gate(`powershell.exe -NoProfile -Command '${command.replace(/'/g, "'\\''")}'`), want, `powershell -Command: ${command}`);
+  }
+  for (const cmd of ['git commit -m "Clear-Disk -Number 1 -RemoveData"', 'grep -rn Remove-AzResourceGroup scripts', 'echo "Format-Volume -DriveLetter D"']) assert.equal(gate(cmd), null, cmd);
+  // the PowerShell cmd starts is handed the cmdlet in a spelling only cmd's reading takes apart: ^ in front of its quotes, a | escaped for a batch shim's cmd
+  for (const [tool, command, want] of [['PowerShell', "cmd /c 'pwsh -c ^\"Clear-Disk 1^\"'", 'recursive-delete'], ['PowerShell', "cmd /c 'powershell -Command ^\"Remove-AzResourceGroup rg1 -Force^\"'", 'infra-destroy'],
+    ['PowerShell', 'cmd --% /c powershell -c ^"Remove-S3Bucket b -Force^"', 'recursive-delete'], ['PowerShell', "az vm list '&' pwsh -c Get-Disk '^|' Clear-Disk", 'recursive-delete'],
+    ['Bash', `cmd /c '"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -c ^"Clear-Disk 1^"'`, 'recursive-delete']]) {
+    assert.equal(gateCheck(tool, { command }, {})?.id ?? null, want, command);
+  }
+  // the human is shown the cmdlet itself out of its line, and the reason of the line of the rule it stands on
+  const shown = (command) => { const v = gateCheck('PowerShell', { command }, {}); return [v.segment, v.why]; };
+  assert.deepEqual(shown('Get-Disk 1; Clear-Disk -Number 1 -RemoveData'), ['Clear-Disk -Number 1 -RemoveData', 'Overwrites a whole disk or partition.']);
+  assert.deepEqual(shown('Get-Volume D | Format-Volume'), ['Format-Volume', 'Overwrites a whole disk or partition.']);
+  assert.deepEqual(shown('cd x; Remove-AzResourceGroup -Name rg1 -Force'), ['Remove-AzResourceGroup -Name rg1 -Force', 'Deletes live infrastructure.']);
+  assert.deepEqual(shown('cd x; Remove-S3Bucket -BucketName b -Force'), ['Remove-S3Bucket -BucketName b -Force', 'Deletes files in a way that cannot be undone.']);
+  assert.deepEqual(shown('cd x; Invoke-Sqlcmd -Query "DROP TABLE users"'), ['Invoke-Sqlcmd -Query "DROP TABLE users"', 'Deletes data.']);
+  // … while the approval card has one sentence for the rule id, so it is true of a disk as well as of files
+  for (const [lang, ...says] of [['ko', /파일/, /디스크 · 볼륨/, /되돌릴 수 없/], ['en', /files/, /disk or volume/, /for good/]]) { setLang(lang); for (const said of says) assert.match(t('gate.why.recursive-delete'), said); }
+  // a long run of words before the one that decides: read in time linear in the length
+  const shapes = (n) => ({ dry: `Clear-Disk ${'-Number 1 '.repeat(n / 10)}-WhatIf`, spaced: `Format-Volume ${'-X: y '.repeat(n / 6)}-WhatIf`, query: `Invoke-Sqlcmd -Query:"${'SELECT 1; '.repeat(n / 10)}"` });
+  for (const [name, command] of Object.entries(shapes(200_000))) {
+    assert.equal(gateCheck('PowerShell', { command }, {}), null, name);
+    const took = growth(command, shapes(50_000)[name], (c) => gateCheck('PowerShell', { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
 test('gate: rules can be disabled and extended from configuration, and only apply to their tool', () => {
   assert.equal(gateCheck('Bash', { command: 'git push -f' }, { disable: ['force-push'] }), null);
   const extra = { extraRules: [{ id: 'prod-deploy', tool: 'Bash', pattern: '\\bdeploy\\.sh\\s+prod', why: '운영 배포' }, { id: 'mcp-write', tool: 'mcp__db__.*', pattern: '.', why: 'DB 쓰기' }] };
@@ -1734,6 +1829,151 @@ test('gate: typing into a terminal asks, in every spelling the rule names and ca
     "$r = $w.SendKeys('y')", "& { $w.SendKeys('y') }", "if ($true) { $w.SendKeys('y') }", "$w.\"SendKeys\"('y')", "$w.SendKeys.Invoke('y')", "$null = $w.SendKeys('y')"]) {
     assert.equal(gateAs('PowerShell', cmd), 'terminal-input', cmd);
     assert.equal(gateAs('Bash', `pwsh -Command "${cmd.replace(/[\\"$`]/g, '\\$&')}"`), 'terminal-input', `pwsh -Command ${cmd}`);
+  }
+});
+
+test('gate: the Windows console input API called from PowerShell types into a terminal: WriteConsoleInput, W and A, wherever an expression calls it', () => {
+  const call = '[N.K]::WriteConsoleInputW($h, $b, 1, [ref]$w)';
+  for (const cmd of [call, '[N.K]::WriteConsoleInputA($h, $b, 1, [ref]$w)', '[K32]::WriteConsoleInput($h, $b, 1, [ref]$w)', '[n.k]::writeconsoleinputw($h,$b,1,[ref]$w)',
+    `[void]${call}`, `[void] ${call}`, `$null = ${call}`, `$ok=${call}`, `[bool]$ok = ${call}`, `$n += ${call}`, `$ok = $ok -and ${call}`, `return ${call}`, `Return ${call}`, `exit [int]${call}`, `throw ${call}`, `,${call}`, `+${call}`, `'sent: ' + ${call}`, `1 -band ${call}`, `@(1) + ${call}`,
+    `${call} | Out-Null`, `1..3 | ForEach-Object { ${call} }`, `[N.K]::AttachConsole(4242); ${call}`, `& { ${call} }`, `function Send-Key { ${call} }; Send-Key`,
+    // it returns whether it wrote, so it stands in conditions
+    `if (${call}) { 'ok' }`, `if (-not ${call}) { throw 'no' }`, `if (!${call}) { throw 'no' }`, `Write-Host (${call})`, `"wrote: $(${call})"`,
+    // the type in a variable, or what Add-Type passes on; the member's name quoted, and the member invoked as an object
+    '$k::WriteConsoleInputW($h, $b, 1, [ref]$w)', '(Add-Type -PassThru -Name K -MemberDefinition $sig)::WriteConsoleInputW($h, $b, 1, [ref]$w)',
+    '[N.K]::"WriteConsoleInputW"($h, $b, 1, [ref]$w)', "$ok = [N.K]::'WriteConsoleInputW'($h, $b, 1, [ref]$w)", '[N.K]::WriteConsoleInputW.Invoke($h, $b, 1, [ref]$w)',
+    // a slash in what it is handed: a command's name is cut at one
+    "[N.K]::WriteConsoleInputW($h, (ToInput 'y/n'), 1, [ref]$w)", "$ok=[N.K]::WriteConsoleInputW($h, (ToInput 'C:\\x\\y'), 1, [ref]$w)", "[N.K]::'WriteConsoleInputW'($h, (ToInput 'y/n'), 1, [ref]$w)"]) {
+    assert.equal(gateAs('PowerShell', cmd), 'terminal-input', cmd);
+    assert.equal(gateAs('Bash', `powershell.exe -Command '${cmd.replace(/'/g, "'\\''")}'`), 'terminal-input', `powershell.exe -Command ${cmd}`);
+    assert.equal(gateAs('Bash', `pwsh -c "${cmd.replace(/[\\"$`]/g, '\\$&')}"`), 'terminal-input', `pwsh -c ${cmd}`);
+  }
+  // Attaching to a console types nothing, nor does declaring the member.
+  const declared = '[DllImport("kernel32.dll")] public static extern bool WriteConsoleInputW(IntPtr h, byte[] b, uint n, out uint w);';
+  for (const cmd of ['[N.K]::AttachConsole(4242)', `Add-Type -Namespace N -Name K -MemberDefinition '${declared}'`, `$sig = '${declared}'`, `$sig = @'\n${declared}\n'@\nAdd-Type -Namespace N -Name K -MemberDefinition $sig`,
+    // a mention: in a string, in a command's words, in what an expression is handed, and another member whose name only begins so
+    `$doc = 'call ${call} to type'`, `'${call}'`, `[Console]::WriteLine('${call}')`, `Write-Host '${call}'`, "$src -match '::WriteConsoleInputW'", "$src.Contains('::WriteConsoleInputW')", `[Console]::WriteLine('[N.K]::"WriteConsoleInputW"(1)')`,
+    'Select-String WriteConsoleInputW *.cs', "Select-String -Pattern '::WriteConsoleInputW' *.cs", 'echo [N.K]::WriteConsoleInputW', 'echo [N.K]::"WriteConsoleInputW"', '$hits = Select-String ::WriteConsoleInputW *.cs', '$hits += Select-String ::WriteConsoleInputW *.cs', '$k = "WriteConsoleInputW"',
+    '[N.K]::WriteConsoleInputWrapper($h)', '[N.K]::"WriteConsoleInputWrapper"($h)', 'Return-Match [N.K]::WriteConsoleInputW *.cs', '[N.K]::WriteConsoleOutputW($h, $b, $s, $c, [ref]$r)', '[N.K]::ReadConsoleInputW($h, $b, 1, [ref]$r)', `# ${call}`]) {
+    assert.equal(gateAs('PowerShell', cmd), null, cmd);
+  }
+  for (const cmd of ['echo "WriteConsoleInputW"', 'grep WriteConsoleInputW src', "grep -rn '::WriteConsoleInputW(' src", 'git commit -m "WriteConsoleInputW: type into the console"', '[ "$m" = "K::WriteConsoleInputW" ]', '[ $m = K::WriteConsoleInputW ]',
+    "pwsh -c 'Select-String WriteConsoleInputW *.cs'"]) {
+    assert.equal(gate(cmd), null, cmd);
+  }
+  assert.equal(gateCheck('PowerShell', { command: `[N.K]::AttachConsole(4242); ${call}` }, {}).segment, call, 'the human is shown the call that types');
+  assert.equal(gateAs('PowerShell', call, { disable: ['terminal-input'] }), null);
+  const shapes = (n) => ({ args: `[N.K]::WriteConsoleInputW($h, '${'y'.repeat(n)}')`, quoted: `[N.K]::"WriteConsoleInputW"('${'y::'.repeat(n / 3)}')`, chain: `${'$x = [N.K]::Get(1); '.repeat(n / 20)}${call}`,
+    terms: `$ok = ${'$a::b -and '.repeat(n / 12)}${call}`, never: `$ok = [N.K]::"x"${'::'.repeat(n / 2)}` });
+  for (const [name, command] of Object.entries(shapes(200_000))) {
+    assert.equal(gateAs('PowerShell', command), name === 'never' ? null : 'terminal-input', name);
+    const took = growth(command, shapes(50_000)[name], (c) => gateCheck('PowerShell', { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
+  }
+});
+
+test('gate: SendInput and keybd_event called from PowerShell press keys in the window in front, and are read as WriteConsoleInput is', () => {
+  for (const [member, call] of [['SendInput', '[W.U]::SendInput(1, $inputs, 40)'], ['keybd_event', '[W.U]::keybd_event(13, 0, 0, [UIntPtr]::Zero)']]) {
+    for (const cmd of [call, `[w.u]::${member.toUpperCase()}(13, 0, 0, 0)`, `[void]${call}`, `$null = ${call}`, `$n=${call}`, `return ${call}`, `exit ${call}`, `${call} | Out-Null`, `1..3 | ForEach-Object { ${call} }`,
+      `foreach ($k in $keys) { ${call} }`, `function Send-Key { ${call} }; Send-Key`, `if (${call} -ne 1) { throw 'no' }`, `Write-Host (${call})`, `[W.U]::SetForegroundWindow($h); Start-Sleep 1; ${call}`,
+      `$u = Add-Type -MemberDefinition $sig -Name U -PassThru; $u::${member}(1, 2, 3, 4)`, `[W.U]::"${member}"(1, 2, 3, 4)`, `[W.U]::${member}.Invoke(1, 2, 3, 4)`]) {
+      assert.equal(gateAs('PowerShell', cmd), 'terminal-input', cmd);
+      assert.equal(gateAs('Bash', `powershell.exe -NoProfile -Command '${cmd.replace(/'/g, "'\\''")}'`), 'terminal-input', `powershell.exe -Command ${cmd}`);
+    }
+    assert.equal(gateCheck('PowerShell', { command: `[W.U]::SetForegroundWindow($h); ${call}` }, {}).segment, call, 'the human is shown the call that types');
+    assert.equal(gateAs('PowerShell', call, { disable: ['terminal-input'] }), null);
+    // a program the rules know keeps its name whatever its later words say: its own rule asks, with this one switched off too, …
+    for (const [cmd, want] of [[`& 'rm' -rf src [x]::${member}`, 'recursive-delete'], [`& "C:\\Program Files\\Git\\cmd\\git.exe" checkout -f HEAD [W.U]::${member}`, 'discard-changes'], [`& "C:\\Program Files\\Git\\cmd\\git.exe" push --force origin [W.U]::${member}(1)`, 'force-push'], [`& $tools/git push --force origin [W.U]::"${member}"`, 'force-push'],
+      // … what a carrier hands over and a shell's script on its stdin are still read, …
+      [`& 'ssh' prod rm -rf /srv [x]::${member}`, 'recursive-delete'], [`& "C:\\Windows\\System32\\wsl.exe" rm -rf src [x]::${member}`, 'recursive-delete'], [`'rm -rf src' | & 'bash' -s [x]::${member}`, 'recursive-delete'],
+      // … and a search word asks nothing
+      [`& "C:\\Program Files\\Git\\cmd\\git.exe" log -S::${member}`, null]]) {
+      for (const cfg of [{}, { disable: ['terminal-input'] }]) assert.equal(gateAs('PowerShell', cmd, cfg), want, `${cmd} ${JSON.stringify(cfg)}`);
+    }
+    // a call whose own arguments end in such a name is a call
+    for (const cmd of [`[W.U]::${member}(1, 'C:\\x\\git.exe')`, `[W.U]::${member}($p + '/rm' )`, `$n = [W.U]::${member}(1, "C:\\x\\git")`]) assert.equal(gateAs('PowerShell', cmd), 'terminal-input', cmd);
+    // declared, mentioned, or the beginning of another name; what brings a window to the front, moves the pointer or reads
+    const declared = `[DllImport("user32.dll")] public static extern uint ${member}(uint n, IntPtr i, int s);`;
+    for (const cmd of [`$sig = '${declared}'`, `Add-Type -Namespace W -Name U -MemberDefinition '${declared}'`, `Write-Host '${call}'`, `'${call}'`, `[Console]::WriteLine('${call}')`, `echo [W.U]::${member}`, `$hits = Select-String ::${member} *.cs`,
+      // … also where the statement begins as an expression does: a search word has no type in front of its ::
+      `& "C:\\Program Files\\Git\\usr\\bin\\grep.exe" -rn ::${member} src`, `& "C:\\Program Files\\Git\\cmd\\git.exe" grep ::${member}`, `& $rg ::${member} src`, `return Select-String ::${member} *.cs`, `Return-Match ::${member} *.cs`,
+      `[string[]]$hits = Select-String ::${member} *.cs`, `$a, $b = Select-String ::${member} *.cs`, `$r.hits = Select-String ::${member} *.cs`,
+      `Select-String -Pattern '::${member}' *.cs`, `Get-Help ${member}`, `$${member} = 1`, `[W.U]::${member}s(1)`, `[W.U]::Get${member}(1)`, `# ${call}`, '[W.U]::SetForegroundWindow($h)', '[W.U]::SetCursorPos(1, 2)', '[W.U]::GetLastInputInfo([ref]$i)']) {
+      assert.equal(gateAs('PowerShell', cmd), null, cmd);
+    }
+    for (const cmd of [`grep -rn '${member}' src`, `git commit -m '${call}'`, `echo '${call}'`, `rg '::${member}' src`]) assert.equal(gate(cmd), null, cmd);
+    const shapes = (n) => ({ chain: `${'[W.U]::Beep(1); '.repeat(n / 16)}${call}`, args: `[W.U]::${member}('${'y'.repeat(n)}')`, terms: `$n = ${`$a::${member}s + `.repeat(n / (member.length + 8))}${call}` });
+    for (const [name, command] of Object.entries(shapes(200_000))) {
+      assert.equal(gateAs('PowerShell', command), 'terminal-input', name);
+      const took = growth(command, shapes(50_000)[name], (c) => gateCheck('PowerShell', { command: c }, {}));
+      assert.ok(took.ok, `${name}: ${took.detail}`);
+    }
+  }
+});
+
+test('gate: a call that types is read as one whatever is glued behind it: a comment or a string there names no program', () => {
+  for (const call of ["$w.SendKeys('y')", "$r=$w.SendKeys('y')", "[System.Windows.Forms.SendKeys]::SendWait('y')", '[W.U]::SendInput(1, $inputs, 40)', '[void][W.U]::keybd_event(13, 0, 0, 0)', '[W.U]::"SendInput"(1, $inputs, 40)', '$ok=[N.K]::"WriteConsoleInputW"($h, $b)']) {
+    for (const tail of ['#https://github.com/a/git', '#https://github.com/a/bash', '#https://github.com/a/rm -rf src', ',"/git"', ",'C:\\x\\ssh.exe'"]) {
+      const cmd = call + tail;
+      assert.equal(gateAs('PowerShell', cmd), 'terminal-input', cmd);
+      assert.equal(gateAs('PowerShell', cmd, { disable: ['terminal-input'] }), null, `${cmd} (terminal-input off)`);
+    }
+  }
+});
+
+test('gate: C# that Add-Type compiles types when it calls one of those functions: in the cmdlet\'s own words, or in a variable the line gives it', () => {
+  const sent = [['WriteConsoleInputW', 'WriteConsoleInputW(GetStdHandle(-10), recs, 2, out w)'], ['WriteConsoleInputA', 'WriteConsoleInputA(h, recs, 2, out w)'], ['WriteConsoleInput', 'WriteConsoleInput(h, recs, 2, out w)'],
+    ['SendInput', 'SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)))'], ['keybd_event', 'keybd_event(k, 0, 0, UIntPtr.Zero)']];
+  for (const [name, call] of sent) {
+    // declared as pinvoke.net and the documentation write it: attributes and modifiers in front, over lines or on one
+    const declared = `[DllImport("user32.dll", SetLastError = true)]\n[return: MarshalAs(UnmanagedType.Bool)]\npublic static extern uint ${name}(uint n, [MarshalAs(UnmanagedType.LPArray), In] INPUT[] p, int size);`;
+    const only = `using System;\npublic static class K {\n  ${declared}\n}`;
+    const wraps = `using System;\npublic static class K {\n  ${declared}\n  public static void Send(byte k) { uint w; ${call}; }\n}`;
+    const line = `[DllImport("user32.dll")] static extern uint ${name}(uint n, INPUT[] p, int size); public static uint Send(INPUT[] p) => ${call};`;
+    const asks = [`Add-Type -TypeDefinition @"\n${wraps}\n"@\n[K]::Send(13)`, `Add-Type @'\n${wraps}\n'@; [K]::Send(13)`, `Add-Type -MemberDefinition '${line}' -Name K -Namespace N; [N.K]::Send($p)`,
+      `add-type -Name K -Namespace N -MemberDefinition:"${line.replace(/"/g, '`"')}"`, `Microsoft.PowerShell.Utility\\Add-Type -TypeDefinition @"\n${wraps}\n"@`, `$k = Add-Type -PassThru -Name K -MemberDefinition '${line}'; $k::Send($p)`,
+      `if (-not ('K' -as [type])) { Add-Type -TypeDefinition @"\n${wraps}\n"@ }\n[K]::Send(13)`, `function Load { Add-Type -TypeDefinition @"\n${wraps}\n"@ }; Load; [K]::Send(13)`,
+      // the C# in a variable the line sets, through another one, in pieces, or in the table that is splatted
+      `$code = @"\n${wraps}\n"@\nAdd-Type -TypeDefinition $code\n[K]::Send(13)`, `$code=@'\n${wraps}\n'@\nAdd-Type $code`, `[string]$Code = '${line}'; Add-Type -Name K -MemberDefinition $CODE`, `$script:code = '${line}'; Add-Type -Name K -MemberDefinition:$script:code`,
+      `$sig = '${line}'; $all = "using System; class K { $sig }"; Add-Type -TypeDefinition $all`, `$c = 'class K { '; $c += '${line} }'; Add-Type -TypeDefinition ($c)`, `$c = '${line}'; Add-Type -TypeDefinition "class K { \${c} }"`,
+      `$코드 = 'class K { ${line} }'; Add-Type -TypeDefinition $코드`, `${'$'}{code} = '${line}'; Add-Type -Name K -MemberDefinition ${'$'}{code}`,
+      `$p = @{ Language = 'CSharp'; 'TypeDefinition' = 'class K { ${line} }' }; Add-Type @p`,
+      `$p = @{ MemberDefinition = '${line}'; Name = 'K' }; Add-Type @p`, `$sig = @'\n${line}\n'@\n$p = @{\n  Name = 'K'\n  MemberDefinition = $sig\n}\nAdd-Type @p`,
+      // … with nothing between the variable or the key and its value, and a slash behind the call, at which a command's name would be cut
+      `$sig=@'\n${line} // key down\n'@\nAdd-Type -Name K -MemberDefinition $sig\n[K]::Send($p)`, `$p=@{Name='K';MemberDefinition='${line}'}; Add-Type @p`, `$sig='${line}';$p=@{Name='K';MemberDefinition=$sig}; Add-Type @p`,
+      // … with an escape in front of the name, and with a line break behind the =
+      `$c="class K { static void S() {\`n\`t${call};\`n} }"; Add-Type $c`, `$code =\n@'\n${wraps}\n'@\nAdd-Type -TypeDefinition $code`, `$c = 'class K { '; $c +=\n'${line} }'; Add-Type $c`, `$p = @{\n  Name = 'K'\n  MemberDefinition =\n    '${line}'\n}\nAdd-Type @p`,
+      // written another way: a blank before the bracket, the class named, a comment that holds the declaration's word
+      `Add-Type 'class K { static void S() { ${call.replace('(', ' (')}; } }'`, `Add-Type 'class K { static void S() { N.${call}; } }'`, `Add-Type @"\nclass K { static void S() {\n  // the extern function above\n  ${call};\n} }\n"@`, `Add-Type 'class K { static void S() { /* extern */ ${call}; } }'`];
+    for (const cmd of asks) {
+      assert.equal(gateAs('PowerShell', cmd), 'terminal-input', cmd);
+      assert.equal(gateAs('Bash', `powershell.exe -NoProfile -Command '${cmd.replace(/'/g, "'\\''")}'`), 'terminal-input', `powershell.exe -Command ${cmd}`);
+    }
+    // the declaration alone, a mention that is no call, text no Add-Type of the line is given, and an Add-Type of something else
+    for (const cmd of [`Add-Type -TypeDefinition @"\n${only}\n"@`, `Add-Type -Name K -Namespace N -MemberDefinition '${declared}'`, `$sig = '${declared}'; Add-Type -Name K -MemberDefinition $sig`, `Add-Type 'class K { extern private static unsafe System.UInt32 ${name} (uint n); }'`,
+      `Add-Type @"\nclass K { // uses ${name}\n  static string s = "${name}"; static object o = typeof(${name}Args); }\n"@`, `Add-Type 'class K { static void S() { My${name}(1); ${name}s(1); } }'`,
+      `$code = @"\n${wraps}\n"@`, `$code = @"\n${wraps}\n"@\nSet-Content K.cs $code`, `Set-Content -Path K.cs -Value @"\n${wraps}\n"@`, `$code = @"\n${wraps}\n"@\nSet-Content K.cs $code; Add-Type -AssemblyName System.Windows.Forms`,
+      `$sig=@'\n${declared} // done\n'@\nAdd-Type -Name K -MemberDefinition $sig`, `$p=@{Name='K';MemberDefinition='${declared}'}; Add-Type @p`, `$sig =\n'${declared}'\n$doc = '${line}'\nAdd-Type -Name K -MemberDefinition $sig`, `$sig = 'static extern uint ${name}(uint n);'; $doc = '${line}'; Add-Type -Name K -MemberDefinition $sig`,
+      `$code = '${line}'; $sig = '${declared}'; Add-Type -Name K -MemberDefinition $sig`, `Select-String '${name}(' *.cs`, `Select-String '${name}(' *.cs; Add-Type -AssemblyName System.Drawing`, `Add-Type <# no ${name}(1) here #> -AssemblyName System.Drawing`, `$p = @{ Pattern = '${name}(' }; Select-String @p *.cs`, `$p = @{ Name = 'K'; MemberDefinition = '${line}' }`, `Write-Host 'Add-Type: ${name}(1)'`]) {
+      assert.equal(gateAs('PowerShell', cmd), null, cmd);
+      assert.equal(gateAs('Bash', `powershell.exe -NoProfile -Command '${cmd.replace(/'/g, "'\\''")}'`), null, `powershell.exe -Command ${cmd}`);
+    }
+    for (const cmd of [`cat > K.cs <<'EOF'\n${wraps}\nEOF`, `grep -rn 'Add-Type.*${name}(' src`, `git commit -m 'Add-Type: ${name}(1)'`]) assert.equal(gate(cmd), null, cmd);
+  }
+  // one question, whether or not the line also calls the function itself: the human is shown the statement the C# stands in
+  const wraps = 'public static void Send(byte k) { keybd_event(k, 0, 0, UIntPtr.Zero); }';
+  const shown = (command) => gateCheck('PowerShell', { command }, {}).segment;
+  assert.equal(shown(`cd x; Add-Type -Name K -MemberDefinition '${wraps}'; [K]::keybd_event(13, 0, 0, 0)`), `Add-Type -Name K -MemberDefinition '${wraps}'`);
+  assert.equal(shown(`$sig = '${wraps}'; Add-Type -Name K -MemberDefinition $sig; [K]::Send(13)`), `$sig = '${wraps}'`);
+  assert.equal(gateAs('PowerShell', `Add-Type -Name K -MemberDefinition '${wraps}'`, { disable: ['terminal-input'] }), null);
+  // long C#, a word that could begin a declaration again and again, many variables, many commands given one: read in time linear in the length
+  const shapes = (n) => ({ code: [`$code = @"\nclass K {${'\n  static int F(int a) { return G(a) + 1; }'.repeat(n / 42)}\n  ${wraps}\n}\n"@\nAdd-Type -TypeDefinition $code`, 'terminal-input'],
+    externs: [`Add-Type '${'extern '.repeat(n / 7)}'`, null], lines: [`Add-Type -Name K -MemberDefinition $z${'; $a = $z'.repeat(n / 9)}`, null], adds: [`$c = '${'x'.repeat(n / 2)}'${'; Add-Type $c'.repeat(n / 26)}`, null], chain: [`${Array.from({ length: n / 20 }, (_, i) => `$v${i} = "$v${i + 1}"; `).join('')}Add-Type $v0`, null],
+    glued: [`$code=@"\nclass K {${'\n  static int F(int a) { return G(a) / 2; } // half'.repeat(n / 50)}\n  ${wraps}\n  // done\n}\n"@\nAdd-Type -TypeDefinition $code`, 'terminal-input'], entries: [`$p=@{Name=1${';MemberDefinition=$p'.repeat(n / 20)}}; Add-Type @p`, null], breaks: [`${'$a =\n'.repeat(n / 5)}1; Add-Type $a`, null] });
+  for (const [name, [command, want]] of Object.entries(shapes(200_000))) {
+    assert.equal(gateAs('PowerShell', command), want, name);
+    const took = growth(command, shapes(50_000)[name][0], (c) => gateCheck('PowerShell', { command: c }, {}));
+    assert.ok(took.ok, `${name}: ${took.detail}`);
   }
 });
 
