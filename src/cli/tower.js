@@ -393,6 +393,7 @@ export async function runTower(opts = {}) {
   let scratch = null;
   let state = null;
   let index = null;
+  let desk = null;
   let tower = null;
   let loop = null;                // the autopilot's watch (src/pilot/loop.js), stopped with the rest
   let heartbeat = null;
@@ -412,6 +413,7 @@ export async function runTower(opts = {}) {
     killAll();
     clearInterval(heartbeat); clearInterval(glancing); loop?.stop(); stopPulse(); index?.stop();
     if (glanced) { removeGlance(home); glanced = false; }      // no glance is left behind to be read as this tower's
+    desk?.own();                                // what a session's file is still owed: no beat comes after, and it is ours until then
     if (announced) state.clearTower();          // tower.json is only ours to remove once we wrote it
     await tower?.close();
     // A start that is stopped half-way may still have a transcript open; on Windows that can hold the directory for a moment.
@@ -431,7 +433,7 @@ export async function runTower(opts = {}) {
     state = new State(home);
     refuseSecondTower(state);
     state.assertUsable();
-    const desk = new Desk({ state });
+    desk = new Desk({ state });
     // A journal of a person's words that is there and could not be read shows as nothing on every screen: said here, once.
     for (const u of desk.unread()) {
       const file = path.relative(home, u.file);

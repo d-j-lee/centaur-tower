@@ -120,6 +120,47 @@ test('a delivery that could not be written down is written by a heartbeat once t
   }
 });
 
+test('what the desk itself changed and could not write is written by a heartbeat once there is room: an item given up, one held by a stop, a pool draft refused to a session', () => {
+  const written = (desk, state, what, now) => {
+    assert.ok(state.writeHealth().lastError, `${what}: said in the write health until it is written`);
+    desk.own(1);
+    assert.deepEqual([state.read(SID, 'directives').map((d) => d.status), state.writeHealth().lastError], [now, null], what);
+  };
+  {
+    const { desk, state, now } = mk();
+    desk.queueDirective(SID, '첫째');
+    for (let i = 0; i < 3; i += 1) { desk.claim(SID, { via: 'UserPromptSubmit', release: () => ok }); now.t += 3_600_000; if (i < 2) desk.sweep(); }
+    assert.deepEqual(unwritable(state, 'directives', () => desk.sweep()), [SID], 'the sweep goes on to the other sessions');
+    written(desk, state, 'given up', ['undelivered']);
+  }
+  {
+    const { desk, state } = mk();
+    desk.queueDirective(SID, '다음 프롬프트', { when: 'turnEnd' });
+    unwritable(state, 'directives', () => desk.noteStopped(SID, 'stop-1'));
+    written(desk, state, 'held by a stop', ['held']);
+  }
+  {
+    const { desk, state } = mk();
+    const draft = desk.poolAdd('풀의 초안');
+    const write = state.write; let journals = 0;
+    // The journal takes the item, the pool cannot let the draft go, and the journal cannot take the item back.
+    desk.notes.poolDrop = () => { throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); };
+    state.write = (sid, file, ...rest) => { if (file === 'directives' && (journals += 1) > 1) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); return write.call(state, sid, file, ...rest); };
+    try { assert.throws(() => desk.poolAssign(draft.id, SID), /ENOSPC/); } finally { delete state.write; delete desk.notes.poolDrop; }
+    written(desk, state, 'refused to a session', ['cancelled']);
+  }
+});
+
+test('a cancel that could not be written keeps the item, however many finished ones are kept beside it', () => {
+  const { desk, state, now } = mk();
+  const { id } = desk.queueDirective(SID, '맨 앞의 것');
+  for (let i = 0; i < 50; i += 1) { const d = desk.queueDirective(SID, `끝난 것 ${i}`); now.t += 1; desk.cancelDirective(SID, d.id, { rev: 1 }); }
+  assert.throws(() => unwritable(state, 'directives', () => desk.cancelDirective(SID, id, { rev: 1 })), /ENOSPC/);
+  assert.equal(statusOf(desk, id), 'pending', 'the human was told it is not cancelled');
+  desk.own(1);
+  assert.equal(state.read(SID, 'directives').find((d) => d.id === id)?.status, 'pending', 'nor in the journal');
+});
+
 test('claim: a turn-end item that was held keeps why and since when it was held where its release cannot be written down', () => {
   const { desk, state, now } = mk();
   const { id } = desk.queueDirective(SID, '다음 프롬프트', { when: 'turnEnd' });

@@ -357,6 +357,24 @@ test('the transcript\'s clock is compared with itself only: ten minutes ahead of
   assert.equal(e.desk.getDirective(SID, d.id).status, 'woken');
 });
 
+test('a wake seen to have started a turn, where that cannot be written, is written by a heartbeat once there is room: a restart does not bring the words back as a draft', async () => {
+  const e = env();
+  const { poll } = armed(e);
+  e.clock.t += 1;
+  const d = now(e);
+  e.desk.authorizeWake(SID, d.id, { rev: d.rev });
+  e.desk.tryWake(SID, { resting: true, turnTs: 1_000 });
+  await poll;
+  e.clock.t += 1;
+  const write = e.state.write;
+  e.state.write = () => { throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); };
+  try { assert.equal(e.desk.confirmWake(SID, { woke: new Set([d.id]), turnTs: 2_000, resting: false }), true); } finally { e.state.write = write; }
+  assert.equal(e.desk.getDirective(SID, d.id).status, 'woken');
+  assert.ok(e.state.writeHealth().lastError, 'said in the write health until it is written');
+  e.desk.own(1);
+  assert.deepEqual([e.state.read(SID, 'directives').map((x) => x.status), e.state.writeHealth().lastError], [['woken'], null]);
+});
+
 test('a restart (D6): a woken item comes back woken, and its marker still delivers it; one authorized but not handed comes back a draft that no waiter takes', async () => {
   const e = env();
   const { poll } = armed(e);

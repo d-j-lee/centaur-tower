@@ -459,7 +459,7 @@ export class Desk {
   takeOwnership() {
     if (this.readOnly) return;
     for (const sessionId of this.directives.keys()) this.unowned.add(sessionId);
-    this.own(OWN_FAILS);
+    this.own();
   }
 
   /**
@@ -474,9 +474,10 @@ export class Desk {
 
   /**
    * Writes the sessions still to be written, until `fails` of them could not be. The tower calls it on every heartbeat,
-   * for one: a file another program holds takes 0.2 s, which no hook that waits for a decision is made to wait.
+   * for one: a file another program holds takes 0.2 s, which no hook that waits for a decision is made to wait. It calls
+   * it once more as it stops, when no heartbeat comes after.
    */
-  own(fails) {
+  own(fails = OWN_FAILS) {
     for (const sessionId of [...this.unowned]) {
       try { this.persist(sessionId); } catch (err) {
         this.owe(sessionId, err);
@@ -549,7 +550,10 @@ export class Desk {
    * @param {Array<[object, object]>} changed each item with what it was before
    */
   persistOr(sessionId, changed) {
+    const list = this.directives.get(sessionId);
     try { this.persist(sessionId); } catch (err) {
+      // An item the change finished may have been one finished item too many (trim()): it is on the list again.
+      if (list) this.directives.set(sessionId, list);
       for (const [d, before] of changed) {
         for (const key of Object.keys(d)) if (!(key in before)) delete d[key];
         Object.assign(d, before);
@@ -559,7 +563,7 @@ export class Desk {
     }
   }
 
-  /** Writes a session's journal as memory has it now — after a refused change, or a delivery that was seen — or else on a heartbeat (owe()). */
+  /** Writes a session's journal as memory has it now — after a refused change, or one nobody waits for an answer to — or else on a heartbeat (owe()). */
   persistOrOwe(sessionId) { try { this.persist(sessionId); } catch (err) { this.owe(sessionId, err); } }
 
   static text(text) {
@@ -944,7 +948,7 @@ export class Desk {
         // The draft could not leave the pool: the item does not stay queued either, or it could be sent twice.
         const item = this.find(sessionId, d.id);
         item.status = 'cancelled';
-        try { this.persist(sessionId); } catch { /* reported by the throw below */ }
+        this.persistOrOwe(sessionId);
         throw err;
       }
     }
@@ -1330,7 +1334,7 @@ export class Desk {
         delete d.overSeenAt;
         changed.add(sessionId);
       }
-      if (changed.has(sessionId)) this.persist(sessionId);
+      if (changed.has(sessionId)) this.persistOrOwe(sessionId);
     }
     for (const a of [...this.approvals.values()]) {
       if (a.decision === null && now > a.expiresAt) { this.settle(a, 'expired', ''); changed.add(a.sessionId); }
@@ -1441,7 +1445,7 @@ export class Desk {
     const first = Desk.firstTurnEnd(this.directives.get(sessionId) ?? []);
     if (first && first.status === 'pending') {
       first.status = 'held'; first.heldWhy = 'stopped'; first.heldAt = this.clock();
-      try { this.persist(sessionId); } catch { /* held in memory: the journal says so once it can be written */ }
+      this.persistOrOwe(sessionId);
     }
   }
 
@@ -1924,7 +1928,7 @@ export class Desk {
       if (verdict === 'woken') { d.status = 'woken'; changed = true; }
       else if (verdict === 'unconfirmed' && d.status === 'claimed') { d.status = 'unconfirmed'; delete d.wakeAt; delete d.wakeAck; changed = true; }
     }
-    if (changed) { try { this.persist(sessionId); } catch { /* in memory: the journal says so once it can be written */ } }
+    if (changed) this.persistOrOwe(sessionId);
     return changed;
   }
 
