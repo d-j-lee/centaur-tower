@@ -811,7 +811,10 @@ test('AssistLog lock: its holder is judged as the index judges a pid — a start
     assert.equal(typeof recorded.procStart, 'string');
     assert.equal(recorded.pidNamespace, fs.readlinkSync('/proc/self/ns/pid'));
     plant({ pid: process.ppid, procStart: '1', pidNamespace: recorded.pidNamespace });
-    taken('the parent of this process, recorded with a start it does not have');
+    // This record came from the real namespace. The synthetic judge above may live in another one.
+    const reclaimed = real.lock(T0);
+    reclaimed.release();
+    assert.equal(fs.existsSync(file), false, 'the parent of this process, recorded with a start it does not have');
   }
 });
 
