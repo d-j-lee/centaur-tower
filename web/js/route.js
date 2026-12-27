@@ -7,6 +7,7 @@ let current = parse(location.hash);
 export function parse(hash) {
   const parts = String(hash ?? '').replace(/^#\/?/, '').split('/').map((p) => { try { return decodeURIComponent(p); } catch { return p; } });
   if (parts[0] === 's' && parts[1]) return { view: 'session', id: parts[1], agentId: parts[2] === 'a' ? parts[3] : null, hash: `#/${parts.join('/')}` };
+  if (parts[0] === 'touch') return { view: 'touch', hash: '#/touch' };
   if (parts[0] === 'timeline') return { view: 'timeline', hash: '#/timeline' };
   if (parts[0] === 'archive') return { view: 'archive', hash: '#/archive' };
   if (parts[0] === 'jobs') return { view: 'jobs', hash: '#/jobs' };

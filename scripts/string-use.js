@@ -13,6 +13,11 @@ export const SPEAKERS = ['web/js', 'src', 'bin', 'hooks', 'test/measure'];
  * allows: a prefix is as long as the template that builds it, and none lies inside another (the outer one covers it).
  */
 export const DYNAMIC_PREFIXES = [
+  ['touch.delta.', 'web/js/touch-cards.js: differences from the comparison point'],
+  ['touch.key.', 'web/js/touch.js, touch-panel.js, touch-cards.js: fixed actions, project screens and prompt names'],
+  ['touch.text.', 'web/js/touch.js: the nine draft templates'],
+  ['touch.phase.', 'web/js/touch-cards.js: the optional Weave project phase'],
+  ['touch.signal.', 'web/js/touch-cards.js: the optional Weave work queue signal'],
   ['acct.window.', 'web/js/words.js: an account limit\'s window (five_hour, seven_day)'],
   ['agent.', 'web/js/jobs.js, pending.js: a subagent\'s status'],
   ['approval.was.', 'web/js/approvals.js: how an approval was settled'],

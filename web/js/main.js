@@ -14,6 +14,7 @@ import { AgentDeck, Deck } from './deck.js';
 import { TimelineView } from './timeline.js';
 import { ArchiveView, SearchResults } from './panes.js';
 import { RawDrawer } from './drawer.js';
+import { TouchDeck } from './touch.js';
 import { currentRoute, navigate, onRoute, sessionHash } from './route.js';
 import { keyOf } from './keys.js';
 import { Rail } from './pending.js';
@@ -139,6 +140,8 @@ const BAND_BOTH_PX = 1900;
 
 function App() {
   const [route, setRoute] = useState(currentRoute());
+  const touch = useRef({});
+  if (route.view === 'home') touch.current.returning = null;
   const [overview, setOverview] = useState(null);
   const [health, setHealth] = useState(null);
   const [timeline, setTimeline] = useState(null);
@@ -350,6 +353,27 @@ function App() {
     routed.current = true;
   }, [route.view, route.id, route.agentId, route.q]);
 
+  // A shallow extended screen may fit only the session header. Reveal the requested control once,
+  // after the deck has mounted and the route has reset its scroll. Leave keyboard focus with the user.
+  useEffect(() => {
+    const target = touch.current.returning;
+    if (!target || target.revealed || route.view !== 'session' || route.agentId || route.id !== target.id || detail?.id !== target.id) return;
+    const control = deckRef.current?.querySelector(target.draft ? '.compose-write textarea' : '.deck .tabs');
+    if (!control) return;
+    target.revealed = true;
+    const area = control.getBoundingClientRect();
+    // In portrait, the tab strip itself can scroll horizontally.
+    const picked = !target.draft && control.querySelector('[aria-selected="true"]')?.getBoundingClientRect();
+    if (picked && (picked.left < area.left || picked.right > area.right)) {
+      control.scrollLeft += (picked.left + picked.right - area.left - area.right) / 2;
+    }
+    const need = target.draft ? 0 : Math.min(120, window.innerHeight / 3);
+    if (area.bottom + need > window.innerHeight || area.top < 0) {
+      control.scrollIntoView({ block: target.draft ? 'center' : 'start', inline: 'nearest' });
+      lookAtBand();
+    }
+  }, [route.view, route.id, route.agentId, detail]);
+
   // The width class follows the window; the rail takes the human's choice for the new width.
   useEffect(() => {
     const onResize = () => {
@@ -447,25 +471,32 @@ function App() {
       moveLink(state);
     });
     const poll = isSnapshot ? null : setInterval(() => { setNow(Date.now()); }, 15000);
+    return () => { unsubscribe(); clearInterval(poll); clearTimeout(timer); };
+  }, []);
+
+  // Returning to an ordinary page resumes watching immediately. Opening just the deck never does.
+  const observing = route.view === 'touch';
+  const hiddenAt = useRef(-Infinity);
+  useEffect(() => {
+    if (observing || isSnapshot) return;
     // Presence that gets no answer in its time (a tower that hangs with its stream open) is said as no answer; an
     // answer says the tower answers again. A hidden tab says nothing — unless the policy counts a hidden tab with
     // notifications on as watching (gate.waitForNotified, D90) and this one has them on: then it says so, every 30 s at
     // most (notify.js presenceOf). Its answer says nothing of the link: a hidden tab's timers are slowed.
-    let hiddenAt = -Infinity;
     const presence = () => {
-      if (isSnapshot || linkRef.current === 'locked') return;
+      if (isSnapshot || linkRef.current === 'locked' || currentRoute().view === 'touch') return;
       const visible = document.visibilityState === 'visible';
-      const body = presenceOf({ visible, gate: healthRef.current?.gate ?? null, notifyOn: notifyState().on, now: Date.now(), lastHidden: hiddenAt });
+      const body = presenceOf({ visible, gate: healthRef.current?.gate ?? null, notifyOn: notifyState().on, now: Date.now(), lastHidden: hiddenAt.current });
       if (!body) return;
       if (visible) { api.presence().then(() => setUnanswered(false), noteFailure); return; }
-      hiddenAt = Date.now();
+      hiddenAt.current = Date.now();
       api.presence(undefined, body).catch(() => {});
     };
     presence();
-    const beat = isSnapshot ? null : setInterval(presence, 10000);
+    const beat = setInterval(presence, 10000);
     document.addEventListener('visibilitychange', presence);
-    return () => { unsubscribe(); clearInterval(poll); clearInterval(beat); clearTimeout(timer); document.removeEventListener('visibilitychange', presence); };
-  }, []);
+    return () => { clearInterval(beat); document.removeEventListener('visibilitychange', presence); };
+  }, [observing]);
 
   // The faces are asked for when the viewer turns them on, or as the page boots with them on (beside the board's first data,
   // not after it), and let go when they are turned off. The places are the switch's: on, the strips and the deck's head
@@ -491,6 +522,7 @@ function App() {
   }, [facesOn]);
 
   const locked = link === 'locked';
+  if (!locked && route.view !== 'touch') delete touch.current.draft;
   const sessions = overview ? overview.sessions : [];
   const needs = sessions.filter((s) => s.status.state === 'needs_you').length;
   useEffect(() => { document.title = `${needs && !locked ? `(${needs}) ` : ''}Centaur Tower`; }, [needs, locked]);
@@ -500,7 +532,7 @@ function App() {
   // A session that starts waiting for the human while this tab is hidden: a desktop notification, if the human turned
   // them on (notify.js). The first board only says what was already waiting.
   useEffect(() => {
-    if (!overview || isSnapshot || locked) return;
+    if (!overview || isSnapshot || locked || currentRoute().view === 'touch') return;
     const { seen, fresh } = freshNeeds(needsSeen.current, overview.sessions);
     needsSeen.current = seen;
     notify(fresh, { faces, gate: health?.gate ?? null, answer: health?.answer ?? null });
@@ -519,6 +551,7 @@ function App() {
   keyState.current = { docks, drawer, toggleRail, shutRail, showCard, sheet, sessions, docked: false, seenNow: null };   // docked, seenNow: below, once known
   useEffect(() => {
     const onKey = (e) => {
+      if (currentRoute().view === 'touch') return;
       if (e.metaKey || e.ctrlKey || e.altKey || keysAreTaken(e.target)) return;
       // After a click in the rack, a key that scrolls would scroll the rack, which scrolls by itself: the browser
       // sends it to the strip or button the click focused, or with nothing in focus to what the mouse pressed.
@@ -529,6 +562,8 @@ function App() {
         deckRef.current.focus({ preventScroll: true });
       }
       const k = keyOf(e);
+      // A held touch-deck number may arrive here again after navigation, with a different tab mapping.
+      if (e.repeat && /^[1-6]$/.test(k)) return;
       const s = keyState.current;
       if (k === '/') { e.preventDefault(); searchRef.current?.focus(); }
       // Esc: the rail first, docked or a drawer; with no rail, back to the briefing.
@@ -673,7 +708,7 @@ function App() {
     // The tower's own face first where faces are on (D96), at rest: the page says what to do, the face says nothing more.
     // Under it, what the person typed here and did not send, and nothing else of the board: a new link starts the page over.
     return html`<div class="empty locked" style="margin:12vh auto">${ToolFace && html`<${ToolFace} state="idle" cls="is-locked" />`}<h2>Centaur Tower</h2>${claimNote}${lockedKeys({ restarted: !!overview, claim }).map((k) => html`<p key=${k}>${t(k)}</p>`)}
-      <${UnsentTexts} sessions=${sessions} scopeOf=${(part, scope) => scopeWords(directions, part, scope)} /></div>`;
+      <${UnsentTexts} touchDraft=${touch.current.draft} sessions=${sessions} scopeOf=${(part, scope) => scopeWords(directions, part, scope)} /></div>`;
   }
   if (error && !overview) {
     return html`<div class="empty" style="margin:12vh auto"><h2>Centaur Tower</h2>${claimNote}<p>${t('err.load', { m: explain(error) })}</p></div>`;
@@ -682,6 +717,15 @@ function App() {
 
   // The tower is not answering: the board is the last known state, and nothing that writes is offered.
   const offline = !isSnapshot && (link === 'down' || unanswered);
+  if (route.view === 'touch') {
+    const notice = claimNote || health?.state?.found === false || health?.state?.writable === false ||
+      health?.hooks?.unanswered || health?.policyChanged || health?.policy?.problems?.length ||
+      sessions.some(s => s.hookErrorsGrew) ||
+      alarmsShown(journalBanners(alarms, health?.pilot ?? null, closedBreaks), health).length > 0;
+    const open = (id, tab, draft = false) => { touch.current.returning = { id, tab, draft }; navigate(sessionHash(id)); };
+    return html`<${TouchDeck} overview=${overview} health=${health} notice=${!!notice} poolStamp=${news.pool}
+      offline=${offline} updatedAt=${updatedAt} link=${link} memory=${touch.current} onOpen=${open} />`;
+  }
   const selected = route.view === 'session';
   const mine = selected && detail && detail.id === route.id ? detail : null;
   const onRaw = isSnapshot ? null : (from, to) => setRaw({ id: route.id, agentId: route.agentId, from, to });
@@ -699,7 +743,7 @@ function App() {
   else if (mine && route.agentId && agent && agent.agentId === route.agentId) pane = html`<${AgentDeck} a=${agent} parentId=${route.id} onRaw=${onRaw} />`;
   // Keyed by session: a draft typed for one session must not follow the human into another. While the autopilot is on,
   // its north star offers the direction of the project the session started in.
-  else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} row=${sessions.find((s) => s.id === mine.id) ?? null} faces=${faces} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} keys=${deckKeys} openers=${openers} drawer=${!docked} onRail=${() => showCard('pending')} health=${health} viewer=${viewer}
+  else if (mine) pane = html`<${Deck} key=${mine.id} d=${mine} initialTab=${touch.current.returning?.id === mine.id ? touch.current.returning.tab : 'flow'} row=${sessions.find((s) => s.id === mine.id) ?? null} faces=${faces} now=${now} offline=${offline} onChanged=${refresh} onRaw=${onRaw} keys=${deckKeys} openers=${openers} drawer=${!docked} onRail=${() => showCard('pending')} health=${health} viewer=${viewer}
     inherit=${pilotOn ? inheritOf(directions, mine.id) : null} />`;
   else if (!selected) pane = html`<${Briefing} overview=${overview} health=${health} timeline=${timeline} now=${now} offline=${offline} onAckPolicy=${() => api.ackPolicy().then(refresh).catch(noteFailure)} news=${news} assisted=${assisted} ToolFace=${ToolFace}
     directions=${directions} directionsLost=${pilotOn && directionsLost} openDirection=${openDirection} onDirections=${directionsDone} onDirectionOpened=${() => setOpenDirection(null)} />`;
@@ -716,6 +760,7 @@ function App() {
   // other stopped accounts too; the title has a line for each account anything is known of, its words whole.
   const band = bandHead(accountLines(overview.account ?? null, overview.accounts ?? null, now, { unknown: false, others: width === 'xl' && !bothInline ? 'count' : true }));
   const bandRow = band.kept.length > 0 && width !== 'xl';
+  const back = selected && touch.current.returning && html`<a class="touch-back" href="#/touch">← ${t('touch.h')}</a>`;
   return html`<div class=${cx('app', `w-${width}`)} key=${lang}>
     <header class=${cx('top', bandRow && 'has-band-row', pilot && 'has-ap')}>
       <a class="brand" href="#/">Centaur <span>Tower</span></a>
@@ -749,8 +794,8 @@ function App() {
       <${ApprovalDock} approvals=${overview.approvals} sessions=${sessions} now=${now} offline=${offline} wide=${width === 'xl' || width === 'l'}
         gaveBack=${mine && !mine.missing && !mine.unloaded ? gaveBackOf(mine, now) : []} approveGrants=${health?.gate?.approveGrants === true} onDecide=${decide} />
       <div class=${cx('layout', selected && 'has-selection', docked && 'has-rail')}>
-        <div class="rack-pane"><${Rack} sessions=${sessions} selectedId=${route.id} now=${now} health=${health} faces=${faces} ToolFace=${ToolFace} /></div>
-        <main class="deck-pane" ref=${deckRef}>${pane}</main>
+        <div class="rack-pane">${width !== 's' && back}<${Rack} sessions=${sessions} selectedId=${route.id} now=${now} health=${health} faces=${faces} ToolFace=${ToolFace} /></div>
+        <main class="deck-pane" ref=${deckRef}>${width === 's' && back}${pane}</main>
         ${docked && rail}
       </div>
     </div>
@@ -763,4 +808,5 @@ function App() {
   </div>`;
 }
 
+if (snapshotMeta?.touch && !location.hash) navigate('#/touch');
 render(html`<${App} />`, document.getElementById('app'));

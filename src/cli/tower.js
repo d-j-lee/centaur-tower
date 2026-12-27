@@ -513,7 +513,7 @@ export async function runTower(opts = {}) {
       const ok = opts.demo || unwritten === null || (written !== null && JSON.stringify(state.towerRecord(now)) === written);
       return { found: ok, foundError: ok ? null : unwritten };
     };
-    tower = createTower({ index, state, desk, webDir: WEB_DIR, auth, noAuth: !authOn, allowHosts, log, deepLinkHandler, pilot, found });
+    tower = createTower({ index, state, desk, webDir: WEB_DIR, auth, noAuth: !authOn, allowHosts, log, deepLinkHandler, pilot, found, demo: !!opts.demo });
     // What the autopilot has to tell of this run — two config folders whose account ids met (neither is an account), a
     // root that is no folder, an account's state.json not read or whose unknown fields were dropped, a journal
     // whose chain broke — is told only while the autopilot is on: off, health says off and nothing says otherwise. Told
@@ -549,8 +549,10 @@ export async function runTower(opts = {}) {
     const reach = WILDCARDS[bound.address] ?? bound.address;      // where hooks, and a browser on this machine, find it
     tower.allowHost(reach);                                       // hooks address it by this, whatever name --host gave
     const at = (address) => `http://${inUrl(address)}:${actual}`;
+    const destination = opts.touch ? { next: '/touch' } : {};
+    const bare = address => at(address) + (opts.touch ? '/#/touch' : '/');
     /** A link that opens the page once: a fresh ticket each time (none with --no-auth). */
-    const link = (address, { ttlMs, by = 'tower' } = {}) => (authOn ? pageLink(at(address), auth.mintTicket('page', { by, ...(ttlMs ? { ttlMs } : {}) }).ticket) : `${at(address)}/`);
+    const link = (address, { ttlMs, by = 'tower' } = {}) => (authOn ? pageLink(at(address), auth.mintTicket('page', { by, ...(ttlMs ? { ttlMs } : {}) }).ticket, destination) : bare(address));
     const base = at(reach);
     const until = (expiresAt) => `one use · until ${clockTime(expiresAt)}`;
     /**
@@ -559,8 +561,8 @@ export async function runTower(opts = {}) {
      */
     const printLink = (by, { also = true } = {}) => {
       const { ticket, expiresAt } = auth.mintTicket('page', { by });
-      console.log(`  open    ${pageLink(base, ticket)}   ${until(expiresAt)}`);
-      if (also) for (const address of outside.slice(0, 4)) console.log(`  also    ${pageLink(at(address), ticket)}`);
+      console.log(`  open    ${pageLink(base, ticket, destination)}   ${until(expiresAt)}`);
+      if (also) for (const address of outside.slice(0, 4)) console.log(`  also    ${pageLink(at(address), ticket, destination)}`);
     };
 
     // Listening: from here on this is the tower for this state directory, and the journals are its to write.
@@ -653,8 +655,8 @@ export async function runTower(opts = {}) {
       // Every ticket printed is one somebody asked for. With --open the browser launcher holds the only one; the
       // other addresses are printed bare, and a link for one of them is asked for (t) when it is wanted.
       if (authOn && !opts.open) printLink('tower', { also: false });
-      else console.log(`  open    ${base}/${authOn ? '   (the browser was handed a link that opens it once, within 30 seconds)' : ''}`);
-      for (const address of outside.slice(0, 4)) console.log(`  also    ${at(address)}/`);
+      else console.log(`  open    ${bare(reach)}${authOn ? '   (the browser was handed a link that opens it once, within 30 seconds)' : ''}`);
+      for (const address of outside.slice(0, 4)) console.log(`  also    ${bare(address)}`);
       for (const r of h.roots) console.log(`  read    ${r.root}${r.exists ? '' : '  (no projects directory yet)'}`);
       console.log(`  state   ${home}`);
       console.log(`  found   ${h.sessions} recent session(s), ${h.archived} archived`);

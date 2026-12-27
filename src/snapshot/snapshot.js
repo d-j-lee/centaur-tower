@@ -181,6 +181,7 @@ export async function runSnapshot(opts = {}) {
     const index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), ...extra, projects, mask: redact ? (value) => redactDeep(value, { emails }) : null, ...(opts.demo ? {} : { autoContinue: autoContinueReader() }) });
     await index.scan();
     const data = await buildSnapshot(index, { sessionId: one?.id, redact, redactEmails: emails });
+    if (opts.touch) data.meta.touch = true;
     const out = path.resolve(opts.out ?? 'centaur-snapshot.html');
     const html = renderSnapshot(data, WEB_DIR, { csp: opts.csp !== false, fragment: opts.fragment === true });
     fs.mkdirSync(path.dirname(out), { recursive: true });

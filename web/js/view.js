@@ -117,15 +117,18 @@ export function ViewMenu({ faces, onFaces, snapshot = false, local = null, onLoc
   }, [open]);
   const toggle = () => { if (open) close(); else { setTheme(themeChoiceFrom(kept(THEME_KEY))); setOpen(true); } };
   const pick = (c) => setTheme(applyTheme(c));
-  // A snapshot draws no face: its view is the brightness only, and says so.
+  // The touch view also reads a snapshot. A snapshot draws no face.
   const name = t(snapshot ? 'view.h.snap' : 'view.h');
   return html`<div class="view" ref=${box}>
     <button ref=${btn} class="ghost view-btn" aria-haspopup="dialog" aria-expanded=${open ? 'true' : 'false'} title=${name} aria-label=${name} onClick=${toggle}><svg viewBox="0 0 16 16" width="14" height="14" style="vertical-align:-2px" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor" /></svg><span class="sr">${t('view.btn')}</span></button>
     ${open && html`<div class="view-menu" role="dialog" aria-label=${name}>
-      <fieldset class="view-row">
-        <legend>${t('view.theme')}</legend>
-        ${THEME_CHOICES.map((c) => html`<label key=${c} class="view-choice"><input type="radio" name="centaur-view-theme" value=${c} checked=${theme === c} onChange=${() => pick(c)} /> ${t(THEME_WORDS[c])}</label>`)}
-      </fieldset>
+      <div class="view-row touch-launch">
+        <fieldset class="view-row">
+          <legend>${t('view.theme')}</legend>
+          ${THEME_CHOICES.map((c) => html`<label key=${c} class="view-choice"><input type="radio" name="centaur-view-theme" value=${c} checked=${theme === c} onChange=${() => pick(c)} /> ${t(THEME_WORDS[c])}</label>`)}
+        </fieldset>
+        <a class="touch-entry" href="#/touch" onClick=${close}>${t('touch.h')} ↗</a>
+      </div>
       ${!snapshot && html`<div class="view-row">
         <label class="view-choice"><input type="checkbox" class="view-faces" checked=${faces} onChange=${(e) => onFaces(e.target.checked)} /> ${t('view.faces')}</label>
         <p class="muted">${t('view.faces.p')}</p>
