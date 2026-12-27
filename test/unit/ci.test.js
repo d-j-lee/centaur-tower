@@ -112,6 +112,26 @@ function jobText(yml, name) {
   while (stop > at + 1 && /^ {2}#/.test(lines[stop - 1])) stop--;
   return lines.slice(start, stop).join('\n');
 }
+/** Lines without their comments, the blank ones left out: a comment, and where it stands, changes nothing of what they say. */
+const said = (lines) => lines.map((l) => l.replace(/(^|\s)#.*$/, '').trimEnd()).filter((l) => l.trim());
+/** What the workflow and each of its jobs grant the token under `permissions:`, in no order: '' is the workflow. */
+function grantsOf(yml) {
+  const out = {};
+  let where = '';
+  let block = null;               // the grants being read, and the indent of their `permissions:`
+  for (const line of said(yml.split('\n'))) {
+    const indent = line.search(/\S/);
+    if (block && indent <= block.indent) block = null;
+    if (block) { out[where].push(line.trim()); out[where].sort(); continue; }
+    if (/^\S/.test(line)) where = '';
+    where = JOB.exec(line)?.[1] ?? where;
+    const own = /^( *)(["']?)permissions\2:(.*)$/.exec(line);
+    if (!own) continue;
+    out[where] = own[3].trim() ? [own[3].trim()] : [];
+    block = { indent };
+  }
+  return out;
+}
 /** A top-level block's own `key: value` lines (`concurrency`, ...) as written, without a trailing comment. */
 function blockOf(yml, name) {
   const out = {};
@@ -839,35 +859,53 @@ test('in every job, the steps\' own limits, used up one after another, and the s
 // the current one has none yet (its merge is pushed before it can be tagged), 2 when it could not judge the history.
 test('the release ledger runs on a push to main alone: the whole history and the tags, read-only, the script\'s exit status deciding the job', () => {
   const keys = jobKeys(YML).ledger;
-  assert.ok(keys, 'a ledger job');
+  // Its own keys, all of them: a needs that fails would leave it skipped, a matrix would run it twice, a concurrency
+  // group could cancel it, and none of defaults, env, environment or continue-on-error may change what its step says.
+  assert.deepEqual(Object.keys(keys ?? {}).sort(), ['if', 'name', 'permissions', 'runs-on', 'steps', 'timeout-minutes']);
   assert.equal(keys.if, "github.event_name == 'push' && github.ref == 'refs/heads/main'", 'on a push to main, not on a pull request');
   assert.deepEqual(triggersOf(YML).push, ['branches: [main]'], 'the workflow runs on a push to main');
   assert.equal(keys['runs-on'], 'windows-latest');
-  assert.equal(keys.strategy, undefined, 'no matrix: one run is enough');
-  assert.equal(keys['continue-on-error'], undefined, 'its failure is the run\'s');
-  assert.equal(keys.needs, undefined, 'it waits for no other job: one that fails would leave it skipped');
-  const text = jobText(YML, 'ledger');
-  assert.match(text, /\n {4}permissions:\n {6}contents: read\n {4}steps:\n/, 'contents: read and nothing more, whatever the workflow grants');
-  assert.doesNotMatch(text, /\bgh\s|GH_TOKEN|github\.token|\bsecrets\b|api\.github\.com|curl|Invoke-(?:WebRequest|RestMethod)/i, 'no GitHub API and no token');
+  assert.doesNotMatch(jobText(YML, 'ledger'), /\bgh\s|GH_TOKEN|github\.token|\bsecrets\b|api\.github\.com|curl|Invoke-(?:WebRequest|RestMethod)/i, 'no GitHub API and no token');
   const steps = JOBS.ledger;
   assert.deepEqual(steps.map((s) => field(s, 'uses') ?? field(s, 'name')), ['actions/checkout@v7', 'actions/setup-node@v7', 'release ledger']);
   const [checkout, setup, run] = steps;
   // The pushed commit of this repository (no ref, no repository), its whole history and with it the tags, no token left.
-  assert.deepEqual(checkout.map((l) => l.trim()).filter(Boolean), ['uses: actions/checkout@v7', 'with:', 'persist-credentials: false', 'fetch-depth: 0']);
+  assert.deepEqual(said(checkout).sort(), ['  fetch-depth: 0', '  persist-credentials: false', 'uses: actions/checkout@v7', 'with:']);
   const min = /^>=(\d+)$/.exec(JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).engines.node)?.[1];
   assert.equal(setup.map((l) => /^\s*node-version: (.*)$/.exec(l)?.[1]).find(Boolean), min, `on Node ${min}`);
   // The script alone, with its own baseline (no --since here): nothing that would turn its exit status into a pass.
+  assert.deepEqual(said(run).map((l) => l.split(':')[0]).sort(), ['name', 'run', 'shell', 'timeout-minutes']);
   assert.equal(field(run, 'run'), 'node scripts/release-ledger.js');
-  assert.equal(field(run, 'continue-on-error'), null);
-  assert.equal(field(run, 'if'), null);
   assert.ok(fs.existsSync(path.join(ROOT, 'scripts', 'release-ledger.js')));
   const own = parseInt(field(run, 'timeout-minutes') ?? '', 10);
   assert.ok(Number.isInteger(own) && own < jobLimits(YML).ledger, 'a limit of its own, below the job\'s');
 });
 
-test('the workflow grants the token what the failure report on a pull request needs and nothing more', () => {
-  const block = /\npermissions:\n((?: {2}.*\n)+)/.exec(YML)?.[1] ?? '';
-  assert.deepEqual(block.trimEnd().split('\n').map((l) => l.replace(/\s+#.*$/, '').trim()), ['contents: read', 'pull-requests: write']);
+test('the workflow grants the token what the failure report on a pull request needs, ci quality nothing and the ledger the reading of the repository: no job grants itself more', () => {
+  assert.deepEqual(grantsOf(YML), { '': ['contents: read', 'pull-requests: write'], quality: ['{}'], ledger: ['contents: read'] });
+});
+
+test('a grant is seen however it is written, and a comment, a blank line or another order is none', () => {
+  const TOP = '\npermissions:\n  contents: read\n';
+  const yml = `name: x\n${TOP}  issues: write\n\njobs:\n  one:\n    name: one\n    steps:\n      - run: a\n  two:\n    permissions: {}\n    steps:\n      - run: b\n`;
+  const grants = { '': ['contents: read', 'issues: write'], two: ['{}'] };
+  assert.deepEqual(grantsOf(yml), grants);
+  const edited = (from, to) => { assert.ok(yml.includes(from)); return grantsOf(yml.replace(from, () => to)); };
+  for (const [what, from, to] of [
+    ['the workflow writes', TOP, '\npermissions:\n  contents: write\n'],
+    ['one more, after a blank line', TOP, `${TOP}\n  id-token: write\n`],
+    ['one more, after a comment at the margin', TOP, `${TOP}# c\n  id-token: write\n`],
+    ['a quoted key', TOP, `${TOP}  "id-token": write\n`],
+    ['a job that takes them all', '\n  one:\n', '\n  one:\n    permissions: write-all\n'],
+    ['a job that writes', '\n  one:\n', '\n  one:\n    "permissions":\n      contents: write\n'],
+    ['a job that had none', 'permissions: {}', 'permissions: read-all'],
+  ]) assert.notDeepEqual(edited(from, to), grants, what);
+  for (const [what, from, to] of [
+    ['a comment on the key', TOP, '\npermissions:   # the token\n  contents: read\n'],
+    ['a comment line', TOP, `${TOP}  # for the report\n`],
+    ['a blank line', TOP, `${TOP}\n`],
+    ['another order', `${TOP}  issues: write`, '\npermissions:\n  issues: write\n  contents: read'],
+  ]) assert.deepEqual(edited(from, to), grants, what);
 });
 
 // The random-port probe (scripts/random-port-probe.ps1) as a lab: a workflow of its own that a push to lab/win-probe
