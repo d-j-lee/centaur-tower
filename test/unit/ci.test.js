@@ -845,14 +845,15 @@ test('the release ledger runs on a push to main alone: the whole history and the
   assert.equal(keys['runs-on'], 'windows-latest');
   assert.equal(keys.strategy, undefined, 'no matrix: one run is enough');
   assert.equal(keys['continue-on-error'], undefined, 'its failure is the run\'s');
+  assert.equal(keys.needs, undefined, 'it waits for no other job: one that fails would leave it skipped');
   const text = jobText(YML, 'ledger');
   assert.match(text, /\n {4}permissions:\n {6}contents: read\n {4}steps:\n/, 'contents: read and nothing more, whatever the workflow grants');
   assert.doesNotMatch(text, /\bgh\s|GH_TOKEN|github\.token|\bsecrets\b|api\.github\.com|curl|Invoke-(?:WebRequest|RestMethod)/i, 'no GitHub API and no token');
   const steps = JOBS.ledger;
   assert.deepEqual(steps.map((s) => field(s, 'uses') ?? field(s, 'name')), ['actions/checkout@v7', 'actions/setup-node@v7', 'release ledger']);
   const [checkout, setup, run] = steps;
-  assert.ok(checkout.some((l) => /^\s+fetch-depth: 0$/.test(l)), 'the whole history, and with it the tags');
-  assert.ok(checkout.some((l) => KEEPS_NO_TOKEN.test(l)), 'no token left in the checkout');
+  // The pushed commit of this repository (no ref, no repository), its whole history and with it the tags, no token left.
+  assert.deepEqual(checkout.map((l) => l.trim()).filter(Boolean), ['uses: actions/checkout@v7', 'with:', 'persist-credentials: false', 'fetch-depth: 0']);
   const min = /^>=(\d+)$/.exec(JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).engines.node)?.[1];
   assert.equal(setup.map((l) => /^\s*node-version: (.*)$/.exec(l)?.[1]).find(Boolean), min, `on Node ${min}`);
   // The script alone, with its own baseline (no --since here): nothing that would turn its exit status into a pass.
@@ -862,6 +863,11 @@ test('the release ledger runs on a push to main alone: the whole history and the
   assert.ok(fs.existsSync(path.join(ROOT, 'scripts', 'release-ledger.js')));
   const own = parseInt(field(run, 'timeout-minutes') ?? '', 10);
   assert.ok(Number.isInteger(own) && own < jobLimits(YML).ledger, 'a limit of its own, below the job\'s');
+});
+
+test('the workflow grants the token what the failure report on a pull request needs and nothing more', () => {
+  const block = /\npermissions:\n((?: {2}.*\n)+)/.exec(YML)?.[1] ?? '';
+  assert.deepEqual(block.trimEnd().split('\n').map((l) => l.replace(/\s+#.*$/, '').trim()), ['contents: read', 'pull-requests: write']);
 });
 
 // The random-port probe (scripts/random-port-probe.ps1) as a lab: a workflow of its own that a push to lab/win-probe
