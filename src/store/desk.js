@@ -554,10 +554,13 @@ export class Desk {
         for (const key of Object.keys(d)) if (!(key in before)) delete d[key];
         Object.assign(d, before);
       }
-      try { this.persist(sessionId); } catch { /* the journal cannot be written either way */ }
+      this.persistOrOwe(sessionId);
       throw err;
     }
   }
+
+  /** Writes a session's journal as memory has it now — after a refused change, or a delivery that was seen — or else on a heartbeat (owe()). */
+  persistOrOwe(sessionId) { try { this.persist(sessionId); } catch (err) { this.owe(sessionId, err); } }
 
   static text(text) {
     if (typeof text !== 'string' || !text.trim()) throw new DeskError('empty', 'directive text is empty');
@@ -592,7 +595,7 @@ export class Desk {
       // announce. Where the journal took the item and only the flag failed, the journal is put back too; one this desk
       // does not know was not written, and stays as it is.
       list.splice(list.indexOf(d), 1);
-      if (this.kept.knows(file)) { try { this.persist(sessionId); } catch { /* the journal cannot be written either way */ } }
+      if (this.kept.knows(file)) this.persistOrOwe(sessionId);
       if (!had) this.directives.delete(sessionId);
       throw err;
     }
@@ -881,7 +884,7 @@ export class Desk {
     for (const d of this.directives.get(sessionId) ?? []) {
       if (OPEN.has(d.status) && (d.fromDisk !== true || d.status === 'woken') && ids.has(d.id)) { d.status = 'delivered'; d.deliveredAt = this.clock(); changed = true; }
     }
-    if (changed) this.persist(sessionId);
+    if (changed) this.persistOrOwe(sessionId);
     return changed;
   }
 
@@ -910,7 +913,7 @@ export class Desk {
       const ts = latest.get(words(d.text));
       if (ts !== undefined && ts >= (d.copiedAt ?? 0)) { d.status = 'delivered'; d.via = 'hand'; d.deliveredAt = this.clock(); changed = true; }
     }
-    if (changed) this.persist(sessionId);
+    if (changed) this.persistOrOwe(sessionId);
     return changed;
   }
 

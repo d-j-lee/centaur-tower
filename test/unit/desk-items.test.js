@@ -83,6 +83,43 @@ test('claim: what cannot be written down is handed to nobody and stays as it was
   }
 });
 
+test('an item or a change refused because the flag, and then the put-back, could not be written is off the journal once there is room: a restart brings back nothing the human was told is not there', () => {
+  const { desk, state } = mk();
+  const { id } = desk.queueDirective(SID, '첫째');
+  // The journal takes the first write, the flag fails, and so does writing the journal back as it was.
+  const refused = (what, fn) => {
+    const write = state.write; let journals = 0;
+    state.write = (sid, file, ...rest) => {
+      if (file === 'inbox' || (file === 'directives' && (journals += 1) > 1)) throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+      return write.call(state, sid, file, ...rest);
+    };
+    try { assert.throws(fn, /ENOSPC/, what); } finally { delete state.write; }
+    assert.deepEqual(desk.listDirectives(SID).map((d) => [d.text, d.status]), [['첫째', 'pending']], `${what}: not so in memory`);
+    assert.ok(state.writeHealth().lastError, `${what}: said in the write health until it is written`);
+    desk.own(1);
+    assert.deepEqual(state.read(SID, 'directives').map((d) => [d.text, d.status]), [['첫째', 'pending']], `${what}: nor in the journal after a heartbeat with room`);
+    assert.equal(state.writeHealth().lastError, null, what);
+  };
+  refused('queued', () => desk.queueDirective(SID, '둘째'));
+  refused('edited', () => desk.editDirective(SID, id, { text: '고친 첫째', rev: 1 }));
+});
+
+test('a delivery that could not be written down is written by a heartbeat once there is room, and stops nobody who reports it: a restart shows no delivered item as a draft', () => {
+  for (const how of ['the hook\'s item is seen in the transcript', 'a copied item is seen as the human\'s prompt']) {
+    const { desk, state, now } = mk();
+    const { id } = desk.queueDirective(SID, '첫째 지시');
+    if (how.startsWith('the hook')) desk.claim(SID, { via: 'PreToolUse', release: () => ok });
+    else desk.markCopied(SID, id, { rev: 1 });
+    now.t += 1000;
+    const seen = () => (how.startsWith('the hook') ? desk.observeDelivered(SID, new Set([id])) : desk.observePrompts(SID, [{ text: '첫째 지시', ts: now.t }]));
+    assert.equal(unwritable(state, 'directives', seen), true, how);
+    assert.equal(statusOf(desk, id), 'delivered', how);
+    assert.ok(state.writeHealth().lastError, `${how}: said in the write health until it is written`);
+    desk.own(1);
+    assert.deepEqual([state.read(SID, 'directives').map((d) => d.status), state.writeHealth().lastError], [['delivered'], null], how);
+  }
+});
+
 test('claim: a turn-end item that was held keeps why and since when it was held where its release cannot be written down', () => {
   const { desk, state, now } = mk();
   const { id } = desk.queueDirective(SID, '다음 프롬프트', { when: 'turnEnd' });
