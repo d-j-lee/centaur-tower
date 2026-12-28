@@ -34,6 +34,9 @@ Options (tower, demo)
   --open                Open the browser
   --no-auth             Disable the access token (only for trusted, isolated machines)
 
+Options (tower, demo, snapshot)
+  --pad                 Start in the tablet console (#/pad)
+
 Options (tower, snapshot, doctor)
   --root <dir>          Claude config directory to read; repeatable (default CLAUDE_CONFIG_DIR or ~/.claude)
   --home <dir>          Centaur state directory (default CENTAUR_HOME or ~/.centaur)

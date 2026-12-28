@@ -1,4 +1,5 @@
 // Interface strings. Korean is the source language; English mirrors it key for key.
+import { ko as padKo, en as padEn } from './strings/pad.js';
 import { ko as glanceKo, en as glanceEn } from './strings/glance.js';
 import { ko as pageKo, en as pageEn } from './strings/page.js';
 import { ko as cockpitKo, en as cockpitEn } from './strings/cockpit.js';
@@ -274,8 +275,8 @@ const EN = {
 // import (measured, D108), which every surface and every status line run paid. KO and EN stay plain literals
 // because the strings check reads them as text (scripts/string-use.js).
 const TABLES = {
-  ko: Object.assign({}, KO, feedKo, ttyKo, jobsKo, authKo, deskKo, keysKo, mdKo, assistKo, glanceKo, pageKo, cockpitKo, panelsKo, notesKo, overlaysKo, infoKo, serverKo, deliveryKo, statesKo, stopKo, answerKo, wakeKo, launchKo, viewKo, pilotKo),
-  en: Object.assign({}, EN, feedEn, ttyEn, jobsEn, authEn, deskEn, keysEn, mdEn, assistEn, glanceEn, pageEn, cockpitEn, panelsEn, notesEn, overlaysEn, infoEn, serverEn, deliveryEn, statesEn, stopEn, answerEn, wakeEn, launchEn, viewEn, pilotEn),
+  ko: Object.assign({}, KO, feedKo, ttyKo, jobsKo, authKo, deskKo, keysKo, mdKo, assistKo, glanceKo, pageKo, cockpitKo, panelsKo, notesKo, overlaysKo, infoKo, serverKo, deliveryKo, statesKo, stopKo, answerKo, wakeKo, launchKo, viewKo, pilotKo, padKo),
+  en: Object.assign({}, EN, feedEn, ttyEn, jobsEn, authEn, deskEn, keysEn, mdEn, assistEn, glanceEn, pageEn, cockpitEn, panelsEn, notesEn, overlaysEn, infoEn, serverEn, deliveryEn, statesEn, stopEn, answerEn, wakeEn, launchEn, viewEn, pilotEn, padEn),
 };
 // In a page the document says the language. A terminal (centaur watch) has no document and sets it with setLang().
 const page = globalThis.document?.documentElement ?? null;

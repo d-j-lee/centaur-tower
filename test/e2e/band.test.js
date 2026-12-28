@@ -834,11 +834,17 @@ test('a press beside an open popover of the head — on nothing that can be pres
     // A place where the popover lies over Allow, and one beside it: at the same height and no button, the page's name, a
     // link to where the page already is, or words of the card that are in sight.
     const spots = await page.evaluate(({ sel, id, name, words }) => {
-      const m = document.querySelector(sel).getBoundingClientRect();
+      // Fonts and the number of settings vary. Put the foot of each menu halfway down Allow so the
+      // same press would hit it when uncovered. Leave the card and its words in their natural positions.
+      const menu = document.querySelector(sel);
       const r = document.querySelector(`.approval[data-approval="${id}"] .btn.is-primary`).getBoundingClientRect();
+      menu.style.height = `${r.top + r.height / 2 - menu.getBoundingClientRect().top}px`;
+      menu.style.overflow = 'auto';
+      const m = menu.getBoundingClientRect();
       const [left, top, right, bottom] = [Math.max(m.left, r.left), Math.max(m.top, r.top), Math.min(m.right, r.right), Math.min(m.bottom, r.bottom)];
       if (right - left < 8 || bottom - top < 6) return null;
       const over = { x: (left + right) / 2, y: (top + bottom) / 2 };
+      if (!document.elementFromPoint(over.x, over.y)?.closest(sel)) return null;
       const at = document.querySelector('.top .brand').getBoundingClientRect();
       if (words) {
         const card = document.querySelector(`.approval[data-approval="${id}"]`);
@@ -858,6 +864,7 @@ test('a press beside an open popover of the head — on nothing that can be pres
     assert.ok(spots, `${what} lies over Allow, and there is a place beside it`);
     await press(page, spots.beside);
     await page.waitForSelector(box, { state: 'detached' });
+    assert.ok(await allowOf(page, asked.A).evaluate((el, { x, y }) => el.contains(document.elementFromPoint(x, y)), spots.over));
     await press(page, spots.over);
     await runClock(page);
     await page.waitForTimeout(300);

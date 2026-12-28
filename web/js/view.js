@@ -36,33 +36,38 @@ export function themeChoiceFrom(stored) {
   return stored === 'light' || stored === 'dark' ? stored : 'system';
 }
 
+// An offline HTML viewer can deny access to the property itself.
+function preferences() {
+  try { return globalThis.localStorage; } catch { return null; }
+}
+
 /** Takes a key out of this browser's storage (lib.js store() cannot); storage that refuses says nothing. */
-export function forget(key, storage = globalThis.localStorage) {
+export function forget(key, storage = preferences()) {
   try { storage?.removeItem(key); } catch { /* storage unavailable */ }
 }
 
 /** What this browser keeps under `key`, or null where storage refuses. */
-const kept = (key, storage = globalThis.localStorage) => { try { return storage?.getItem(key) ?? null; } catch { return null; } };
+const kept = (key, storage = preferences()) => { try { return storage?.getItem(key) ?? null; } catch { return null; } };
 
 /**
  * Keeps the "same computer" switch: on writes '1', off forgets the key (nothing stored reads as off). Storage that
  * refuses keeps nothing, and the choice still holds for this page. @returns {boolean} the choice
  */
-export function keepSameComputer(on, storage = globalThis.localStorage) {
+export function keepSameComputer(on, storage = preferences()) {
   if (on === true) { try { storage?.setItem(SAME_COMPUTER_KEY, '1'); } catch { /* storage unavailable: for this page only */ } return true; }
   forget(SAME_COMPUTER_KEY, storage);
   return false;
 }
 
 /** The switch's state as this browser keeps it. */
-export const sameComputerKept = (storage = globalThis.localStorage) => sameComputerFrom(kept(SAME_COMPUTER_KEY, storage));
+export const sameComputerKept = (storage = preferences()) => sameComputerFrom(kept(SAME_COMPUTER_KEY, storage));
 
 /**
  * Applies a brightness: light or dark set the page's data-theme and keep the choice; following the system takes data-theme
  * away and forgets the choice, so that the stylesheet follows prefers-color-scheme now and boot.js applies none on the
  * next load. The page changes even where storage refuses. @returns {string} the choice applied
  */
-export function applyTheme(choice, root = globalThis.document?.documentElement, storage = globalThis.localStorage) {
+export function applyTheme(choice, root = globalThis.document?.documentElement, storage = preferences()) {
   const c = themeChoiceFrom(choice);
   if (c === 'system') {
     if (root) delete root.dataset.theme;
@@ -82,7 +87,7 @@ export function applyTheme(choice, root = globalThis.document?.documentElement, 
  *   faces: the switch's state · snapshot: no face switch, and no terminal switch · local: the "same computer" switch's
  *   state, null where the tower says nothing of launching or its policy turned launching off (no row: D80)
  */
-export function ViewMenu({ faces, onFaces, snapshot = false, local = null, onLocal = () => {} }) {
+export function ViewMenu({ faces, onFaces, onPad = null, snapshot = false, local = null, onLocal = () => {} }) {
   const [open, setOpen] = useState(false);
   const [theme, setTheme] = useState(() => themeChoiceFrom(kept(THEME_KEY)));
   const box = useRef(null);
@@ -122,6 +127,7 @@ export function ViewMenu({ faces, onFaces, snapshot = false, local = null, onLoc
   return html`<div class="view" ref=${box}>
     <button ref=${btn} class="ghost view-btn" aria-haspopup="dialog" aria-expanded=${open ? 'true' : 'false'} title=${name} aria-label=${name} onClick=${toggle}><svg viewBox="0 0 16 16" width="14" height="14" style="vertical-align:-2px" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor" /></svg><span class="sr">${t('view.btn')}</span></button>
     ${open && html`<div class="view-menu" role="dialog" aria-label=${name}>
+      ${onPad && html`<div class="view-row"><button class="btn pad-entry" onClick=${() => { close(); onPad(); }}>${t('pad.title')}</button></div>`}
       <fieldset class="view-row">
         <legend>${t('view.theme')}</legend>
         ${THEME_CHOICES.map((c) => html`<label key=${c} class="view-choice"><input type="radio" name="centaur-view-theme" value=${c} checked=${theme === c} onChange=${() => pick(c)} /> ${t(THEME_WORDS[c])}</label>`)}

@@ -811,7 +811,11 @@ test('AssistLog lock: its holder is judged as the index judges a pid — a start
     assert.equal(typeof recorded.procStart, 'string');
     assert.equal(recorded.pidNamespace, fs.readlinkSync('/proc/self/ns/pid'));
     plant({ pid: process.ppid, procStart: '1', pidNamespace: recorded.pidNamespace });
-    taken('the parent of this process, recorded with a start it does not have');
+    // This lock was recorded in the real namespace, which need not be
+    // HERE_NS in a container. Judge the parent with the real probe too.
+    const replacement = real.lock(T0);
+    replacement.release();
+    assert.equal(fs.existsSync(file), false, 'a live parent recorded with the wrong start');
   }
 });
 

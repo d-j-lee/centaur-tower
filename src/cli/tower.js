@@ -361,11 +361,12 @@ export function portRefusal(err, port, { demo = false, platform = process.platfo
 /**
  * Starts a tower. Until it is listening it changes nothing a running tower relies on, and a start
  * that fails — or is stopped half-way — undoes what it began (the demo's scratch directory included).
- * @param {{port?:string|number, host?:string, allowHost?:string[], root?:string[], home?:string, auth?:boolean, open?:boolean, days?:string|number, demo?:boolean, demoAccounts?:number, quiet?:boolean,
+ * @param {{port?:string|number, host?:string, allowHost?:string[], root?:string[], home?:string, auth?:boolean, open?:boolean, pad?:boolean, days?:string|number, demo?:boolean, demoAccounts?:number, quiet?:boolean,
  *          launch?:(url:string)=>void, onStop?:(stop:()=>Promise<void>)=>void, heartbeatMs?:number, log?:(...parts:any[])=>void, input?:import('node:stream').Readable|null,
  *          clock?:()=>number, foreground?:()=>boolean, glanceMs?:number, onGlance?:(what:string)=>void, raise?:(entry:object)=>void,
  *          deepLinkHandler?:(o:{env:object, platform:string, exists:Function, run:Function})=>Promise<string>, loopMs?:number, loopRemakeMs?:number}} opts
  *   allowHost: further names a request's Host may carry (a tunnel, a proxy)
+ *   pad: start the page links this tower gives out in the tablet console
  *   demoAccounts: tests only: 2 writes a second account's config folder beside the demo's; anything else, the one folder
  *   launch: what `open` hands the address to, instead of the system's browser launcher
  *   onStop: called before anything is created, with the function that undoes whatever exists by the time it is called
@@ -513,7 +514,7 @@ export async function runTower(opts = {}) {
       const ok = opts.demo || unwritten === null || (written !== null && JSON.stringify(state.towerRecord(now)) === written);
       return { found: ok, foundError: ok ? null : unwritten };
     };
-    tower = createTower({ index, state, desk, webDir: WEB_DIR, auth, noAuth: !authOn, allowHosts, log, deepLinkHandler, pilot, found });
+    tower = createTower({ index, state, desk, webDir: WEB_DIR, auth, noAuth: !authOn, allowHosts, log, deepLinkHandler, pilot, found, demo: !!opts.demo });
     // What the autopilot has to tell of this run — two config folders whose account ids met (neither is an account), a
     // root that is no folder, an account's state.json not read or whose unknown fields were dropped, a journal
     // whose chain broke — is told only while the autopilot is on: off, health says off and nothing says otherwise. Told
@@ -549,9 +550,11 @@ export async function runTower(opts = {}) {
     const reach = WILDCARDS[bound.address] ?? bound.address;      // where hooks, and a browser on this machine, find it
     tower.allowHost(reach);                                       // hooks address it by this, whatever name --host gave
     const at = (address) => `http://${inUrl(address)}:${actual}`;
-    /** A link that opens the page once: a fresh ticket each time (none with --no-auth). */
-    const link = (address, { ttlMs, by = 'tower' } = {}) => (authOn ? pageLink(at(address), auth.mintTicket('page', { by, ...(ttlMs ? { ttlMs } : {}) }).ticket) : `${at(address)}/`);
     const base = at(reach);
+    const next = opts.pad ? '/pad' : '';
+    const page = (origin, ticket) => ticket ? pageLink(origin, ticket, { next }) : `${origin}/${next ? '#' + next : ''}`;
+    /** A link that opens the page once: a fresh ticket each time (none with --no-auth). */
+    const link = (options = { by: 'tower' }) => page(base, authOn ? auth.mintTicket('page', options).ticket : null);
     const until = (expiresAt) => `one use · until ${clockTime(expiresAt)}`;
     /**
      * Prints a page link someone asked for: one ticket, at this machine's address and at the others it listens on,
@@ -559,8 +562,8 @@ export async function runTower(opts = {}) {
      */
     const printLink = (by, { also = true } = {}) => {
       const { ticket, expiresAt } = auth.mintTicket('page', { by });
-      console.log(`  open    ${pageLink(base, ticket)}   ${until(expiresAt)}`);
-      if (also) for (const address of outside.slice(0, 4)) console.log(`  also    ${pageLink(at(address), ticket)}`);
+      console.log(`  open    ${page(base, ticket)}   ${until(expiresAt)}`);
+      if (also) for (const address of outside.slice(0, 4)) console.log(`  also    ${page(at(address), ticket)}`);
     };
 
     // Listening: from here on this is the tower for this state directory, and the journals are its to write.
@@ -653,8 +656,8 @@ export async function runTower(opts = {}) {
       // Every ticket printed is one somebody asked for. With --open the browser launcher holds the only one; the
       // other addresses are printed bare, and a link for one of them is asked for (t) when it is wanted.
       if (authOn && !opts.open) printLink('tower', { also: false });
-      else console.log(`  open    ${base}/${authOn ? '   (the browser was handed a link that opens it once, within 30 seconds)' : ''}`);
-      for (const address of outside.slice(0, 4)) console.log(`  also    ${at(address)}/`);
+      else console.log(`  open    ${page(base)}${authOn ? '   (the browser was handed a link that opens it once, within 30 seconds)' : ''}`);
+      for (const address of outside.slice(0, 4)) console.log(`  also    ${page(at(address))}`);
       for (const r of h.roots) console.log(`  read    ${r.root}${r.exists ? '' : '  (no projects directory yet)'}`);
       console.log(`  state   ${home}`);
       console.log(`  found   ${h.sessions} recent session(s), ${h.archived} archived`);
@@ -677,7 +680,7 @@ export async function runTower(opts = {}) {
     }
     // The launcher's arguments are in the process table for anyone to read: it gets a ticket that works once, for
     // half a minute. Whoever uses it first gets in, and the other one's claim raises the alarm.
-    if (opts.open) (opts.launch ?? openBrowser)(link(reach, { ttlMs: LAUNCHER_TICKET_MS, by: 'launcher' }));
+    if (opts.open) (opts.launch ?? openBrowser)(link({ ttlMs: LAUNCHER_TICKET_MS, by: 'launcher' }));
     if (input && authOn) {
       const mint = (make) => { try { make(); } catch (err) { console.log(`  ! ${err.message}`); } };
       keys = consoleKeys(input, {
@@ -693,7 +696,7 @@ export async function runTower(opts = {}) {
       });
     }
     const app = { base, port: actual, host: reach, nonce: desk.nonce, auth, index, state, desk, pilot, tower, stop };
-    Object.defineProperty(app, 'url', { get: () => link(reach), enumerable: false });
+    Object.defineProperty(app, 'url', { get: () => link(), enumerable: false });
     Object.defineProperty(app, 'token', { get: () => auth.token, enumerable: false });
     return app;
   } catch (err) {

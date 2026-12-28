@@ -6,6 +6,15 @@
 import { useLayoutEffect, useRef } from './lib.js';
 import { holdConfirms } from './approvals.js';
 
+// A dialog may open and close while a pointer or Space is still down.
+// Restoring the old focus must not restore an interrupted press.
+const observers = new Set();
+export function onModalChange(interrupt) {
+  observers.add(interrupt);
+  return () => observers.delete(interrupt);
+}
+const changed = () => { for (const interrupt of observers) interrupt(); };
+
 const FOCUSABLE = 'button, [href], input, textarea, select, [tabindex]:not([tabindex="-1"])';
 
 /**
@@ -18,6 +27,7 @@ export function useModal(panel, onClose, { first = null } = {}) {
   close.current = onClose;
   // A layout effect: the focus and the key handler are in place with the render itself, before another key can arrive.
   useLayoutEffect(() => {
+    changed();
     const opener = document.activeElement;
     (first?.current ?? panel.current)?.focus();
     const key = (e) => {
@@ -37,6 +47,7 @@ export function useModal(panel, onClose, { first = null } = {}) {
     window.addEventListener('keydown', key, true);
     return () => {
       window.removeEventListener('keydown', key, true);
+      changed();
       holdConfirms();
       if (opener && opener !== document.body && opener.isConnected && typeof opener.focus === 'function') opener.focus();
     };

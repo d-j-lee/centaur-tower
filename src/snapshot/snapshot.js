@@ -114,15 +114,17 @@ const sha = (text) => `'sha256-${crypto.createHash('sha256').update(text).digest
 /**
  * @param {object} data result of buildSnapshot
  * @param {string} [webDir]
- * @param {{csp?:boolean, fragment?:boolean}} [opts]
+ * @param {{csp?:boolean, fragment?:boolean, pad?:boolean}} [opts]
  *   csp:false omits the policy; fragment:true returns title + style + content only, for hosts that
  *   wrap pages in their own document shell (and enforce their own policy)
+ *   pad:true starts in the tablet console unless the address specifies a view
  * @returns {string} an HTML document (or fragment) with no external references
  */
 export function renderSnapshot(data, webDir = WEB_DIR, opts = {}) {
   const read = (rel) => fs.readFileSync(path.join(webDir, rel), 'utf8');
+  const snapshot = opts.pad ? { ...data, meta: { ...data.meta, pad: true } } : data;
   const scripts = [
-    `window.__CENTAUR_SNAPSHOT__ = ${scriptJson(data)};`,
+    `window.__CENTAUR_SNAPSHOT__ = ${scriptJson(snapshot)};`,
     read('vendor/preact.umd.js'), read('vendor/preact-hooks.umd.js'), read('vendor/htm.umd.js'),
     read('js/boot.js'),
     bundleModules(path.join(webDir, 'js'), 'main.js'),
@@ -181,8 +183,9 @@ export async function runSnapshot(opts = {}) {
     const index = new Index({ roots, state, desk, recentDays: Number(opts.days ?? 30), ...extra, projects, mask: redact ? (value) => redactDeep(value, { emails }) : null, ...(opts.demo ? {} : { autoContinue: autoContinueReader() }) });
     await index.scan();
     const data = await buildSnapshot(index, { sessionId: one?.id, redact, redactEmails: emails });
+    if (opts.demo) data.health.demo = true;
     const out = path.resolve(opts.out ?? 'centaur-snapshot.html');
-    const html = renderSnapshot(data, WEB_DIR, { csp: opts.csp !== false, fragment: opts.fragment === true });
+    const html = renderSnapshot(data, WEB_DIR, { csp: opts.csp !== false, fragment: opts.fragment === true, pad: opts.pad === true });
     fs.mkdirSync(path.dirname(out), { recursive: true });
     // Every session's prompts and commands: the owner's to hand on. The mode given at opening is only a new file's; one
     // that was there is made private before anything is written to it, where its mode can be set.

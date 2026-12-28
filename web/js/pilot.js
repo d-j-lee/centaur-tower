@@ -683,8 +683,8 @@ function DirectionEditor({ partId, s, rev, reread, openedShown = false, lost = f
   // A save names the revision the person was told of (`rev`): none is named while the card has yet to take the one
   // read again after a refusal (null). Refused, the text and the keyboard stay here, unless the person has put the focus
   // somewhere else meanwhile.
-  const save = async () => {
-    if (!settle.take() || !whole || rev === null || busy || offline || lost || !text.trim()) return;
+  const save = async (event) => {
+    if (!settle.take(event) || !whole || rev === null || busy || offline || lost || !text.trim()) return;
     // Opened empty on a direction read from disk and confirmed by nobody, it saves the person's new text over that
     // revision only while it is still only shown, as the directions the page keeps — read again with the tower's news —
     // say at the press: confirmed meanwhile (it leads now), changed or gone, the save is refused here as one refused as
@@ -955,8 +955,8 @@ function DirectionHold({ part, s, named, offered, lost = false, offline, onChang
     (done.scope.querySelector('.ap-dir-act') ?? done.scope.closest('.ap-dir')?.querySelector('.ap-dir-line'))?.focus();
   }, []);
   const body = confirmBody(part, s.scope, s.key);
-  const confirm = async () => {
-    if (!settle.take() || !whole || !body || busy || offline || lost) return;
+  const confirm = async (event) => {
+    if (!settle.take(event) || !whole || !body || busy || offline || lost) return;
     setBusy(true);
     setError('');
     try { await onChanged(() => api.confirmDirection(body)); } catch (e) {

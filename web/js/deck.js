@@ -121,7 +121,7 @@ export function stopView(d, now) {
  * title why no stop can reach the session. Not drawn offline (nothing that writes is offered) nor in a snapshot.
  * @param {{d:object, now:number, offline:boolean, onChanged:()=>void, opener?:{current:Function|null}}} props
  */
-function StopPlace({ d, now, offline, onChanged, opener }) {
+export function StopPlace({ d, now, offline, onChanged, opener }) {
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');

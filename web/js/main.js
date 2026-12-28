@@ -10,11 +10,12 @@ import { Pieces, Rack, ReadGuide, nextUnseen, urgentOf } from './rack.js';
 import { STATE_GLYPH, accountLines, bandHead } from './words.js';
 import { Briefing } from './briefing.js';
 import { ApprovalDock, SkippedBanner, UnfoundBanner, gaveBackOf, lookAtBand } from './approvals.js';
+import { Pad, PadReturn } from './pad.js';
 import { AgentDeck, Deck } from './deck.js';
 import { TimelineView } from './timeline.js';
 import { ArchiveView, SearchResults } from './panes.js';
 import { RawDrawer } from './drawer.js';
-import { currentRoute, navigate, onRoute, sessionHash } from './route.js';
+import { currentRoute, navigate, onRoute, padHash, sessionHash } from './route.js';
 import { keyOf } from './keys.js';
 import { Rail } from './pending.js';
 import { UnsentTexts, answerPolicyIs, launchIs } from './notes.js';
@@ -139,6 +140,7 @@ const BAND_BOTH_PX = 1900;
 
 function App() {
   const [route, setRoute] = useState(currentRoute());
+  const [padWaiting, setPadWaiting] = useState(0);
   const [overview, setOverview] = useState(null);
   const [health, setHealth] = useState(null);
   const [timeline, setTimeline] = useState(null);
@@ -181,7 +183,10 @@ function App() {
   const [sameComputer, setSameComputer] = useState(() => !isSnapshot && sameComputerKept());
   const [loadedFaces, setFaces] = useState(undefined);
   const [ToolFace, setToolFace] = useState(null);
+  const padMark = useRef(null);
+  const fromPad = useRef(false);
   const routeRef = useRef(route);
+  fromPad.current = route.view === 'pad' || route.fromPad === true;
   routeRef.current = route;
   const overviewRef = useRef(overview);
   overviewRef.current = overview;
@@ -201,6 +206,7 @@ function App() {
   const focusNext = useRef(null);      // where to put the cursor once the rail is drawn: 'memo' · 'assist'
   const needsSeen = useRef(null);      // the board's needs this page has seen (notify.js freshNeeds)
   const routed = useRef(false);        // false until the first route has been drawn: only a change of route moves the page
+  const loadingDecks = useRef(new Map());  // latest read still in flight for each deck
   const decks = useRef(new Map());     // the last known deck of each session opened, for when the tower stops answering
   const joined = useRef(new Set());    // sessions the board was re-read for after they were opened from the archive
   const refreshRef = useRef(() => {});  // the board and the open deck read again (the c key, after it marks a report seen)
@@ -297,16 +303,24 @@ function App() {
   // ledger. A subagent's deck reads that subagent's own story.
   const loadDetail = useCallback(async () => {
     const r = routeRef.current;
-    if (r.view !== 'session') { setDetail(null); setAgent(null); return; }
+    if (r.view !== 'session' && !(r.view === 'pad' && r.id)) { setDetail(null); setAgent(null); return; }
     const key = deckKey(r);
-    const stillHere = () => routeRef.current.view === 'session' && deckKey(routeRef.current) === key;
+    // A change can request the same deck again before its previous reply.
+    // A late answer must not replace the goal, the proof or the delta base.
+    const read = Symbol();
+    loadingDecks.current.set(key, read);
+    const latest = () => loadingDecks.current.get(key) === read;
+    const stillHere = () => routeRef.current.view === r.view && deckKey(routeRef.current) === key;
     try {
       // The lite detail since the revision this page holds of it: only the turn rows that changed come (mergeLite).
       const was = decks.current.get(key)?.d ?? null;
       const asked = was && !was.missing && !was.unloaded && typeof was.rev === 'string' ? was.rev : undefined;
-      const d = mergeLite(was, await api.lite(r.id, undefined, asked), asked);
+      const reply = await api.lite(r.id, undefined, asked);
+      if (!latest()) return;
+      const d = mergeLite(was, reply, asked);
       if (!d) throw Object.assign(new Error('not found'), { status: 404 });
       const a = r.agentId ? await api.agent(r.id, r.agentId) : null;
+      if (!latest()) return;
       decks.current.delete(key); decks.current.set(key, { d, a });
       if (decks.current.size > KEPT_DECKS) decks.current.delete(decks.current.keys().next().value);
       if (!stillHere()) return;
@@ -314,6 +328,7 @@ function App() {
       // A session opened from the archive joins the board, and nothing announces that: ask once.
       if (!overviewRef.current?.sessions.some((s) => s.id === d.id) && !joined.current.has(d.id)) { joined.current.add(d.id); loadOverview([d.id]); }
     } catch (e) {
+      if (!latest()) return;
       noteFailure(e);
       if (!stillHere() || e.status === 401) return;
       // Only the tower saying so makes a session "not found". No answer means it cannot be loaded
@@ -321,6 +336,8 @@ function App() {
       const kept = e.status === 404 ? null : decks.current.get(key);
       setDetail(kept ? kept.d : { id: r.id, [e.status === 404 ? 'missing' : 'unloaded']: true });
       setAgent(kept ? kept.a : null);
+    } finally {
+      if (latest()) loadingDecks.current.delete(key);
     }
   }, []);
 
@@ -329,7 +346,7 @@ function App() {
   // this subscription was announced to no one here: the route the page holds gives way to it.
   useEffect(() => {
     const unsubscribe = onRoute((next) => { setRaw(null); setRoute(next); });
-    if (currentRoute().hash !== routeRef.current.hash) setRoute(currentRoute());
+    if (currentRoute() !== routeRef.current) setRoute(currentRoute());
     return unsubscribe;
   }, []);
   // Another view or session of the tower's page starts at its top (the next effect), so the browser keeps no scroll place
@@ -453,7 +470,7 @@ function App() {
     // most (notify.js presenceOf). Its answer says nothing of the link: a hidden tab's timers are slowed.
     let hiddenAt = -Infinity;
     const presence = () => {
-      if (isSnapshot || linkRef.current === 'locked') return;
+      if (isSnapshot || linkRef.current === 'locked' || fromPad.current) return;
       const visible = document.visibilityState === 'visible';
       const body = presenceOf({ visible, gate: healthRef.current?.gate ?? null, notifyOn: notifyState().on, now: Date.now(), lastHidden: hiddenAt });
       if (!body) return;
@@ -492,7 +509,7 @@ function App() {
 
   const locked = link === 'locked';
   const sessions = overview ? overview.sessions : [];
-  const needs = sessions.filter((s) => s.status.state === 'needs_you').length;
+  const needs = !isSnapshot && fromPad.current ? padWaiting : sessions.filter((s) => s.status.state === 'needs_you').length;
   useEffect(() => { document.title = `${needs && !locked ? `(${needs}) ` : ''}Centaur Tower`; }, [needs, locked]);
   // The tab's icon says what its title counts (D82): with a pinned tab it is all the tab shows. A snapshot keeps the icon it
   // was written with: a record calls nobody.
@@ -503,7 +520,7 @@ function App() {
     if (!overview || isSnapshot || locked) return;
     const { seen, fresh } = freshNeeds(needsSeen.current, overview.sessions);
     needsSeen.current = seen;
-    notify(fresh, { faces, gate: health?.gate ?? null, answer: health?.answer ?? null });
+    if (!fromPad.current) notify(fresh, { faces, gate: health?.gate ?? null, answer: health?.answer ?? null });
   }, [overview]);
 
   // The composer's line reads the answer policy the page last read (notes.js answerPolicyIs, C8): set before the deck is
@@ -519,7 +536,7 @@ function App() {
   keyState.current = { docks, drawer, toggleRail, shutRail, showCard, sheet, sessions, docked: false, seenNow: null };   // docked, seenNow: below, once known
   useEffect(() => {
     const onKey = (e) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || keysAreTaken(e.target)) return;
+      if (routeRef.current.view === 'pad' || e.metaKey || e.ctrlKey || e.altKey || keysAreTaken(e.target)) return;
       // After a click in the rack, a key that scrolls would scroll the rack, which scrolls by itself: the browser
       // sends it to the strip or button the click focused, or with nothing in focus to what the mouse pressed.
       // It is the deck's: the deck pane takes the focus for it, and only for it. (Space on a button presses it.)
@@ -683,7 +700,7 @@ function App() {
   // The tower is not answering: the board is the last known state, and nothing that writes is offered.
   const offline = !isSnapshot && (link === 'down' || unanswered);
   const selected = route.view === 'session';
-  const mine = selected && detail && detail.id === route.id ? detail : null;
+  const mine = (selected || route.view === 'pad') && detail && detail.id === route.id ? detail : null;
   const onRaw = isSnapshot ? null : (from, to) => setRaw({ id: route.id, agentId: route.agentId, from, to });
   const deckOn = !!(mine && !mine.missing && !mine.unloaded && !route.agentId);
   const docked = deckOn && docks && railOpen && railShut !== mine.id;
@@ -716,9 +733,30 @@ function App() {
   // other stopped accounts too; the title has a line for each account anything is known of, its words whole.
   const band = bandHead(accountLines(overview.account ?? null, overview.accounts ?? null, now, { unknown: false, others: width === 'xl' && !bothInline ? 'count' : true }));
   const bandRow = band.kept.length > 0 && width !== 'xl';
+  const banners = html`      ${isSnapshot && html`<div class="banner">${t('snapshot.banner', { at: clock(snapshotMeta.generatedAt, true) })}</div>`}
+      ${offline && html`<div class="banner is-offline" role="status">${t('offline.banner', { at: clock(updatedAt, true) })}</div>`}
+      <${UnfoundBanner} state=${health?.state} />
+      ${health?.hooks?.unanswered && html`<${SkippedBanner} unanswered=${health.hooks.unanswered} />`}
+      ${pilotOn && !restartShut && directions && html`<${RestartBanner} partitions=${directions.partitions}
+        onReview=${(id) => { setOpenDirection(id); navigate('#/'); }} onClose=${() => setRestartShut(true)} />`}
+      ${claimNote}
+      ${alarmsShown(journalBanners(alarms, health?.pilot ?? null, closedBreaks), health).map((a) => html`<div class="banner is-alarm" role="alert" key=${a.key}>${alarmWords(a, health?.pilot?.parts)}
+        ${a.what !== 'journal_chain' && html`<button class="linkish" onClick=${() => setSheet('clients')}>${t('pg.nav.clients')}</button>`}
+        <button class="linkish" onClick=${() => closeBanner(a)}>${t('act.close')}</button></div>`)}`;
+  if (route.view === 'pad') {
+    const beat = () => api.presence().then(() => setUnanswered(false), noteFailure);
+    return html`<div class=${cx('app', 'pad-app', `w-${width}`)}>
+      <${Pad} route=${route} overview=${overview} detail=${mine} account=${band.title} onWaiting=${setPadWaiting} health=${health} banners=${banners} padMark=${padMark} link=${link}
+        updatedAt=${updatedAt} offline=${offline} onChanged=${refresh} onWatch=${beat} onDecide=${decide}
+        onClients=${() => setSheet('clients')} news=${news} assisted=${assisted} onLang=${toggleLang} lang=${lang}
+        view=${html`<${ViewMenu} faces=${facesOn} onFaces=${switchFaces} snapshot=${isSnapshot} />`} />
+      ${sheet === 'clients' && html`<${ClientsSheet} now=${now} onClose=${() => setSheet(null)} />`}
+    </div>`;
+  }
   return html`<div class=${cx('app', `w-${width}`)} key=${lang}>
     <header class=${cx('top', bandRow && 'has-band-row', pilot && 'has-ap')}>
-      <a class="brand" href="#/">Centaur <span>Tower</span></a>
+      ${fromPad.current ? html`<${PadReturn} id=${route.id} live=${!offline && link === 'live'} overview=${overview} onWaiting=${setPadWaiting} />`
+        : html`<a class="brand" href="#/">Centaur <span>Tower</span></a>`}
       ${pilot && html`<${PilotChip} status=${pilot} told=${chipTold} wide=${chipWord} offline=${offline} onOff=${switchOff}
         onDeclare=${(part) => setDeclaring({ part, confirming: false })} onConfirm=${(part) => setDeclaring({ part, confirming: true })} />`}
       <div class="tally">${STATES.map((st) => tally(st, sessions.filter((s) => s.status.state === st).length, width))}</div>
@@ -730,24 +768,15 @@ function App() {
         <a class="ghost" href="#/jobs" aria-pressed=${route.view === 'jobs'}>${t('pg.nav.jobs')}</a>
         ${!isSnapshot && html`<button class="ghost top-clients" onClick=${() => setSheet('clients')}>${t('pg.nav.clients')}</button>`}
         <button class="ghost" onClick=${() => setSheet('keys')} title=${t('pg.help.h')} aria-label=${t('pg.help.h')}>?</button>
-        <${ViewMenu} faces=${facesOn} onFaces=${switchFaces} snapshot=${isSnapshot} local=${health?.launch && typeof health.launch === 'object' && health.launch.off !== true ? sameComputer : null} onLocal=${switchSameComputer} />
+        <${ViewMenu} onPad=${() => navigate(padHash(route.id))} faces=${facesOn} onFaces=${switchFaces} snapshot=${isSnapshot} local=${health?.launch && typeof health.launch === 'object' && health.launch.off !== true ? sameComputer : null} onLocal=${switchSameComputer} />
         <button class="ghost" onClick=${toggleLang} lang=${lang === 'ko' ? 'en' : 'ko'} translate=${false}>${t('nav.lang')}</button>
         <span class=${cx('live', offline && 'is-off')} title=${isSnapshot ? '' : t(health?.state?.found === false ? 'state.notFound' : 'watch.tip')}><i></i>${isSnapshot ? t('live.snapshot') : link === 'down' ? t('live.off') : unanswered ? t('live.unanswered') : link === 'live' ? t('live.on') : t('live.connecting')}</span>
       </div>
     </header>
     <div class="shell">
-      ${isSnapshot && html`<div class="banner">${t('snapshot.banner', { at: clock(snapshotMeta.generatedAt, true) })}</div>`}
-      ${offline && html`<div class="banner is-offline" role="status">${t('offline.banner', { at: clock(updatedAt, true) })}</div>`}
-      <${UnfoundBanner} state=${health?.state} />
-      ${health?.hooks?.unanswered && html`<${SkippedBanner} unanswered=${health.hooks.unanswered} />`}
-      ${pilotOn && !restartShut && directions && html`<${RestartBanner} partitions=${directions.partitions}
-        onReview=${(id) => { setOpenDirection(id); navigate('#/'); }} onClose=${() => setRestartShut(true)} />`}
-      ${claimNote}
-      ${alarmsShown(journalBanners(alarms, health?.pilot ?? null, closedBreaks), health).map((a) => html`<div class="banner is-alarm" role="alert" key=${a.key}>${alarmWords(a, health?.pilot?.parts)}
-        ${a.what !== 'journal_chain' && html`<button class="linkish" onClick=${() => setSheet('clients')}>${t('pg.nav.clients')}</button>`}
-        <button class="linkish" onClick=${() => closeBanner(a)}>${t('act.close')}</button></div>`)}
-      <${ApprovalDock} approvals=${overview.approvals} sessions=${sessions} now=${now} offline=${offline} wide=${width === 'xl' || width === 'l'}
-        gaveBack=${mine && !mine.missing && !mine.unloaded ? gaveBackOf(mine, now) : []} approveGrants=${health?.gate?.approveGrants === true} onDecide=${decide} />
+      ${banners}
+      ${!fromPad.current && html`<${ApprovalDock} approvals=${overview.approvals} sessions=${sessions} now=${now} offline=${offline} wide=${width === 'xl' || width === 'l'}
+        gaveBack=${mine && !mine.missing && !mine.unloaded ? gaveBackOf(mine, now) : []} approveGrants=${health?.gate?.approveGrants === true} onDecide=${decide} />`}
       <div class=${cx('layout', selected && 'has-selection', docked && 'has-rail')}>
         <div class="rack-pane"><${Rack} sessions=${sessions} selectedId=${route.id} now=${now} health=${health} faces=${faces} ToolFace=${ToolFace} /></div>
         <main class="deck-pane" ref=${deckRef}>${pane}</main>

@@ -1,7 +1,7 @@
 // Requests waiting at the gate. A session is held while one waits, so they are the one thing on
 // the board with a clock running against the human: they sit in a band above the board on every
-// route and at every width, and the band stays in sight while the page scrolls — never inside a
-// view that may not be the one on screen.
+// regular route. On the tablet the fleet and request counts stay in view instead. The same
+// band there draws only the request the human chose, even if another one takes its place.
 //
 // The board carries each request's head (D41): the first characters of the command, its length and its lines. The
 // card asks for the whole command and draws it; Allow and Deny wait until it is on screen, and then a moment more
@@ -22,6 +22,7 @@
 // permission check as its whole request. "터미널에서 답하기" sends a request back to the terminal (a headless session has
 // none, and its words say so). With answering off no request of these kinds is filed, and the band is as it was.
 import { html, cx, store, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
+import { sameRequest, sameTarget } from './pad-model.js';
 import { t, tOr } from './i18n.js';
 import { ago, count, explain, legible, legibleText, marked } from './format.js';
 import { api, isSnapshot } from './api.js';
@@ -70,7 +71,7 @@ const wholes = new Map();
 const tooWide = new Set();
 
 /** Why the gate stopped this: the interface's words for a built-in rule, the user's own for a rule they wrote. */
-const builtInReason = (a) => tOr(`gate.why.${a.rule}`, null);
+export const builtInReason = (a) => tOr(`gate.why.${a.rule}`, null);
 /** The exact part that matched, when it is not the whole command anyway. */
 const matchedPart = (command, segment) => (segment && segment.trim() !== command.trim() ? segment : '');
 /** The session's one name: its label, the project second. */
@@ -557,7 +558,7 @@ function Clock({ deadline, requestedAt, kind = 'gate', headless = false }) {
  * @param {{current:Element|null}} card the card's element
  * @param {{at?:(card:Element) => number[]|null}} [o] where the buttons are, as numbers that change when they move; none
  *   while there are none. The band's cards by default (controlsAt)
- * @returns {{ready:boolean, hold:()=>void, guard:(can:boolean)=>object, take:()=>boolean}} take: whether the press ending
+ * @returns {{ready:boolean, hold:()=>void, guard:(can:boolean)=>object, take:(event:MouseEvent)=>boolean}} take: whether the press ending
  *   now may decide — called once by the click it ends, it lets the press go either way
  */
 export function useSettle(card, { at: placeOf = controlsAt } = {}) {
@@ -565,11 +566,17 @@ export function useSettle(card, { at: placeOf = controlsAt } = {}) {
   const place = useRef(null);                    // where the buttons were when last looked at
   const readyAt = useRef(Infinity);
   const unseen = useRef(false);                  // drawn or moved while the page was in the background: not on screen yet
-  const pressAt = useRef(null);                  // when the press now going on began, if one is,
-  const pressOn = useRef(null);                  // and the button it began on
+  const pointers = useRef(new WeakMap());       // one primary press per button, forgotten on the next hold
+  const pressOn = useRef(null);                 // the button that may have closed a popover
+  const space = useRef(null);
+  const interrupted = useRef(null);
   const timer = useRef(null);
-  const forget = useRef(null);
+  const clearPresses = () => {
+    pointers.current = new WeakMap();
+    pressOn.current = space.current = null;
+  };
   const hold = () => {
+    clearPresses();
     unseen.current = document.visibilityState !== 'visible';
     readyAt.current = performance.now() + SETTLE_MS;
     setReady(false);
@@ -582,7 +589,7 @@ export function useSettle(card, { at: placeOf = controlsAt } = {}) {
     };
     timer.current = setTimeout(settle, SETTLE_MS);
   };
-  // The press that closed what lay over the page began on one of these buttons: it is theirs (onPress heard it first). One
+  // The press that closed what lay over the page began on one of these buttons: it is theirs (onPointerDown heard it first). One
   // let go elsewhere is still remembered, so the button is asked for, not whether there was a press.
   const uncovered = (pressed) => { if (!(pressed && pressOn.current?.contains(pressed))) hold(); };
   useLayoutEffect(() => { settles.add(uncovered); return () => { settles.delete(uncovered); }; }, []);
@@ -596,26 +603,59 @@ export function useSettle(card, { at: placeOf = controlsAt } = {}) {
   useEffect(() => {
     // A card drawn or moved while the page was in the background has not been on screen there yet: its moment starts
     // when the page is shown. One the human has already seen in its place does not wait again.
-    const seen = () => { if (document.visibilityState === 'visible' && unseen.current) hold(); };
+    const seen = () => {
+      if (document.visibilityState !== 'visible') clearPresses();
+      else if (unseen.current) hold();
+    };
     document.addEventListener('visibilitychange', seen);
-    return () => { document.removeEventListener('visibilitychange', seen); clearTimeout(timer.current); clearTimeout(forget.current); };
+    return () => { document.removeEventListener('visibilitychange', seen); clearTimeout(timer.current); };
   }, []);
-  const onPress = (e) => {
-    if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
-    clearTimeout(forget.current);
-    if (!e.repeat) { pressAt.current = performance.now(); pressOn.current = e.currentTarget; }
-    else if (pressAt.current === null) pressAt.current = -Infinity;
-    if (e.type === 'keydown' && pressAt.current < readyAt.current) e.preventDefault();
+  const canStart = (button) => !document.hidden && performance.now() >= readyAt.current &&
+    button.getAttribute('aria-disabled') !== 'true';
+  const onPointerDown = (e) => {
+    const button = e.currentTarget;
+    pressOn.current = button;
+    if (!e.isPrimary || e.button !== 0) return;
+    // A touch on Allow can outlast a mouse press on Deny, in either order.
+    // A second press must never supply a valid start for the first one.
+    if (canStart(button)) pointers.current.set(button, { id: e.pointerId, type: e.pointerType });
+    else pointers.current.delete(button);
   };
-  // The click a release brings may come a little after it (a tap on a touch screen): the press is remembered until then.
-  const onRelease = () => { clearTimeout(forget.current); forget.current = setTimeout(() => { pressAt.current = null; pressOn.current = null; }, 1000); };
-  const take = () => {
-    const began = pressAt.current;
-    pressAt.current = null;
-    pressOn.current = null;
-    return !(performance.now() < readyAt.current || (began !== null && began < readyAt.current));
+  const onPointerCancel = (e) => {
+    if (pointers.current.get(e.currentTarget)?.id === e.pointerId) pointers.current.delete(e.currentTarget);
   };
-  const guard = (can) => ({ 'aria-disabled': ready && can ? undefined : 'true', onPointerDown: onPress, onKeyDown: onPress, onPointerUp: onRelease, onPointerCancel: onRelease, onKeyUp: onRelease });
+  const onKeyDown = (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    if (e.repeat || e.isComposing || e.keyCode === 229 || !canStart(e.currentTarget)) {
+      e.preventDefault();
+      return;
+    }
+    // Enter can arrive before a cancelled Space's cleanup timer.
+    interrupted.current = null;
+    if (e.key === ' ') space.current = e.currentTarget;
+  };
+  const onKeyUp = (e) => {
+    if (e.key !== ' ') return;
+    // Let Space release the button's active state. Suppress only its native
+    // click if the button was held through a move or the press began elsewhere.
+    if (space.current !== e.currentTarget || e.isComposing || e.keyCode === 229) {
+      interrupted.current = e.currentTarget;
+      setTimeout(() => { interrupted.current = null; }, 0);
+    }
+    space.current = null;
+  };
+  const take = (e) => {
+    const button = e.currentTarget;
+    if (document.hidden || performance.now() < readyAt.current) return false;
+    // A keyboard or assistive click has no pointer. Older MouseEvent clicks
+    // have a click count but no pointerId; still require a start on this button.
+    if (!e.pointerType && !e.detail) return !e.isTrusted || interrupted.current !== button;
+    const p = pointers.current.get(button);
+    if (!p || (e.pointerType && (e.pointerId !== p.id || e.pointerType !== p.type))) return false;
+    pointers.current.delete(button);
+    return true;
+  };
+  const guard = (can) => ({ 'aria-disabled': ready && can ? undefined : 'true', onPointerDown, onPointerCancel, onKeyDown, onKeyUp });
   return { ready, hold, guard, take };
 }
 
@@ -641,8 +681,8 @@ function useCard(a, kind, { settled, onDecide, onSettled, onDismiss }) {
   // Gone before the whole record could be asked for: nothing on the card can count, and the human is told.
   useEffect(() => { if (gone && onSettled && !settled) onSettled(a, got.error); }, [gone]);
   /** Sends `decision` when the press may decide and `can` holds; `shown` is how much of the record was on the card. */
-  const send = async (decision, can, shown, note = '', extra = undefined) => {
-    if (!settle.take() || !can || kept.decided.has(a.id) || kept.sending.has(a.id)) return;
+  const send = async (event, decision, can, shown, note = '', extra = undefined) => {
+    if (!settle.take(event) || !can || kept.decided.has(a.id) || kept.sending.has(a.id)) return;
     holdCards(card);
     setBusy(true); setError('');
     // Being decided from this card from the moment it is sent: a board read served before the decision's answer, which no
@@ -787,7 +827,7 @@ function GateCard({ a, session, now, offline, compact = false, approveGrants = f
   const canDeny = complete || got?.failed === 'error';
   // How much of the command was on the card: all of it for an allow; for a deny, what was drawn. The reason typed goes
   // with either, as it always did (the desk keeps it with the decision; the hook reads a deny's).
-  const decide = (decision) => send(decision, decision === 'allow' ? canAllow : canDeny,
+  const decide = (event, decision) => send(event, decision, decision === 'allow' ? canAllow : canDeny,
     decision === 'allow' ? command.length : Math.min(command.length, Number.isInteger(a.length) ? a.length : command.length), note);
   const part = matchedPart(command, whole?.segment ?? a.segment ?? '');
   const at = part ? command.indexOf(part) : -1;
@@ -806,8 +846,8 @@ function GateCard({ a, session, now, offline, compact = false, approveGrants = f
   const controls = settled && !asking
     ? html`<${Gone} kind="gate" settled=${settled} headless=${session?.headless === true} onDismiss=${onDismiss} id=${a.id} />`
     : !isSnapshot && html`<div class="row approval-act">
-        <button class="btn is-primary" disabled=${busy || offline} ...${guard(canAllow && !asking)} title=${compact ? allowSays : undefined} onClick=${() => decide('allow')}>${t(allow.label)}</button>
-        <button class="btn is-deny" disabled=${busy || offline} ...${guard(canDeny && !asking)} onClick=${() => decide('deny')}>${t('act.deny')}</button>
+        <button class="btn is-primary" disabled=${busy || offline} ...${guard(canAllow && !asking)} title=${compact ? allowSays : undefined} onClick=${(e) => decide(e, 'allow')}>${t(allow.label)}</button>
+        <button class="btn is-deny" disabled=${busy || offline} ...${guard(canDeny && !asking)} onClick=${(e) => decide(e, 'deny')}>${t('act.deny')}</button>
         <input class="search approval-note" placeholder=${t('approval.note')} aria-label=${t('approval.note.label')} maxlength=${NOTE_MAX} value=${note} onInput=${(e) => setNote(e.target.value)} />
       </div>`;
   if (compact) {
@@ -895,9 +935,9 @@ function QuestionCard({ a, session, now, offline, settled, onDecide, onSettled, 
     ? html`<${Gone} kind="question" settled=${settled} headless=${headless} onDismiss=${onDismiss} id=${a.id} />`
     : !isSnapshot && html`<div class="row approval-act">
         <button class="btn is-primary" disabled=${busy || offline} ...${guard(picks !== null)} title=${picks === null ? t('ans.q.need') : undefined}
-          onClick=${() => send('answer', picks !== null, length, '', { picks })}>${t('ans.q.send')}</button>
+          onClick=${(e) => send(e, 'answer', picks !== null, length, '', { picks })}>${t('ans.q.send')}</button>
         <button class="btn ans-back" disabled=${busy || offline} ...${guard(!!whole || got?.failed === 'error')} title=${t(back.tip)}
-          onClick=${() => send('handback', !!whole || got?.failed === 'error', whole ? length : Math.min(head.length, length))}>${t(back.label)}</button>
+          onClick=${(e) => send(e, 'handback', !!whole || got?.failed === 'error', whole ? length : Math.min(head.length, length))}>${t(back.label)}</button>
       </div>`;
   return html`<div class="sheet approval is-question st-needs_you" data-approval=${a.id} data-kind="question" ref=${card}>
     <${AskPart}>
@@ -955,9 +995,9 @@ function PlanCard({ a, session, now, offline, settled, onDecide, onSettled, onDi
   const controls = settled
     ? html`<${Gone} kind="plan" settled=${settled} headless=${headless} onDismiss=${onDismiss} id=${a.id} />`
     : !isSnapshot && html`<div class="row approval-act">
-        <button class="btn is-primary" disabled=${busy || offline} ...${guard(!!whole)} onClick=${() => send('approve', !!whole, length)}>${t('ans.plan.approve')}</button>
-        <button class="btn is-deny" disabled=${busy || offline} ...${guard(canBack)} onClick=${() => send('reject', canBack, drawn, note)}>${t('ans.plan.reject')}</button>
-        <button class="btn ans-back" disabled=${busy || offline} ...${guard(canBack)} title=${t(back.tip)} onClick=${() => send('handback', canBack, drawn)}>${t(back.label)}</button>
+        <button class="btn is-primary" disabled=${busy || offline} ...${guard(!!whole)} onClick=${(e) => send(e, 'approve', !!whole, length)}>${t('ans.plan.approve')}</button>
+        <button class="btn is-deny" disabled=${busy || offline} ...${guard(canBack)} onClick=${(e) => send(e, 'reject', canBack, drawn, note)}>${t('ans.plan.reject')}</button>
+        <button class="btn ans-back" disabled=${busy || offline} ...${guard(canBack)} title=${t(back.tip)} onClick=${(e) => send(e, 'handback', canBack, drawn)}>${t(back.label)}</button>
       </div>`;
   // The feedback stays where it is when the request stops waiting — the same field, read-only, its text there to copy and
   // the focus where it was (V3C-4) — and goes only when nothing was written in it.
@@ -1006,9 +1046,9 @@ function PermissionCard({ a, session, now, offline, settled, onDecide, onSettled
   // field, read-only, to copy, the focus where it was (V3C-4) — and the buttons give way to the line that says so.
   const goneLine = settled && html`<${Gone} kind="permission" settled=${settled} headless=${headless} onDismiss=${onDismiss} id=${a.id} />`;
   const controls = !isSnapshot && (!settled || note) && html`<div class="row approval-act">
-        ${!settled && html`<button class="btn is-primary" disabled=${busy || offline} ...${guard(!!whole)} onClick=${() => send('allow', !!whole, length)}>${t('act.allow')}</button>`}
-        ${!settled && html`<button class="btn is-deny" disabled=${busy || offline} ...${guard(canBack)} onClick=${() => send('deny', canBack, drawn, note, interrupt ? { interrupt: true } : undefined)}>${t('act.deny')}</button>`}
-        ${!settled && html`<button class="btn ans-back" disabled=${busy || offline} ...${guard(canBack)} title=${t(back.tip)} onClick=${() => send('handback', canBack, drawn)}>${t(back.label)}</button>`}
+        ${!settled && html`<button class="btn is-primary" disabled=${busy || offline} ...${guard(!!whole)} onClick=${(e) => send(e, 'allow', !!whole, length)}>${t('act.allow')}</button>`}
+        ${!settled && html`<button class="btn is-deny" disabled=${busy || offline} ...${guard(canBack)} onClick=${(e) => send(e, 'deny', canBack, drawn, note, interrupt ? { interrupt: true } : undefined)}>${t('act.deny')}</button>`}
+        ${!settled && html`<button class="btn ans-back" disabled=${busy || offline} ...${guard(canBack)} title=${t(back.tip)} onClick=${(e) => send(e, 'handback', canBack, drawn)}>${t(back.label)}</button>`}
         <input class="search approval-note" placeholder=${t('approval.note')} aria-label=${t('approval.note.label')} maxlength=${NOTE_MAX} readOnly=${!!settled} value=${note} onInput=${(e) => setNote(e.target.value)} />
       </div>`;
   const stop = !isSnapshot && (!settled || interrupt) && html`<label class="ans-interrupt"><input type="checkbox" checked=${interrupt} disabled=${busy || !!settled} onChange=${(e) => setInterrupt(e.target.checked)} /> ${t('ans.perm.interrupt')}</label>`;
@@ -1117,7 +1157,7 @@ const settledFrom = (was) => ({ outcome: was.decision, by: was.decidedBy ?? null
  *   approvals: heads · wide: the window is wide enough for one-row requests · gaveBack: gaveBackOf() the open session ·
  *   approveGrants: the policy as the page last read it, for the requests that do not say what their allow does
  */
-export function ApprovalDock({ approvals: all, sessions, now, offline, wide = false, gaveBack = [], approveGrants = false, onDecide }) {
+export function ApprovalDock({ approvals: all, sessions, now, offline, wide = false, gaveBack = [], approveGrants = false, onDecide, target = undefined }) {
   // A request of a kind this page has no card for is not drawn as one that decides (kindOf).
   const approvals = (Array.isArray(all) ? all : []).filter((a) => kindOf(a) !== null);
   const [choice, setChoice] = useState(() => { const v = store(OPEN_KEY); return v === '1' ? true : v === '0' ? false : null; });
@@ -1167,7 +1207,7 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
   // (A snapshot starts folded: there the requests are a record of what was waiting, with nothing to press.)
   if (none) kept.start = null;
   else if (kept.start === null) kept.start = !isSnapshot && approvals.length <= FEW && (!window.matchMedia || window.matchMedia(ROOMY).matches);
-  const open = none || (choice ?? kept.start);
+  const open = target === undefined ? none || (choice ?? kept.start) : !!target;
   // Cards stay in the order they came on screen and a new one goes below them, so none of those already there moves.
   const cards = new Map([...approvals.map((a) => [a.id, a]), ...gone.map((s) => [s.a.id, s.a])]);
   order.current = [...order.current.filter((id) => cards.has(id)), ...[...cards.keys()].filter((id) => !order.current.includes(id))];
@@ -1207,7 +1247,7 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
     for (const each of el.querySelectorAll('.approval')) watch?.observe(each);
     window.addEventListener('resize', relaid);
     return () => { watch?.disconnect(); window.removeEventListener('resize', relaid); root.style.removeProperty('--dock-h'); };
-  }, [shown, open, listed, row]);
+  }, [shown, open, listed, row, target?.id]);
   useLayoutEffect(() => { lookAtBand(); });
   useEffect(() => {
     const onScroll = (e) => { if (stood && (e.target === document || e.target === stood.body)) lookAtBand(true); };
@@ -1334,6 +1374,20 @@ export function ApprovalDock({ approvals: all, sessions, now, offline, wide = fa
     return html`<${Card} key=${a.id} a=${a} session=${byId[a.sessionId]} now=${now} offline=${offline} compact=${compact} approveGrants=${approveGrants}
       settled=${settledAll.find((s) => s.a.id === a.id) ?? null} onDecide=${onDecide} onSettled=${onSettled} onDismiss=${dismiss} onWide=${() => laidOut((n) => n + 1)} />`;
   };
+  // Do not filter the incoming list: other requests still own their notes,
+  // picks and in-flight decisions. Only the last drawing step is selective.
+  if (target !== undefined) {
+    const a = target && cards.get(target.id);
+    // Feedback already written on a question, plan or permission stays
+    // readable when someone answers elsewhere. Only a settled card can
+    // show it, without decision controls. An expired live request stays out.
+    if (!a) return null;
+    const ended = !present.has(a.id) && kindOf(a) !== 'gate' && settledAll.some((s) => s.a.id === a.id);
+    if (ended ? !sameRequest(target, a) : !present.has(a.id) || !sameTarget(target, a, Date.now())) return null;
+    return html`<section ref=${band} class="dock pad-dock st-needs_you is-open" aria-label=${t('pad.review')}>
+      <div class="dock-body">${card(a, false)}</div>
+    </section>`;
+  }
   const flagged = !open && news > 0;
   const words = dockWords(approvals);
   // The band's name as a landmark: a mixed band's while any card on it is of a kind answered from the tower (V3C-8).

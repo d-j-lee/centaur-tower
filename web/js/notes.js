@@ -596,7 +596,7 @@ function WakeNote({ note }) {
  *   `directives` as the tower's health says them (`{ chain, onStop }`: chainNote) · answer: the health's `answer` policy
  *   (composeLine, K8); left out, the one the page last read
  */
-export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnEnd = null, answer }) {
+export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnEnd = null, answer, expanded = false, pad = false }) {
   const directives = Array.isArray(d.directives) ? d.directives : [];
   const waiting = directives.some((x) => OPEN.has(x.status));
   const [open, setOpen] = useDraft(`${d.id}/compose.open`, false);
@@ -656,7 +656,7 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnE
   // The origin of the words saved in an edit goes with them: the desk keeps the less human of it and the item's own.
   // `how`: a button of the send row (composeActions) — whether it wakes the session, and with the question read (D93).
   const send = async (when, how = null) => {
-    if (!text.trim() || busy || offline || sending.has(d.id)) return;
+    if (!text.trim() || busy || offline || sending.has(d.id) || (pad && document.hidden)) return;
     const sent = text;
     const was = editing;
     const meanwhile = { origin: 'typed' };
@@ -705,7 +705,7 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnE
   const actions = composeActions(d, { now });
   const keys = ctrlEnterOf(d);
   const onKey = (e) => {
-    if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+    if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229 || (pad && e.repeat)) return;
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
       if (editing) { send('now'); return; }
@@ -715,7 +715,7 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnE
     } else if (e.altKey && !editing) { e.preventDefault(); send('turnEnd'); }
   };
   const shown = itemsShown(directives);
-  if (!open && !waiting && !editing) {
+  if (!expanded && !open && !waiting && !editing) {
     const said = closedWords(d, now);
     return html`<button class="sheet compose-closed" title=${t('compose.h')} onClick=${() => setOpen(true)}><span>✎</span> <span class="compose-word">${t('compose.h')}</span><span class="muted"> — ${said}</span><kbd class="key-hint">n</kbd></button>`;
   }
@@ -728,7 +728,8 @@ export function QuickCompose({ d, now, offline, onChanged, opener, resume, turnE
   const chained = editing ? null : chainNote(d, turnEnd);
   // One line on when it goes, the same sentence every surface says (a long one is cut in the deck's strip: whole on hover).
   const line = composeLine(d, now, { answer });
-  const lineText = t(line.key, line.vars);
+  const lineText = pad && (line.key === 'compose.waiting.approval' || line.key.startsWith('compose.waiting.band.'))
+    ? t('pad.tipReview') : t(line.key, line.vars);
   // What it adds about waking, at the line's end, kept whole where the line is cut (D80: no line is added; never in a
   // snapshot, whose rows carry no wake): the tower's judgement said (web/js/ledger.js wakeNotes).
   const note = isSnapshot ? null : wakeNotes(d);

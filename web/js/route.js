@@ -2,10 +2,20 @@
 // it (so links can be shared and Back works), but navigation itself is in-memory: some hosts that
 // embed a snapshot do not deliver hash changes to the page.
 const listeners = new Set();
-let current = parse(location.hash);
+const address = () => location.hash || (window.__CENTAUR_SNAPSHOT__?.meta?.pad === true ? '#/pad' : '#/');
+// A record opened on the tablet is still a reader when reloaded or revisited.
+// Keep only that fact on its history entry. A link to it remains an ordinary
+// session address, without any visitor's watch state or draft.
+function addressed() {
+  const next = parse(address());
+  if (next.view === 'session' && window.history?.state?.fromPad === true) next.fromPad = true;
+  return next;
+}
+let current = addressed();
 
 export function parse(hash) {
   const parts = String(hash ?? '').replace(/^#\/?/, '').split('/').map((p) => { try { return decodeURIComponent(p); } catch { return p; } });
+  if (parts[0] === 'pad') return { view: 'pad', id: parts[1] || null, hash: padHash(parts[1]) };
   if (parts[0] === 's' && parts[1]) return { view: 'session', id: parts[1], agentId: parts[2] === 'a' ? parts[3] : null, hash: `#/${parts.join('/')}` };
   if (parts[0] === 'timeline') return { view: 'timeline', hash: '#/timeline' };
   if (parts[0] === 'archive') return { view: 'archive', hash: '#/archive' };
@@ -13,6 +23,8 @@ export function parse(hash) {
   if (parts[0] === 'search' && parts[1]) return { view: 'search', q: parts.slice(1).join('/'), hash: `#/${parts.join('/')}` };
   return { view: 'home', hash: '#/' };
 }
+
+export function padHash(id) { return id ? '#/pad/' + encodeURIComponent(id) : '#/pad'; }
 
 export function currentRoute() { return current; }
 
@@ -25,11 +37,18 @@ export function sessionHash(id, agentId) {
 }
 
 /** Goes to an in-app address such as "#/s/<id>" or "#/timeline". */
-export function navigate(hash) {
+export function navigate(hash, replace = false) {
   const next = parse(hash);
   if (next.hash === current.hash) return;
+  if (next.view === 'session' && (current.view === 'pad' || current.fromPad)) next.fromPad = true;
   current = next;
-  try { if (location.hash !== hash) history.pushState(null, '', hash); } catch { /* the host does not allow it: stay in memory */ }
+  const state = next.fromPad ? { fromPad: true } : null;
+  try {
+    if (location.hash !== hash) {
+      if (replace) history.replaceState(state, '', hash);
+      else history.pushState(state, '', hash);
+    }
+  } catch { /* the host does not allow it: stay in memory */ }
   for (const fn of listeners) fn(current);
 }
 
@@ -40,8 +59,11 @@ export function onRoute(fn) {
 }
 
 const fromAddress = () => {
-  const next = parse(location.hash);
-  if (next.hash !== current.hash) { current = next; for (const fn of listeners) fn(current); }
+  const next = addressed();
+  if (next.hash !== current.hash || next.fromPad !== current.fromPad) {
+    current = next;
+    for (const fn of listeners) fn(current);
+  }
 };
 window.addEventListener('hashchange', fromAddress);
 window.addEventListener('popstate', fromAddress);

@@ -212,6 +212,7 @@ const worthTelling = (times) => !times || (times & (times - 1)) === 0;
  *          webDir:string, auth?:ReturnType<typeof createAuth>|false, token?:string, noAuth?:boolean, allowHosts?:string[],
  *          clock?:()=>number, log?:(...parts:any[])=>void, routes?:Route[], routesDir?:string}} o
  *   auth: the authority (src/server/auth.js). Without one, an authority is made around `token` (a tower built the old way)
+ *   demo: a live console with fabricated data, shown as such even after a page reload
  *   noAuth: --no-auth: every /api request is the page (`auth: false` says the same, as it used to)
  *   allowHosts: names and addresses, besides loopback, that a request's Host may carry
  *   clock: the time used for the limits below (how often an unknown session is looked for), and by an authority made here
@@ -227,7 +228,7 @@ const worthTelling = (times) => !times || (times & (times - 1)) === 0;
  *   found: () => { found, foundError }: whether hooks find this tower by its tower.json, and why not, as the tower that
  *     writes it knows (src/cli/tower.js). Without one health does not say
  */
-export function createTower({ index, state, desk, webDir, token, auth, noAuth = false, allowHosts = [], clock = Date.now, log = (...parts) => console.error(...parts), routes: extra = [], routesDir = ROUTES_DIR, deepLinkHandler = null, pilot = null, found = null }) {
+export function createTower({ index, state, desk, webDir, token, auth, noAuth = false, allowHosts = [], clock = Date.now, log = (...parts) => console.error(...parts), routes: extra = [], routesDir = ROUTES_DIR, deepLinkHandler = null, pilot = null, found = null, demo = false }) {
   const open = noAuth === true || auth === false;
   const door = auth && typeof auth === 'object' ? auth : createAuth({ clock, ...(typeof token === 'string' && token ? { token } : {}) });
   const streams = new Map();            // res → { actor, release }
@@ -380,6 +381,7 @@ export function createTower({ index, state, desk, webDir, token, auth, noAuth = 
       const config = state.config();
       const minutes = config.console?.presenceMinutes;
       return send(res, 200, {
+        ...(demo ? { demo: true } : {}),
         ...index.health(), auth: !open, clients: streams.size, watching: desk.watching(), policyChanged: state.configHash() !== policyBaseline, gate: config.gate,
         policy: { problems: state.configProblems() },     // where the policy in force differs from what the file's author wrote
         // Whether the heartbeat and the journals can be written, and whether hooks find this tower (its `found`).
